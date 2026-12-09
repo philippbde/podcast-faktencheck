@@ -3,7 +3,7 @@ import { applyAndPublish, claudeCostOf, getSnapshot, recordUsage, type UsageRow 
 import { publish } from "./bus";
 import { DEEPGRAM_USD_PER_MIN, DeepgramLive, transcribeUrl, type RawSegment } from "./deepgram";
 import { getSettings } from "./settings";
-import { newId } from "./tree";
+import { newId, speakerRun } from "./tree";
 import type { Claim, Op, Segment, Session } from "./types";
 
 /**
@@ -122,20 +122,22 @@ function meta(sid: string, patch: Partial<Pick<Session, "status" | "progress" | 
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
 /** Deepgram-Sprechernummer → Sprecher der Session (legt ihn beim ersten Auftreten an). */
-function speakerFor(sid: string, n: number): string {
-  const id = `${sid}_sp${n}`;
+function speakerFor(sid: string, n: number, run = ""): string {
+  const id = run ? `${sid}_${run}_sp${n}` : `${sid}_sp${n}`;
   const s = getSnapshot(sid)!;
   // Vom Nutzer zusammengelegt: neue Sätze gleich der Zielperson zuordnen
   const alias = s.speakerAliases?.[id];
   if (alias) return alias;
   if (!s.speakers.some((x) => x.id === id)) {
-    emit(sid, { type: "add_speaker", speaker: { id, label: `Sprecher ${LETTERS[n % 26]}`, name: null, color: n % 4 } });
+    // Nach „Weiter mithören“ fortlaufend weiterzählen (C, D, …), statt alte Buchstaben zu wiederholen.
+    const i = run ? s.speakers.length + Object.keys(s.speakerAliases ?? {}).length : n;
+    emit(sid, { type: "add_speaker", speaker: { id, label: `Sprecher ${LETTERS[i % 26]}`, name: null, color: i % 4 } });
   }
   return id;
 }
 
-function toSegments(sid: string, raw: RawSegment[]): Segment[] {
-  return raw.filter((r) => r.text.trim()).map((r) => ({ id: newId("seg"), speakerId: speakerFor(sid, r.speaker), start: r.start, end: r.end, text: r.text.trim() }));
+function toSegments(sid: string, raw: RawSegment[], run = ""): Segment[] {
+  return raw.filter((r) => r.text.trim()).map((r) => ({ id: newId("seg"), speakerId: speakerFor(sid, r.speaker, run), start: r.start, end: r.end, text: r.text.trim() }));
 }
 
 // ---------------------------------------------------------------- Analyse-Fenster
@@ -301,6 +303,15 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[]) {
     const sp = fresh.speakers.find((x) => x.id === n.speaker_id);
     if (sp && !sp.name && n.name.trim()) emit(sid, { type: "rename_speaker", id: sp.id, name: n.name.trim() });
   }
+  // KI-Vermutung: neue Stimme nach „Weiter mithören“ = früherer Sprecher. Nur Vorschlag, zusammenlegen tut der Nutzer.
+  for (const m of an.speaker_matches) {
+    const sp = fresh.speakers.find((x) => x.id === m.speaker_id);
+    const target = fresh.speakerAliases?.[m.same_as] ?? m.same_as;
+    if (!sp || sp.guess != null || !speakerRun(sid, sp.id) || target === sp.id) continue;
+    const t = fresh.speakers.find((x) => x.id === target);
+    if (!t || speakerRun(sid, t.id) === speakerRun(sid, sp.id)) continue;
+    emit(sid, { type: "speaker_guess", id: sp.id, guess: t.id });
+  }
   if (an.episode_summary) emit(sid, { type: "update_summary", kind: "session", id: sid, summary: an.episode_summary });
   if (an.episode_title && /^(Live-Mitschnitt|Episode)\b/.test(fresh.session.title)) meta(sid, { title: an.episode_title });
 
@@ -383,9 +394,12 @@ export function startLive(sid: string) {
   let offset = 0;
   const s = getSnapshot(sid)!;
   if (s.segments.length) offset = Math.max(...s.segments.map((x) => x.end)) + 1;
+  // Deepgram zählt Stimmen in jeder Live-Verbindung neu ab 0. Damit Stimme 0 nach „Weiter mithören“
+  // nicht dem alten Sprecher A zugeschlagen wird, bekommt jede weitere Verbindung ein eigenes Kürzel.
+  const run = s.segments.length ? Date.now().toString(36).slice(-5) : "";
   r.live = new DeepgramLive(
     (raw) => {
-      const segs = toSegments(sid, raw.map((x) => ({ ...x, start: x.start + offset, end: x.end + offset })));
+      const segs = toSegments(sid, raw.map((x) => ({ ...x, start: x.start + offset, end: x.end + offset })), run);
       // Live: Text sofort zeigen, die Gliederung folgt im nächsten Analysefenster.
       for (const seg of segs) {
         r.shown.add(seg.id);
@@ -395,7 +409,7 @@ export function startLive(sid: string) {
       void pump(r);
     },
     (msg) => fail(sid, new Error(msg)),
-    (text, sp) => publish(sid, { type: "interim", text, speakerId: sp === null ? null : speakerFor(sid, sp) }),
+    (text, sp) => publish(sid, { type: "interim", text, speakerId: sp === null ? null : speakerFor(sid, sp, run) }),
   );
   meta(sid, { status: "running", progress: "Höre zu …" });
   return r;

@@ -53,6 +53,11 @@ export interface Speaker {
   label: string;
   name: string | null;
   color: number;
+  /**
+   * Nur bei Stimmen aus einer späteren Live-Verbindung (Weiter mithören): Vermutung der KI,
+   * dass es dieselbe Person ist wie dieser frühere Sprecher. "" = vom Nutzer verworfen.
+   */
+  guess?: string | null;
 }
 
 export interface Segment {
@@ -134,6 +139,7 @@ export type Op =
   /** Mehrere erkannte Stimmen sind dieselbe Person */
   | { type: "merge_speakers"; from: string[]; into: string }
   | { type: "add_speaker"; speaker: Speaker }
+  | { type: "speaker_guess"; id: string; guess: string | null }
   | { type: "interim"; text: string; speakerId: string | null }
   | { type: "session_meta"; patch: Partial<Pick<Session, "status" | "progress" | "costUsd" | "analyzedUntil" | "title" | "summary" | "contextNotes" | "contextDossier" | "contextStatus" | "throttle">>; error?: string };
 

@@ -396,6 +396,22 @@ function SpeakersView() {
     setInto("");
   }
 
+  /** KI-Vorschlag annehmen: neue Stimme nach „Weiter mithören“ in den früheren Sprecher legen. */
+  async function acceptGuess(id: string, target: string) {
+    await post({ action: "merge", from: [id], into: target });
+    if (filter.speakerId === id) setFilter({ speakerId: target });
+    const sp = s!.speakers.find((x) => x.id === id);
+    const t = s!.speakers.find((x) => x.id === target);
+    notify(`${sp?.label} zu „${t?.name || t?.label}“ zusammengelegt.`);
+    setSel((x) => x.filter((y) => y !== id));
+  }
+
+  const guessOf = (id: string) => {
+    const g = s.speakers.find((x) => x.id === id)?.guess;
+    if (!g) return null;
+    return s.speakers.find((x) => x.id === (s.speakerAliases?.[g] ?? g) && x.id !== id) ?? null;
+  };
+
   const toggle = (id: string) => setSel((x) => (x.includes(id) ? x.filter((y) => y !== id) : [...x, id]));
   const target = into && sel.includes(into) ? into : sel[0];
 
@@ -436,6 +452,25 @@ function SpeakersView() {
                 </span>
               </div>
               {st.sample && <p className="mt-1.5 line-clamp-2 pl-[3.25rem] text-[12px] text-ink-3 italic">„{st.sample}“</p>}
+              {(() => {
+                const g = guessOf(sp.id);
+                if (!g) return null;
+                return (
+                  <div className="mt-2 ml-[3.25rem] flex flex-wrap items-center gap-2 rounded-lg bg-accent/5 px-2.5 py-1.5 text-[12px]">
+                    <span>
+                      Nach dem Weiterhören neu erkannt. Vermutlich dieselbe Person wie <b>{g.name || g.label}</b>.
+                    </span>
+                    <span className="ml-auto flex gap-1.5">
+                      <button onClick={() => void acceptGuess(sp.id, g.id)} className="rounded-full bg-ink px-3 py-1 font-medium text-bg">
+                        Zusammenlegen
+                      </button>
+                      <button onClick={() => void post({ action: "dismiss_guess", id: sp.id })} className="rounded-full border border-line px-3 py-1">
+                        Nein
+                      </button>
+                    </span>
+                  </div>
+                );
+              })()}
             </li>
           );
         })}

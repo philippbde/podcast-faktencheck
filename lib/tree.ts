@@ -1,5 +1,15 @@
 import type { Claim, Op, Snapshot, Verdict } from "./types";
 
+/**
+ * Kennung der Live-Verbindung, aus der eine Stimme stammt: "" für die erste Verbindung
+ * bzw. die Datei-Transkription, sonst das Kürzel aus „Weiter mithören“ (`<sid>_<run>_sp<n>`).
+ */
+export function speakerRun(sessionId: string, speakerId: string): string {
+  const rest = speakerId.startsWith(`${sessionId}_`) ? speakerId.slice(sessionId.length + 1) : speakerId;
+  const i = rest.lastIndexOf("_sp");
+  return i > 0 ? rest.slice(0, i) : "";
+}
+
 /** Applies a tree operation to a snapshot without mutating it. IDs stay stable. */
 export function applyOp(s: Snapshot, op: Op): Snapshot {
   switch (op.type) {
@@ -54,6 +64,8 @@ export function applyOp(s: Snapshot, op: Op): Snapshot {
         speakerAliases: aliases,
       };
     }
+    case "speaker_guess":
+      return { ...s, speakers: s.speakers.map((sp) => (sp.id === op.id ? { ...sp, guess: op.guess } : sp)) };
     case "add_speaker":
       return s.speakers.some((x) => x.id === op.speaker.id) || s.speakerAliases?.[op.speaker.id] ? s : { ...s, speakers: [...s.speakers, op.speaker] };
     case "session_meta":

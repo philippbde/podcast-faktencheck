@@ -70,6 +70,9 @@ function migrate(d: DatabaseSync) {
   try {
     d.exec("ALTER TABLE speakers ADD COLUMN alias_of TEXT");
   } catch {}
+  try {
+    d.exec("ALTER TABLE speakers ADD COLUMN guess TEXT");
+  } catch {}
   for (const col of ["context_notes", "context_dossier", "context_status"]) {
     try {
       d.exec(`ALTER TABLE sessions ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`);
@@ -138,6 +141,7 @@ export function getSnapshot(id: string): Snapshot | null {
       label: r.label as string,
       name: (r.name as string) ?? null,
       color: r.color as number,
+      guess: (r.guess as string | null) ?? null,
     })),
     segments: (d.prepare("SELECT * FROM segments WHERE session_id = ? ORDER BY start").all(id) as Row[]).map((r) => ({
       id: r.id as string,
@@ -248,6 +252,9 @@ export function persistOp(sessionId: string, op: Op) {
       d.prepare(`UPDATE speakers SET alias_of = ? WHERE session_id = ? AND (id IN (${q}) OR alias_of IN (${q}))`).run(op.into, sessionId, ...from, ...from);
       break;
     }
+    case "speaker_guess":
+      d.prepare("UPDATE speakers SET guess = ? WHERE id = ?").run(op.guess, op.id);
+      break;
     case "add_speaker":
       d.prepare("INSERT OR IGNORE INTO speakers (id,session_id,label,name,color) VALUES (?,?,?,?,?)").run(op.speaker.id, sessionId, op.speaker.label, op.speaker.name, op.speaker.color);
       break;

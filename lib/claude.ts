@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import { getSettings } from "./settings";
-import { fmtTime } from "./tree";
+import { fmtTime, speakerRun } from "./tree";
 import type { Snapshot, Source, Verdict } from "./types";
 
 /** Gliederung: Haiku (sehr günstig, läuft oft). Faktencheck: Sonnet, wahlweise Opus. */
@@ -75,6 +75,7 @@ const AnalysisZ = z.object({
   merge_topics: z.array(z.object({ from: z.string(), into: z.string() })),
   move_aspects: z.array(z.object({ aspect: z.string(), topic: z.string() })),
   speaker_names: z.array(z.object({ speaker_id: z.string(), name: z.string() })),
+  speaker_matches: z.array(z.object({ speaker_id: z.string(), same_as: z.string() })),
   episode_summary: z.string().nullable(),
   episode_title: z.string().nullable(),
 });
@@ -94,8 +95,33 @@ Regeln:
 - Zusammenfassungen: 1–2 Sätze, aktualisiere sie (summaries) für Themen/Aspekte, die sich durch das neue Stück verändert haben.
 - renames/merge_topics/move_aspects nur, wenn die Gliederung dadurch klar besser wird – sie sollte für Hörer stabil wirken.
 - speaker_names: nur wenn sich jemand eindeutig vorstellt, namentlich angesprochen wird oder der <kontext_zur_folge> die Zuordnung klar macht (z. B. Moderator der Sendung).
+- speaker_matches: Nach einer Pause in der Aufnahme vergibt die Spracherkennung neue Sprecher-IDs, auch für Personen, die vorher schon gesprochen haben. Gibt es einen Block <stimmen_nach_pause>, ordne jede dort genannte neue Stimme (speaker_id) einem früheren Sprecher (same_as) zu – aber nur, wenn es klar ist: gleicher Name oder gleiche Anrede, gleiche Rolle (Moderation stellt Fragen, Gast antwortet), direkte Fortsetzung desselben Gedankens. Im Zweifel weglassen. Ohne diesen Block ein leeres Array.
 - Gibt es einen <kontext_zur_folge>, nutze ihn für die korrekte Schreibweise von Namen und Begriffen und zur Einordnung – Fakten stammen aber immer aus dem Transkript, nie aus dem Kontext.
 - episode_summary: 2–3 Sätze über die ganze Folge bisher, nur wenn es sich spürbar geändert hat; sonst null. episode_title: nur wenn noch keiner gesetzt ist und das Thema klar ist; sonst null.`;
+
+/** Neue Stimmen aus „Weiter mithören“, die noch keinem früheren Sprecher zugeordnet sind. */
+function voicesBlock(s: Snapshot): string {
+  const sid = s.session.id;
+  const said = (id: string) => s.segments.filter((x) => x.speakerId === id);
+  const open = s.speakers.filter((sp) => speakerRun(sid, sp.id) && sp.guess == null && said(sp.id).length);
+  if (!open.length) return "";
+  const sample = (id: string) =>
+    [...said(id)]
+      .sort((a, b) => b.text.length - a.text.length)
+      .slice(0, 2)
+      .map((x) => `„${x.text.slice(0, 160)}“`)
+      .join(" ");
+  const line = (sp: Snapshot["speakers"][number]) => `- ${sp.id}: ${sp.name ?? sp.label} – ${sample(sp.id) || "(noch nichts gesagt)"}`;
+  const earlier = s.speakers.filter((sp) => !open.includes(sp));
+  return [
+    "\n<stimmen_nach_pause>",
+    "Neue Stimmen nach der Pause:",
+    ...open.map(line),
+    "Frühere Sprecher:",
+    ...(earlier.length ? earlier.map(line) : ["(keine)"]),
+    "</stimmen_nach_pause>",
+  ].join("\n");
+}
 
 function treeForPrompt(s: Snapshot): string {
   if (!s.topics.length) return "(noch leer)";
@@ -126,6 +152,7 @@ export async function analyzeChunk(
     `Bisherige Folgen-Zusammenfassung: ${s.session.summary || "(keine)"}`,
     contextBlock(s),
     `\n<gliederung>\n${treeForPrompt(s)}\n</gliederung>`,
+    voicesBlock(s),
     context.length ? `\n<vorher_zum_kontext>\n${context.map(fmt).join("\n")}\n</vorher_zum_kontext>` : "",
     segs.length ? `\n<neues_transkript>\n${segs.map(fmt).join("\n")}\n</neues_transkript>` : "",
     final
