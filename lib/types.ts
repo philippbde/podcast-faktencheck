@@ -25,7 +25,6 @@ export interface Source {
 
 export interface Session {
   currentTopicId?: string;
-  followTopicCheck?: boolean;
   id: string;
   title: string;
   source: "demo" | "live" | "episode";
@@ -90,8 +89,7 @@ export interface TopicReview {
 }
 
 export interface Topic {
-  thesis?: string;
-  review?: TopicReview;
+  historicalReviews?: TopicReview[];
   id: string;
   title: string;
   summary: string;
@@ -136,12 +134,26 @@ export interface Claim {
   position: number;
 }
 
+/** ownerId identifies the aspect of a named group, otherwise the topic. */
+export interface ConversationSubject {
+  ownerId: string;
+  researchGroup: string | null;
+}
+
+export interface ConversationContext extends ConversationSubject {
+  at: number;
+  text: string;
+  centralClaimId: string | null;
+  current: boolean;
+}
+
 export interface Snapshot {
   session: Session;
   speakers: Speaker[];
   mergedSpeakers?: Speaker[];
   segments: Segment[];
   topics: Topic[];
+  contexts?: ConversationContext[];
   aspects: Aspect[];
   claims: Claim[];
   /** Live: der gerade gesprochene, noch nicht fertige Satz (nicht gespeichert) */
@@ -151,8 +163,7 @@ export interface Snapshot {
 }
 
 export type Op =
-  | { type: "topic_thesis"; topicId: string; thesis: string }
-  | { type: "topic_review"; topicId: string; review: TopicReview }
+  | { type: "conversation_context"; context: ConversationContext }
   | { type: "claim_note"; claimId: string; note: string }
   | { type: "update_claim"; claimId: string; text: string; quote: string; checkworthiness: number }
   | { type: "add_segment"; segment: Segment }
@@ -183,7 +194,7 @@ export type Op =
   | { type: "add_speaker"; speaker: Speaker }
   | { type: "speaker_guess"; id: string; guess: string | null }
   | { type: "interim"; text: string; speakerId: string | null }
-  | { type: "session_meta"; patch: Partial<Pick<Session, "status" | "progress" | "costUsd" | "analyzedUntil" | "title" | "summary" | "contextNotes" | "contextDossier" | "contextStatus" | "throttle" | "followTopicCheck" | "currentTopicId">>; error?: string };
+  | { type: "session_meta"; patch: Partial<Pick<Session, "status" | "progress" | "costUsd" | "analyzedUntil" | "title" | "summary" | "contextNotes" | "contextDossier" | "contextStatus" | "throttle" | "currentTopicId">>; error?: string };
 
 export interface SessionListItem {
   session: Session;

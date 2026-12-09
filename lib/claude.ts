@@ -4,8 +4,8 @@ import { z } from "zod";
 import { getSettings } from "./settings";
 import { recordingFetch } from "./limits";
 import { CliError, runClaudeCli } from "./claude-cli";
-import { fmtTime, resolveSpeaker, speakerRun } from "./tree";
-import type { Snapshot, Source, Verdict } from "./types";
+import { contextAt, fmtTime, resolveSpeaker, speakerRun } from "./tree";
+import type { ConversationContext, Snapshot, Source, Verdict } from "./types";
 
 /** Gliederung: Haiku (sehr günstig, läuft oft). Faktencheck: Sonnet, wahlweise Opus. */
 export const MODEL_STRUCTURE = "claude-haiku-5-5";
@@ -64,6 +64,7 @@ const AnalysisZ = z.object({
   new_aspects: z.array(z.object({ ref: z.string(), topic: z.string(), title: z.string(), summary: z.string() })),
   claims: z.array(
     z.object({
+      ref: z.string(),
       aspect: z.string(),
       research_group: z.string().nullable(),
       segment_id: z.string(),
@@ -75,8 +76,10 @@ const AnalysisZ = z.object({
   ),
   claim_updates: z.array(z.object({ id: z.string(), text: z.string(), quote: z.string(), checkworthiness: z.number() })),
   renames: z.array(z.object({ id: z.string(), title: z.string() })),
-  current_topic: z.string().nullable(),
-  topic_theses: z.array(z.object({ topic: z.string(), statement: z.string() })),
+  conversation_contexts: z.array(z.object({
+    owner: z.string(), research_group: z.string().nullable(), context: z.string(),
+    central_claim: z.string().nullable(), current: z.boolean(),
+  })),
   summaries: z.array(z.object({ id: z.string(), summary: z.string() })),
   merge_topics: z.array(z.object({ from: z.string(), into: z.string() })),
   move_aspects: z.array(z.object({ aspect: z.string(), topic: z.string() })),
@@ -104,15 +107,15 @@ Du bekommst die bisherige Gliederung (mit festen IDs) und ein neues Stück Trans
 Regeln:
 - Alles, was du schreibst, ist Deutsch, auch wenn der Podcast englisch ist. "quote" bleibt im Originalwortlaut.
 - Themen sind breit (3–8 pro Folge, z. B. „Energie & Strompreise“), Aspekte sind konkrete Unterfragen (2–5 pro Thema). Ordne Neues bevorzugt bestehenden Themen und Aspekten zu; lege nur bei wirklich neuem Gegenstand etwas an.
-- Neue Themen/Aspekte bekommen eine kurze Referenz (T1, A1, …), auf die du dich in derselben Antwort beziehen darfst. Sonst verweist du mit der bestehenden ID.
+- Neue Themen, Aspekte und Aussagen bekommen eindeutige kurze Referenzen (T1, A1, C1, …), auf die du dich in derselben Antwort beziehen darfst. Sonst verweist du mit der bestehenden ID.
 - Fakten: nur Aussagen, die man mit öffentlichen Quellen prüfen könnte oder die als Tatsache behauptet werden – Zahlen, Ereignisse, Studienergebnisse, Zitate, Rechtslage. Formuliere sie eigenständig verständlich (wer, was, wann), ein Satz. Meinungen und Prognosen nur aufnehmen, wenn sie als Tatsache auftreten, und dann als "opinion"/"forecast" markieren. Keine Doppelungen zu bereits erfassten Fakten.
 - Formuliere den Fakt als die Sache selbst, nicht als Bericht über das Sprechen: Wer im Podcast spricht, zeigt die App ohnehin an. Also „Rund 85 % der Teile humanoider Roboter stammen aus China.“ statt „Klöckner sagt, in seinen Vorträgen betone er, dass 85 % …“ und statt „laut Sprecher/Moderation …“. Rahmungen wie „ich sage gern“, „in meinen Vorträgen“, „ich habe gelesen“ lässt du weg. Eine Zuschreibung gehört nur dann in den Text, wenn sie selbst geprüft werden soll: ein Zitat oder eine Handlung einer Person außerhalb des Gesprächs („Jensen Huang sagte vor dem Kongress, …“) oder eine genannte Quelle für eine Zahl („laut Reuters …“, „laut einer Bain-Studie …“).
 - Nimm Einschränkungen und Präzisierungen des Sprechers in den Fakt auf (Bezugsgröße, Zeitraum, Region, „bei humanoiden Robotern“), denn sie entscheiden, ob die Aussage stimmt. Präzisiert oder korrigiert jemand später einen bereits erfassten Fakt (z. B. „die 85 Prozent beziehe ich auf humanoide Roboter“), lege keinen neuen an, sondern gib in claim_updates die ID des Fakts (aus der <gliederung>, Form [c_…]) mit neuem text, quote und checkworthiness zurück. Sonst ein leeres Array.
 - checkworthiness (0–1): Bewerte den Inhalt, nicht die Rahmung. Hoch (≥ 0,75): konkrete Zahlen, Anteile, Rekorde, Kausalbehauptungen und Ereignisse, die für das Argument tragen und bei denen ein Hörer sich fragt „stimmt das wirklich?“ – erst recht, wenn sie überraschend, zugespitzt oder strittig sind. Mittel (0,4–0,7): belegbare Details am Rande. Niedrig (< 0,4): Allgemeinwissen, Nebensächliches, Anekdoten, persönliche Erlebnisse, Aussagen darüber, was jemand gern sagt oder meint.
 - research_group: Kurzer Titel für ein konkretes Ereignis oder eine gemeinsame Recherchefrage (z. B. „Snowflake · Quartalszahlen Q3 FY27“). Bündle bei einer Produkt- oder Modellvorstellung die Veröffentlichung, die genannten Eigenschaften und die dazu diskutierten Benchmarkergebnisse derselben Version. Sie können unterschiedliche Primärquellen benötigen (Ankündigung, Modellkarte, Ranglisten). Eine bloße Erwähnung desselben Herstellers oder eines Vergleichsmodells reicht nicht. Über mehrere Fenster für dieselbe Frage denselben Titel und Aspekt wiederverwenden. Auch der ersten passenden Aussage den Titel geben. Verschiedene Unternehmen, Berichte oder eigenständige Fragen trennen. Bei Einzelthemen null. Jede Teilbehauptung behält ihr eigenes Urteil.
 - segment_id: die ID des Transkript-Abschnitts, in dem die Aussage fällt.
-- current_topic: ID oder neue Referenz des Themas am Ende des neuen Gesprächsabschnitts, auch wenn keine neue prüfbare Aussage fällt. Bei uneindeutiger Zuordnung oder leerem Transkript null.
-- topic_theses: Für jedes besprochene Thema mit einer überprüfbaren Kernaussage formuliere die zentrale Tatsachenbehauptung aus dem Gespräch als eigenständigen Satz. Nenne den konkreten Gegenstand und relevante Einschränkungen. Verweise auf Themen-ID oder neue Themenreferenz. Aktualisiere eine vorhandene Kernaussage nur bei einer inhaltlichen Änderung, nicht bei Wiederholung oder bloßer Umformulierung. Für rein subjektive Diskussionen keine Behauptung erfinden.
+- conversation_contexts: Beschreibe für jeden neuen oder veränderten Gesprächsgegenstand in ein bis zwei neutralen Sätzen, worüber gesprochen wird (Fragestellung, Vergleich, Einschränkungen). Keine Bewertung und keine übergreifende Behauptung ableiten. Bei benannter research_group ist owner der Aspekt und research_group exakt der Gruppentitel. Für Themenkontext ist owner das Thema, research_group null. Vermische keine Modellvorstellungen. Gib auch den unveränderten Gegenstand am Ende des Fensters mit current=true zurück, selbst wenn keine neue Aussage fiel. Höchstens ein Gegenstand ist current. Ohne neues Transkript bleibt conversation_contexts leer.
+- central_claim: Nur wenn eine konkrete zentrale Tatsachenbehauptung ausdrücklich im Transkript steht, verweise auf ihre vorhandene Claim-ID oder neue C-Referenz desselben Gegenstands. quote der Aussage muss eine wörtliche, zusammenhängende Stelle ihres segment_id sein. Sonst null. Kein Ersatz anhand der Relevanz, keine eigens formulierte These.
 - Zusammenfassungen: 1–2 Sätze, aktualisiere sie (summaries) für Themen/Aspekte, die sich durch das neue Stück verändert haben.
 - renames/merge_topics/move_aspects nur, wenn die Gliederung dadurch klar besser wird – sie sollte für Hörer stabil wirken.
 - segment_kinds: Kennzeichne Werbetexte/Sponsoring/Produktangebote als "advertisement", redaktionelle oder rechtliche Vorbemerkungen/Haftungsausschlüsse als "disclaimer". Normale Gespräche über Werbung oder Disclaimer sind "conversation". Nenne die segment_id jedes betroffenen Abschnitts; Korrekturen früherer Klassifikationen sind erlaubt. Die Beitragsart ist unabhängig von der Person: Liest ein bekannter Host Werbung oder Disclaimer vor, behält er seinen Namen. Eine eigene, nicht identifizierbare reine Werbe- oder Disclaimer-Stimme darf in speaker_names "Werbung" bzw. "Disclaimer" heißen. Benenne nie einen bekannten Gesprächsteilnehmer wegen eines einzelnen solchen Textes um.
@@ -200,12 +203,18 @@ function treeForPrompt(s: Snapshot): string {
   if (!s.topics.length) return "(noch leer)";
   const lines: string[] = [];
   for (const t of [...s.topics].sort((a, b) => a.position - b.position)) {
-    lines.push(`Thema ${t.id}: ${t.title} — ${t.summary}${t.thesis ? ` · Kernaussage: ${t.thesis}` : ""}`);
+    lines.push(`Thema ${t.id}: ${t.title} — ${t.summary}`);
     for (const a of s.aspects.filter((x) => x.topicId === t.id)) {
       lines.push(`  Aspekt ${a.id}: ${a.title} — ${a.summary}`);
       for (const c of s.claims.filter((x) => x.aspectId === a.id)) lines.push(`    • [${c.id}]${c.researchGroup ? ` (Gruppe: ${c.researchGroup})` : ""} ${c.text.slice(0, 160)}`);
     }
   }
+  const latest = new Map<string, ConversationContext>();
+  for (const c of s.contexts ?? []) {
+    const key = JSON.stringify([c.ownerId, c.researchGroup]);
+    if ((latest.get(key)?.at ?? -1) <= c.at) latest.set(key, c);
+  }
+  for (const c of latest.values()) lines.push(`Kontext ${c.ownerId} ${c.researchGroup ?? ""}: ${c.text}${c.centralClaimId ? ` (zentrale Aussage: ${c.centralClaimId})` : ""}`);
   return lines.join("\n");
 }
 
@@ -398,9 +407,13 @@ const BATCH_SUBMIT: Anthropic.Beta.BetaTool = {
 function claimPrompt(s: Snapshot, c: Snapshot["claims"][number]) {
   const a = s.aspects.find((x) => x.id === c.aspectId);
   const t = s.topics.find((x) => x.id === a?.topicId);
+  const topicContext = t && (contextAt(s, { ownerId: t.id, researchGroup: null })?.text || t.summary);
+  const groupContext = c.researchGroup && contextAt(s, { ownerId: c.aspectId, researchGroup: c.researchGroup })?.text;
   return `Aussage: ${c.text}
 Originalwortlaut: „${c.quote}“
 Thema: ${t?.title ?? "?"} › ${a?.title ?? "?"}
+Neutraler Gesprächskontext (nur zur Einordnung). Belege die Aussage mit externen Quellen.
+Themenkontext: ${topicContext || t?.title || "keine Angabe"}${c.researchGroup ? `\nForschungsgruppe: ${c.researchGroup}${groupContext ? ` — ${groupContext}` : ""}` : ""}
 ${c.userNote ? `\nEINWAND DES NUTZERS (prüfe ihn ernsthaft nach, übernimm ihn aber nicht ungeprüft; nenne im Ergebnis, ob er sich bestätigt): ${c.userNote.slice(0, 1500)}\n` : ""}`;
 }
 

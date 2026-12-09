@@ -1,4 +1,4 @@
-import type { Claim, Op, Snapshot, Verdict } from "./types";
+import type { Claim, ConversationContext, ConversationSubject, Op, Snapshot, Verdict } from "./types";
 
 export function researchGroupKey(c: Claim) {
   return c.researchGroup ? JSON.stringify([c.aspectId, c.researchGroup]) : c.id;
@@ -53,21 +53,35 @@ export function applyOp(s: Snapshot, op: Op): Snapshot {
       return op.kind === "topic"
         ? { ...s, topics: s.topics.map((t) => (t.id === op.id ? { ...t, title: op.title } : t)) }
         : { ...s, aspects: s.aspects.map((a) => (a.id === op.id ? { ...a, title: op.title } : a)) };
-    case "topic_thesis":
-      return { ...s, topics: s.topics.map(t => t.id === op.topicId ? { ...t, thesis: op.thesis } : t) };
-    case "topic_review":
-      return { ...s, topics: s.topics.map(t => t.id === op.topicId ? { ...t, review: op.review } : t) };
+    case "conversation_context": {
+      const entry = op.context;
+      const previous = (s.contexts ?? []).filter(c => c.at !== entry.at || !sameSubject(c, entry));
+      return { ...s, contexts: [...previous, entry] };
+    }
     case "update_summary":
       if (op.kind === "session") return { ...s, session: { ...s.session, summary: op.summary } };
       return op.kind === "topic"
         ? { ...s, topics: s.topics.map((t) => (t.id === op.id ? { ...t, summary: op.summary } : t)) }
         : { ...s, aspects: s.aspects.map((a) => (a.id === op.id ? { ...a, summary: op.summary } : a)) };
-    case "merge_topics":
+    case "merge_topics": {
+      const remaining = (s.contexts ?? []).filter(c => c.ownerId !== op.from || c.researchGroup !== null);
+      const contexts = new Map(remaining.map(c => [JSON.stringify([c.ownerId, c.researchGroup, c.at]), c]));
+      for (const c of s.contexts ?? []) {
+        if (c.ownerId !== op.from || c.researchGroup !== null) continue;
+        const key = JSON.stringify([op.into, null, c.at]);
+        const target = contexts.get(key);
+        contexts.set(key, target ? { ...target, current: target.current || c.current } : { ...c, ownerId: op.into });
+      }
       return {
         ...s,
-        topics: s.topics.filter((t) => t.id !== op.from),
+        topics: s.topics.filter(t => t.id !== op.from).map(t => t.id === op.into ? {
+          ...t, historicalReviews: [...(t.historicalReviews ?? []), ...(s.topics.find(x => x.id === op.from)?.historicalReviews ?? [])],
+        } : t),
+        contexts: [...contexts.values()],
+        session: s.session.currentTopicId === op.from ? { ...s.session, currentTopicId: op.into } : s.session,
         aspects: s.aspects.map((a) => (a.topicId === op.from ? { ...a, topicId: op.into } : a)),
       };
+    }
     case "move_aspect":
       return { ...s, aspects: s.aspects.map((a) => (a.id === op.aspectId ? { ...a, topicId: op.topicId } : a)) };
     case "update_claim":
@@ -215,19 +229,95 @@ export function claimsOfAspect(s: Snapshot, aspectId: string) {
   return s.claims.filter((c) => c.aspectId === aspectId).sort((a, b) => a.start - b.start);
 }
 
-export function currentTopic(s: Snapshot) {
-  const explicit = s.topics.find(t => t.id === s.session.currentTopicId);
-  if (explicit) return explicit;
-  const last = s.claims.reduce<Claim | undefined>((latest, c) => !latest || c.start >= latest.start ? c : latest, undefined);
-  const aspect = s.aspects.find(a => a.id === last?.aspectId);
-  return s.topics.find(t => t.id === aspect?.topicId) ?? s.topics.at(-1);
+export function subjectOf(s: Snapshot, c: Claim): ConversationSubject | undefined {
+  const aspect = s.aspects.find(a => a.id === c.aspectId);
+  if (aspect) return { ownerId: c.researchGroup ? aspect.id : aspect.topicId, researchGroup: c.researchGroup || null };
 }
 
-export function topicStatement(s: Snapshot, topic: Snapshot["topics"][number]) {
-  if (topic.thesis) return topic.thesis;
-  // Ältere Themen haben nur eine redaktionelle Beschreibung.
-  const claims = claimsOfTopic(s, topic.id).filter(c => c.type !== "opinion" && c.type !== "forecast" && c.verdict !== "not_checkable");
-  return claims.sort((a, b) => b.checkworthiness - a.checkworthiness)[0]?.text ?? "";
+export function sameSubject(a: ConversationSubject, b: ConversationSubject) {
+  return a.ownerId === b.ownerId && a.researchGroup === b.researchGroup;
+}
+
+export function contextAt(s: Snapshot, subject: ConversationSubject, through = Infinity) {
+  return (s.contexts ?? []).reduce<ConversationContext | undefined>((latest, c) =>
+    sameSubject(c, subject) && c.at <= through && (!latest || latest.at <= c.at) ? c : latest, undefined);
+}
+
+/** A highlighted claim must still point to its own words after corrections and tree moves. */
+export function centralClaim(s: Snapshot, subject: ConversationSubject, ref: string | null | undefined) {
+  if (!ref) return;
+  const claim = s.claims.find(c => c.id === ref);
+  if (!claim || claim.type === "opinion" || claim.type === "forecast" || claim.verdict === "not_checkable") return;
+  const aspect = s.aspects.find(a => a.id === claim.aspectId);
+  if (subject.researchGroup
+    ? claim.aspectId !== subject.ownerId || claim.researchGroup !== subject.researchGroup
+    : aspect?.topicId !== subject.ownerId) return;
+  const quote = claim.quote?.trim().replace(/\s+/g, " ");
+  const segment = s.segments.find(seg => seg.id === claim.segmentId);
+  if (quote && segment?.text.replace(/\s+/g, " ").includes(quote)) return claim;
+}
+
+export const isOpenClaim = (c: Claim) => c.verdict === "unchecked" && c.type !== "forecast" && c.type !== "opinion";
+
+export interface TickerCard extends ConversationSubject {
+  topicId: string;
+  title: string;
+  context: string;
+  central?: Claim;
+  members: Claim[];
+}
+
+/** Build scope once, before pagination. Filters constrain the rows, reference, counts and action together. */
+export function tickerAt(s: Snapshot, filter: Filter, essential: boolean, sort: SortMode, through = Infinity) {
+  const cards = new Map<string, TickerCard>();
+  const cardFor = (subject: ConversationSubject) => {
+    const key = JSON.stringify([subject.ownerId, subject.researchGroup]);
+    const existing = cards.get(key);
+    if (existing) return existing;
+    const topicId = subject.researchGroup ? s.aspects.find(a => a.id === subject.ownerId)?.topicId : subject.ownerId;
+    const topic = s.topics.find(t => t.id === topicId);
+    if (!topic) return;
+    const entry = contextAt(s, subject, through);
+    const card: TickerCard = { ...subject, topicId: topic.id, title: subject.researchGroup || topic.title,
+      context: entry?.text || (!subject.researchGroup && through === Infinity ? topic.summary : "") || "", members: [] };
+    cards.set(key, card);
+    return card;
+  };
+  const heard = s.claims.filter(c => c.start <= through && c.verdict !== "not_checkable")
+    .sort((a, b) => b.start - a.start || b.position - a.position);
+  for (const c of heard) {
+    if (!matches(c, filter) || (essential && (c.checkworthiness < 0.75 || c.type === "opinion" || c.type === "forecast"))) continue;
+    const subject = subjectOf(s, c);
+    const card = subject && cardFor(subject);
+    if (card) card.members.push(c);
+  }
+  const last = heard[0];
+  const focus = (s.contexts ?? []).reduce<ConversationContext | undefined>((latest, c) =>
+    c.current && c.at <= through && (!latest || latest.at <= c.at) ? c : latest, undefined);
+  let subject = last && subjectOf(s, last);
+  if (focus && (!last || focus.at >= last.start)) subject = focus;
+  if (!focus && through === Infinity) {
+    const topicId = s.session.currentTopicId ?? (!last ? s.topics.at(-1)?.id : undefined);
+    if (topicId && (!last || s.aspects.find(a => a.id === last.aspectId)?.topicId !== topicId)) {
+      subject = { ownerId: topicId, researchGroup: null };
+    }
+  }
+  let current = subject && cardFor(subject);
+  if (current && !current.members.length && (essential || filter.speakerId || filter.mode !== "all")) {
+    cards.delete(JSON.stringify([current.ownerId, current.researchGroup]));
+    current = undefined;
+  }
+  for (const card of cards.values()) {
+    const ref = contextAt(s, card, through)?.centralClaimId;
+    const referenced = centralClaim(s, card, ref);
+    if (referenced && card.members.includes(referenced)) card.central = referenced;
+  }
+  const history = [...cards.values()].filter(card => card !== current);
+  if (sort === "critical") {
+    const score = (card: TickerCard) => Math.max(0, ...card.members.map(c => severity(c.verdict)));
+    history.sort((a, b) => score(b) - score(a));
+  }
+  return { current, history };
 }
 
 export function claimsOfTopic(s: Snapshot, topicId: string) {

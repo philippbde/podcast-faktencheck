@@ -18,6 +18,7 @@ function load(file, mocks, extra = {}) {
   }).outputText, context, { filename: file });
   return context.exports;
 }
+const tree = load('lib/tree.ts', {});
 const flush = () => new Promise(setImmediate);
 function deferred() {
   let resolve, reject;
@@ -38,7 +39,7 @@ function claude(create) {
     '@anthropic-ai/sdk': SDK,
     '@anthropic-ai/sdk/helpers/beta/zod': { betaZodOutputFormat: () => ({}) },
     './settings': { getSettings: () => ({ anthropicKey: 'mock', checkQuality: 'fast' }) },
-    './tree': { fmtTime: String, speakerRun: () => '' },
+    './tree': tree,
     './limits': { recordingFetch: undefined },
     './claude-cli': { runClaudeCli: () => { throw new Error('CLI im Test nicht erwartet'); }, CliError: Error },
   });
@@ -118,7 +119,7 @@ function pipeline(overrides = {}) {
         if (op.type === 'add_speaker') snap.speakers.push(op.speaker);
         if (op.type === 'add_segment') snap.segments.push(op.segment);
         if (op.type === 'add_claim') snap.claims.push(op.claim);
-        if (op.type === 'topic_review') snap.topics.find(t => t.id === op.topicId).review = op.review;
+        if (op.type === 'conversation_context') snap.contexts = tree.applyOp(snap, op).contexts;
         if (op.type === 'add_topic') snap.topics.push(op.topic);
         if (op.type === 'add_aspect') snap.aspects.push(op.aspect);
       },
@@ -127,7 +128,7 @@ function pipeline(overrides = {}) {
     './bus': { publish: () => {}, listenerCount: () => 0 },
     './debugstats': { bootedAt: 0, statsOf: () => ({ audioChunks: 0, audioBytes: 0, calls: [], analyses: [], ops: 0, opTypes: {}, interims: 0 }), traceAnalysis() {}, traceAudio() {}, traceCall() {} },
     './settings': { getSettings: () => ({ autoCheckThreshold: .75, checkQuality: 'fast' }) },
-    './tree': { ...load('lib/tree.ts', {}), newId: () => `seg${++nextId}` },
+    './tree': { ...tree, newId: () => `seg${++nextId}` },
     './checklevels': { stricter: t => t >= .75 ? t : t >= .6 ? .75 : .6 },
     './deepgram': { DEEPGRAM_USD_PER_MIN: { prerecorded: 0 },
       transcribeUrl: async () => ({ segments: [{ speaker: 0, start: 0, end: 240, text: 'Test' }], duration: 240 }),
@@ -595,32 +596,262 @@ test('topic check researches open claims across aspects once and excludes comple
   assert.equal(snap.claims.find(c => c.id === 'outside').verdict, 'unchecked');
 });
 
-test('continuous topic check catches a changed summary once, preserves individual verdicts and stops on disable', async () => {
+const ergoClaims = require('./fixtures/amazon-ergo.json');
+const groupName = 'Amazon Ergo · Veröffentlichung und Benchmarks';
+const group = { ownerId: 'a_nfvegicb', researchGroup: groupName };
+const all = { mode: 'all', speakerId: null };
+function ergoEpisode(s) {
+  s.topics = [{ id: 'ai', title: 'Nvidia & KI-Chip-Exporte', summary: 'Über Chips und offene Modelle.' }];
+  s.aspects = [{ id: group.ownerId, topicId: 'ai' }, { id: 'other-aspect', topicId: 'ai' }];
+  s.claims = ergoClaims.map((c, i) => ({ ...c, position: i, speakerId: 'host', sources: [], finding: '', reasoning: '' }));
+  s.claims.push({ ...s.claims[3], aspectId: 'other-aspect', id: 'same-name', start: 1300, verdict: 'unchecked' });
+}
+
+test('the seven Amazon Ergo claims share one card through filtering, playback and rewind', () => {
+  const s = snapshot();
+  ergoEpisode(s);
+  const first = s.claims.find(c => c.id === 'c_owclkaav');
+  first.segmentId = 'opening';
+  s.segments = [{ id: 'opening', text: first.quote }];
+  const end = 7565;
+  s.contexts = [
+    { ...group, at: 7460, centralClaimId: first.id, text: 'Vorstellung des Modells', current: true },
+    { ...group, at: end, centralClaimId: null, text: 'Diskussion der Benchmarks', current: true },
+  ];
+  const card = (t, filter = all, essential = false) => tree.tickerAt(s, filter, essential, 'time', t).current;
+  assert.equal(card(end).title, groupName);
+  assert.deepEqual(Array.from(card(end).members, c => c.id).sort(), ergoClaims.filter(c => c.researchGroup).map(c => c.id).sort());
+  assert.equal(card(end).members.filter(tree.isOpenClaim).length, 3);
+  assert.equal(card(end).central, undefined);
+  assert.equal(card(end).context, 'Diskussion der Benchmarks');
+  assert.equal(card(7473).context, 'Vorstellung des Modells');
+  assert.equal(card(7473).central, first);
+  assert.equal(card(7473).members.length, 2);
+  assert.equal(card(7448).central, undefined);
+  assert.equal(card(7448).context, '');
+  assert.equal(card(1370).title, s.topics[0].title);
+  assert.equal(card(1200), undefined);
+  assert.deepEqual(Array.from(card(end, { ...all, mode: 'problems' }).members, c => c.id), ['c_ms5x3v92']);
+  assert.equal(card(end, { ...all, mode: 'open' }).members.length, 3);
+  assert.equal(card(end, { ...all, speakerId: 'guest' }), undefined);
+  assert.equal(card(end, all, true), undefined);
+  assert.equal(card(Infinity).members.length, 7);
+  s.contexts.push({ ownerId: 'ai', researchGroup: null, at: end + 1, current: true, text: 'Anderes Thema im Gespräch', centralClaimId: null });
+  assert.equal(card(Infinity).title, s.topics[0].title);
+  assert.equal(card(end).title, groupName);
+});
+
+test('one click checks one Ergo claim; a group click takes only the remaining visible open IDs once', async () => {
+  const single = deferred(), calls = [];
+  const { api, snap } = pipeline({ claude: {
+    checkClaim: (_s, id) => { calls.push([id]); return single.promise; },
+    checkClaims: async (_s, ids) => {
+      calls.push(Array.from(ids));
+      return { results: new Map(ids.map(id => [id, verdict.input])), cost: [] };
+    },
+  } });
+  ergoEpisode(snap);
+  const preserved = snap.claims.filter(c => tree.hasResult(c)).map(c => [c.id, c.verdict]);
+  api.enqueueCheck('s', 'c_k4j2jnd2');
+  const requested = new Set(snap.claims.map(c => c.id));
+  // Even an overbroad or stale client list cannot pull in a different subject or future claim.
+  assert.equal(api.enqueueTopic('s', 'ai', requested, group, 7530), 0);
+  assert.equal(api.enqueueTopic('s', 'ai', requested, group, 7565), 2);
+  assert.equal(api.enqueueTopic('s', 'ai', requested, group, 7565), 0);
+  assert.deepEqual(calls, [['c_k4j2jnd2'], ['c_m4zvnda9', 'c_531ipkan']]);
+  single.resolve({ result: verdict.input, cost: [] });
+  await flush();
+  assert.ok(preserved.every(([id, v]) => snap.claims.find(c => c.id === id).verdict === v));
+  assert.equal(snap.claims.find(c => c.id === 'same-name').verdict, 'unchecked');
+});
+
+test('analysis resolves new and existing claim references and changing context never starts research', async () => {
   const calls = [];
-  const { api, snap } = pipeline({ claude: { checkClaim: (s, id, _fast, signal) => {
-    const d = deferred();
-    calls.push({ text: s.claims.find(c => c.id === id).text, signal, ...d });
-    return d.promise;
-  } } });
-  snap.topics[0].thesis = 'Erste Kernaussage';
-  api.followTopicCheck('s', true);
-  api.followTopicCheck('s', true);
-  assert.equal(calls.length, 1);
-  snap.topics[0].thesis = 'Zweite Kernaussage';
-  calls[0].resolve({ result: verdict.input, cost: [] });
+  class Live { constructor(emit) { this.emit = emit; } cancel() {} }
+  let makeAnalysis;
+  const { api, snap } = pipeline({ deepgram: { DeepgramLive: Live }, claude: {
+    analyzeChunk: async (s, segs) => ({ cost: [], analysis: { ...emptyAnalysis, ...makeAnalysis(s, segs[0]) } }),
+    checkClaim: (...args) => { calls.push(args); throw Error('unexpected check'); },
+    checkClaims: (...args) => { calls.push(args); throw Error('unexpected batch'); },
+    researchContext: (...args) => { calls.push(args); throw Error('unexpected research'); },
+  } });
+  snap.session.mode = snap.session.source = 'live';
+  snap.session.followTopicCheck = true;
+  snap.topics[0].thesis = 'Frühere synthetische These';
+  snap.topics[0].historicalReviews = [{ statement: 'Früher geprüfter Wortlaut', verdict: 'true' }];
+  const context = (owner, name, ref, text = 'Gespräch über die Modellvorstellung.') =>
+    ({ owner, research_group: name, central_claim: ref, context: text, current: true });
+  const runner = api.startLive('s');
+  async function emit(start, text, analysis) {
+    makeAnalysis = analysis;
+    runner.live.emit([{ speaker: 0, start, end: start + 26, text }]);
+    await flush();
+  }
+  await emit(0, 'Das Modell heißt Ergo.', (_s, seg) => ({
+    new_topics: [{ ref: 'T1', title: 'KI', summary: '' }],
+    new_aspects: [{ ref: 'A1', topic: 'T1', title: 'Modelle', summary: '' }],
+    claims: [{ ref: 'C1', aspect: 'A1', research_group: groupName, segment_id: seg.id, text: 'Das Modell heißt Ergo.',
+      quote: 'Modell heißt Ergo', type: 'scientific', checkworthiness: .2 }],
+    conversation_contexts: [context('A1', groupName, 'C1')],
+  }));
+  const c = snap.claims.at(-1), topicId = snap.aspects.at(-1).topicId;
+  assert.equal(snap.contexts.at(-1).centralClaimId, c.id);
+  assert.equal(snap.contexts.at(-1).ownerId, c.aspectId);
+  const updated = 'Die Moderation vergleicht die Modellnamen.';
+  await emit(26, 'Weiter zum Namen.', () => ({ conversation_contexts: [context(c.aspectId, groupName, c.id, updated)] }));
+  assert.equal(snap.contexts.at(-1).centralClaimId, c.id);
+  assert.equal(snap.contexts.at(-1).text, updated);
+  await emit(52, 'Anderes Thema.', () => ({ conversation_contexts: [context('t', null, c.id)] }));
+  assert.equal(snap.contexts.at(-1).centralClaimId, null);
+  await emit(78, 'Zurück zu KI.', () => ({ conversation_contexts: [context(topicId, null, c.id)] }));
+  assert.equal(snap.contexts.at(-1).centralClaimId, c.id);
+  await emit(104, 'Noch ein Modell.', () => ({ conversation_contexts: [context(c.aspectId, groupName, 'unknown')] }));
+  assert.equal(snap.contexts.at(-1).centralClaimId, null);
+  c.quote = 'Diese Behauptung steht nicht im Transkript.';
+  await emit(130, 'Mehr dazu.', () => ({ conversation_contexts: [context(c.aspectId, groupName, c.id)] }));
+  assert.equal(snap.contexts.at(-1).centralClaimId, null);
+  api.cancelSession('s');
+  api.recoverStale('s');
+  assert.deepEqual(calls, []);
+  assert.equal(c.verdict, 'unchecked');
+  assert.equal(snap.topics[0].historicalReviews[0].statement, 'Früher geprüfter Wortlaut');
+});
+
+test('claim research receives its original, nearby transcript and neutral group and topic context', async () => {
+  const s = snapshot();
+  ergoEpisode(s);
+  const c = s.claims.find(c => c.id === 'c_k4j2jnd2');
+  s.contexts = [{ ...group, at: 1, text: 'Preisvergleich', centralClaimId: null },
+    { ownerId: 'ai', researchGroup: null, at: 1, text: 'Offene Modelle', centralClaimId: null }];
+  s.segments = [{ start: c.start, text: 'Das sind die geschätzten Preise.' }];
+  const prompts = [];
+  const api = claude(async body => { prompts.push(body.messages[0].content); return response([verdict], 1); });
+  await api.checkClaim(s, c.id);
+  const prompt = JSON.stringify(prompts[0]);
+  for (const text of [c.quote, groupName, 'Preisvergleich', 'Offene Modelle', 'Neutraler Gesprächskontext', 'externen Quellen', s.segments[0].text]) {
+    assert.ok(prompt.includes(text), text);
+  }
+});
+
+test('context revisions and historical reviews survive SQLite migration, reload and a topic merge', () => {
+  const os = require('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'conversation-context-'));
+  const open = () => load('lib/db.ts', { './tree': tree, './bus': { publish() {} }, './seed': { seedDemo() {} } },
+    { process: { cwd: () => dir } });
+  let db = open();
+  try {
+    const d = db.db();
+    d.exec("INSERT INTO sessions (id,title,source,created_at) VALUES ('s','Test','live','2026-12-09')");
+    d.exec('ALTER TABLE sessions ADD COLUMN follow_topic_check INTEGER DEFAULT 1');
+    d.exec('ALTER TABLE topics ADD COLUMN review TEXT');
+    const review = { statement: 'Der damalige Wortlaut.', verdict: 'false', checkedAt: '2026-05-01', finding: 'Alter Befund', sources: [] };
+    d.prepare('INSERT INTO topics(id,session_id,title,position,review) VALUES (?,?,?,?,?)').run('old','s','Früher',0,JSON.stringify(review));
+    d.close();
+    db = open();
+    let snapshot = db.getSnapshot('s');
+    assert.equal(snapshot.session.followTopicCheck, undefined);
+    assert.deepEqual(JSON.parse(JSON.stringify(snapshot.topics[0].historicalReviews)), [review]);
+    const ops = [
+      { type: 'add_topic', topic: { id: 'new', title: 'KI', summary: 'Über Modelle', position: 1 } },
+      { type: 'add_aspect', aspect: { id: group.ownerId, topicId: 'old', title: 'Modelle', summary: '', position: 0 } },
+      ...[11,22].map(at => ({ type: 'conversation_context', context: { ...group, at, text: String(at), centralClaimId: null, current: true } })),
+      { type: 'conversation_context', context: { ownerId: 'old', researchGroup: null, at: 25, text: 'Früherer Kontext', current: true, centralClaimId: null } },
+      { type: 'session_meta', patch: { currentTopicId: 'old' } },
+      { type: 'merge_topics', from: 'old', into: 'new' },
+    ];
+    for (const op of ops) {
+      db.persistOp('s', op);
+      snapshot = tree.applyOp(snapshot, op);
+    }
+    db.db().close();
+    db = open();
+    const stored = db.getSnapshot('s');
+    assert.equal(stored.aspects[0].topicId, 'new');
+    assert.equal(stored.session.currentTopicId, 'new');
+    assert.equal(tree.contextAt(stored, { ownerId: 'new', researchGroup: null }).text, 'Früherer Kontext');
+    assert.deepEqual(JSON.parse(JSON.stringify(stored.contexts)), JSON.parse(JSON.stringify(snapshot.contexts)));
+    assert.equal(tree.contextAt(stored, group, 15).text, '11');
+    assert.equal(tree.contextAt(stored, group).text, '22');
+    assert.deepEqual(JSON.parse(JSON.stringify(stored.topics[0].historicalReviews)), [review]);
+    assert.deepEqual(JSON.parse(JSON.stringify(snapshot.topics[0].historicalReviews)), [review]);
+    db.deleteSession('s');
+    assert.equal(db.db().prepare('SELECT count(*) n FROM historical_reviews').get().n, 0);
+    assert.equal(db.db().prepare('SELECT count(*) n FROM conversation_contexts').get().n, 0);
+  } finally {
+    db.db().close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('automatic follow checks wait for the playhead, including siblings of a due group after rewind', async () => {
+  const calls = [];
+  const { api, snap } = pipeline({ claude: {
+    checkClaim: async (_s, id) => { calls.push(id); return { result: verdict.input, cost: [] }; },
+    checkClaims: () => { throw Error('A future sibling must not join'); },
+  } });
+  snap.session.mode = 'follow';
+  ergoEpisode(snap);
+  const claims = snap.claims.filter(c => c.aspectId === group.ownerId && c.researchGroup === groupName && c.verdict === 'unchecked');
+  // Simulate a restart with persisted automatic checks and a player that has rewound.
+  claims.forEach(c => { c.verdict = 'pending'; });
+  api.setPlayhead('s', 7540);
+  api.setPlayhead('s', 7400);
+  api.recoverStale('s');
+  assert.deepEqual(calls, []);
+  for (const c of claims) {
+    api.setPlayhead('s', c.start);
+    await flush();
+    assert.equal(calls.at(-1), c.id);
+    assert.equal(calls.length, claims.indexOf(c) + 1);
+    api.setPlayhead('s', 7400);
+  }
+  assert.deepEqual(calls, claims.map(c => c.id));
+});
+
+test('legacy follow requests cannot start work; the individual endpoint enforces the playback boundary', async () => {
+  const calls = [];
+  const { api, snap } = pipeline({ claude: {
+    checkClaim: async (s, id) => {
+      calls.push({ id, visible: s.claims.map(c => c.id), context: s.contexts.map(c => c.text) });
+      return { result: verdict.input, cost: [] };
+    },
+  } });
+  ergoEpisode(snap);
+  snap.contexts = [{ ...group, at: 7460, text: 'Einführung' }, { ...group, at: 7550, text: 'Spätere Erläuterung' }];
+  const mocks = { '@/lib/db': { getSnapshot: () => snap }, '@/lib/pipeline': api, '@/lib/settings': { claudeReady: () => true } };
+  const topicRoute = load('app/api/sessions/[id]/topics/[topicId]/check/route.ts', mocks, { Response });
+  const claimRoute = load('app/api/sessions/[id]/claims/[claimId]/check/route.ts', mocks, { Response });
+  const post = (route, params, body) => route.POST(new Request('https://app.test/', { method: 'POST', body: JSON.stringify(body) }),
+    { params: Promise.resolve({ id: 's', ...params }) });
+  assert.equal((await post(topicRoute, { topicId: 'ai' }, { follow: true })).status, 400);
+  const target = { claimId: 'c_k4j2jnd2' };
+  assert.equal((await post(claimRoute, target, { through: 7500 })).status, 400);
+  assert.deepEqual(calls, []);
+  assert.equal((await post(claimRoute, target, { openOnly: true, through: 7530 })).status, 200);
   await flush();
-  assert.equal(calls[1].text, 'Zweite Kernaussage');
-  calls[1].resolve({ result: verdict.input, cost: [] });
+  assert.equal((await post(claimRoute, target, { openOnly: true, through: 7530 })).status, 200);
+  assert.deepEqual(calls.map(c => c.id), [target.claimId]);
+  assert.deepEqual(Array.from(calls[0].context), ['Einführung']);
+  assert.ok(!calls[0].visible.includes('c_531ipkan'));
+});
+
+test('a correction during group research rechecks only the corrected ID and keeps its sibling result', async () => {
+  const batch = deferred(), singles = [];
+  const { api, snap } = pipeline({ claude: {
+    checkClaims: () => batch.promise,
+    checkClaim: async (s, id) => {
+      singles.push([id, s.claims.find(c => c.id === id).text]);
+      return { result: { ...verdict.input, finding: 'Korrigierter Befund' }, cost: [] };
+    },
+  } });
+  ergoEpisode(snap);
+  const ids = ['c_m4zvnda9', 'c_531ipkan'];
+  assert.equal(api.enqueueTopic('s', 'ai', new Set(ids), group, 7600), 2);
+  // A fresh persisted snapshot has a new object for the edited claim.
+  snap.claims = snap.claims.map(c => c.id === ids[0] ? { ...c, text: 'Präzisierter Wortlaut' } : c);
+  batch.resolve({ results: new Map(ids.map(id => [id, verdict.input])), cost: [] });
   await flush();
-  assert.equal(snap.topics[0].review.statement, 'Zweite Kernaussage');
-  assert.equal(snap.claims[0].verdict, 'unchecked');
-  api.followTopicCheck('s', true);
-  assert.equal(calls.length, 2);
-  snap.topics[0].thesis = 'Dritte Kernaussage';
-  api.followTopicCheck('s', true);
-  api.followTopicCheck('s', false);
-  assert.ok(calls[2].signal.aborted);
-  calls[2].resolve({ result: verdict.input, cost: [] });
-  await flush();
-  assert.equal(snap.topics[0].review.statement, 'Zweite Kernaussage');
+  assert.deepEqual(singles, [[ids[0], 'Präzisierter Wortlaut']]);
+  assert.equal(snap.claims.find(c => c.id === ids[1]).finding, verdict.input.finding);
+  assert.equal(snap.claims.find(c => c.id === ids[0]).finding, 'Korrigierter Befund');
 });

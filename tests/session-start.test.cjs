@@ -17,7 +17,7 @@ async function start(body) {
       startResearch: (id, notes) => calls.push({ research: id, notes }),
       startEpisode: id => calls.push({ episode: id }),
     },
-    '@/lib/settings': { getSettings: () => ({ deepgramKey: 'test', anthropicKey: 'test' }) },
+    '@/lib/settings': { claudeReady: () => true, getSettings: () => ({ deepgramKey: 'test', anthropicKey: 'test' }) },
     '@/lib/tree': { newId: () => 's_test' },
   };
   const context = { exports: {}, Response, require: name => {

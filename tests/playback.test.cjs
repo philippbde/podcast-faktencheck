@@ -44,7 +44,7 @@ for (const mode of ['complete', 'follow']) {
     let refs = 0;
     const { Player } = load('components/Runtime.tsx', {
       react: { useRef: () => refs++ === 0 ? { current: { currentTime: 42 } } : { current: -1 }, useEffect() {} },
-      './Overlays': {}, '@/lib/store': { useStore }, '@/lib/checklevels': {}, './CheckLevel': {}, '@/lib/tree': {},
+      './Overlays': {}, '@/lib/tabRemote': {}, '@/lib/store': { useStore }, '@/lib/checklevels': {}, './CheckLevel': {}, '@/lib/tree': {},
     }, { fetch: (...args) => { requests.push(args); return Promise.resolve(); } }, '\nexports.Player = Player;');
     const node = Player({ s: { session: { id: 's', mode, audioUrl: 'test.mp3' } } });
     const audio = node.props.children[0];
@@ -53,3 +53,52 @@ for (const mode of ['complete', 'follow']) {
     assert.equal(requests.length, mode === 'follow' ? 1 : 0);
   });
 }
+
+test('both ticker views render the same scoped card and link the marked original to its claim', () => {
+  const { createElement } = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const tree = load('lib/tree.ts');
+  const rows = require('./fixtures/amazon-ergo.json');
+  const s = {
+    session: { id: 's', source: 'episode', title: 'KI', summary: '', throttle: '', status: 'done' },
+    speakers: [], segments: [], contexts: [], topics: [{ id: 't', title: 'KI', summary: 'Chips' }],
+    aspects: [{ id: rows[0].aspectId, title: 'Modelle', topicId: 't' }],
+    claims: rows.map((c, i) => ({ ...c, position: i, sources: [], finding: '', reasoning: '' })),
+  };
+  const central = s.claims.find(c => c.id === 'c_owclkaav');
+  central.finding = 'Befund zur Veröffentlichung.';
+  central.segmentId = 'opening';
+  s.segments.push({ id: 'opening', text: central.quote });
+  s.contexts.push({ ownerId: central.aspectId, researchGroup: central.researchGroup, at: 7460,
+    centralClaimId: central.id, current: true, text: 'Im Gespräch geht es um die Modellvorstellung.' });
+  const state = { snap: s, filter: { mode: 'all', speakerId: null }, sort: 'time', playbackTime: 7600, fresh: {} };
+  const useStore = select => select ? select(state) : state;
+  const verdict = load('components/Verdict.tsx', { '@/lib/tree': tree });
+  const paths = { claim: (_s, id) => '/c/' + id, aspect: (_s, id) => '/a/' + id, topic: (_s, id) => '/t/' + id };
+  const { view } = load('components/Levels.tsx', {
+    '@/lib/tree': tree, '@/lib/store': { useStore }, 'next/navigation': { useParams: () => ({ id: 's' }) },
+    '@/lib/nav': { paths, useGo: () => () => {} }, './Verdict': verdict, './Runtime': {},
+    './CheckLevel': { CheckLevelPicker: () => null },
+  }, {}, '\nexports.view = ConversationTicker;');
+  function currentCard(playback) {
+    return renderToStaticMarkup(createElement(view, { s, playback })).match(/<article\b[^>]*>([\s\S]*?)<\/article>/)?.[1];
+  }
+  for (const playback of [false, true]) {
+    const html = currentCard(playback);
+    assert.ok(html.includes(central.researchGroup));
+    assert.match(html, /Kontext aus dem Gespräch/);
+    assert.match(html, /Gruppe prüfen \(3\)/);
+    assert.match(html, /4 von 7 Aussagen geprüft/);
+    assert.equal((html.match(/data-claim-id=/g) || []).length, 7);
+    assert.doesNotMatch(html, /DeepSeek|Thema prüfen/);
+    const row = html.match(/<li[^>]*data-claim-id="c_owclkaav"[^>]*>([\s\S]*?)<\/li>/)[1];
+    for (const text of ['Kernaussage', '/c/' + central.id, central.quote, tree.fmtTime(central.start), central.finding]) {
+      assert.ok(row.includes(text), text);
+    }
+  }
+  state.playbackTime = 7473;
+  const past = currentCard(true);
+  assert.match(past, /2 von 2 Aussagen geprüft/);
+  assert.doesNotMatch(past, /c_531ipkan/);
+  assert.match(past, /<button[^>]*disabled[^>]*>Gruppe prüfen \(0\)<\/button>/);
+});

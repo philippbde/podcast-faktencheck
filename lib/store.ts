@@ -26,8 +26,6 @@ interface State {
   connected: boolean;
   /** Woher man in die Faktansicht gekommen ist */
   returnTo: string | null;
-  /** Live-Ticker: Thema/Fakt-ID → wann es (zuletzt) etwas Neues gab */
-  feed: Record<string, FeedEntry>;
   essentialFactsOnly: boolean;
   setEssentialFactsOnly(value: boolean): void;
   /** Ansicht der Folgenseite; null = automatisch (live, solange die Folge läuft) */
@@ -54,11 +52,6 @@ interface State {
   setReturnTo(p: string | null): void;
 }
 
-export interface FeedEntry {
-  kind: "topic" | "claim";
-  at: number;
-}
-
 let noticeN = 0;
 
 export const useStore = create<State>((set, get) => ({
@@ -75,7 +68,6 @@ export const useStore = create<State>((set, get) => ({
   setPlaybackTime: (playbackTime) => set({ playbackTime }),
   connected: false,
   returnTo: null,
-  feed: {},
   essentialFactsOnly: false,
   setEssentialFactsOnly: (essentialFactsOnly) => set({ essentialFactsOnly }),
   view: null,
@@ -92,15 +84,8 @@ export const useStore = create<State>((set, get) => ({
   },
 
   setSnapshot: (snap) => {
-    // Vorhandenes in zeitlicher Reihenfolge als Ausgangsstand übernehmen (ältere Einträge zuerst)
-    const feed = { ...get().feed };
-    const order = [
-      ...snap.topics.map((t) => ({ id: t.id, kind: "topic" as const, t: Math.min(...snap.claims.filter((c) => snap.aspects.some((a) => a.id === c.aspectId && a.topicId === t.id)).map((c) => c.start), Infinity) })),
-      ...snap.claims.map((c) => ({ id: c.id, kind: "claim" as const, t: c.start + 0.5 })),
-    ].sort((a, b) => a.t - b.t);
-    order.forEach((x, i) => (feed[x.id] ??= { kind: x.kind, at: i + 1 }));
     const changedSession = get().snap?.session.id !== snap.session.id;
-    set({ snap, feed, ...(changedSession ? { playbackTime: 0, view: null, seek: null, mergedInto: {}, returnTo: null } : {}) });
+    set({ snap, ...(changedSession ? { playbackTime: 0, view: null, seek: null, mergedInto: {}, returnTo: null } : {}) });
   },
   apply: (op) => {
     const s = get().snap;
@@ -113,20 +98,10 @@ export const useStore = create<State>((set, get) => ({
     if (op.type === "add_segment") fresh[op.segment.id] = now;
     if (op.type === "set_check") fresh[op.claimId] = now;
     if (op.type === "rename") fresh[op.id] = now;
-    const feed = get().feed;
-    let nextFeed = feed;
-    const bump = (id: string, kind: FeedEntry["kind"]) => (nextFeed = { ...nextFeed, [id]: { kind, at: now } });
-    if (op.type === "add_topic") bump(op.topic.id, "topic");
-    if (op.type === "add_claim") bump(op.claim.id, "claim");
-    if (op.type === "set_check" && op.verdict !== "pending" && op.verdict !== "unchecked") bump(op.claimId, "claim");
-    if (op.type === "merge_topics") {
-      nextFeed = { ...nextFeed };
-      delete nextFeed[op.from];
-    }
     const mergedInto = op.type === "merge_topics" ? { ...get().mergedInto, [op.from]: op.into } : get().mergedInto;
     const snap = applyOp(s, op);
     const filter = get().filter;
-    set({ snap, fresh, mergedInto, feed: nextFeed, filter: filter.speakerId ? { ...filter, speakerId: resolveSpeaker(snap, filter.speakerId) } : filter });
+    set({ snap, fresh, mergedInto, filter: filter.speakerId ? { ...filter, speakerId: resolveSpeaker(snap, filter.speakerId) } : filter });
   },
   notify: (text) => {
     const id = ++noticeN;

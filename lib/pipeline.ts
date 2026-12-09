@@ -5,8 +5,8 @@ import { bootedAt, statsOf, traceAnalysis, traceAudio, traceCall } from "./debug
 import { DEEPGRAM_USD_PER_MIN, DeepgramLive, transcribeUrl, type RawSegment } from "./deepgram";
 import { stricter } from "./checklevels";
 import { getSettings } from "./settings";
-import { topicStatement, currentTopic, claimsOfTopic, newId, researchGroupKey, speakerRun, resolveSpeaker } from "./tree";
-import type { Claim, Op, Segment, Session } from "./types";
+import { centralClaim, isOpenClaim, sameSubject, subjectOf, claimsOfTopic, newId, researchGroupKey, speakerRun, resolveSpeaker } from "./tree";
+import type { Claim, ConversationSubject, Op, Segment, Session } from "./types";
 
 /**
  * Pro Session ein Runner im Serverprozess. Er nimmt Transkript-Abschnitte entgegen,
@@ -104,7 +104,7 @@ function maybeThrottle(sid: string) {
   const keep: typeof q.waiting = [];
   for (const job of q.waiting) {
     const c = job.sid === sid && job.auto ? s.claims.find((x) => x.id === job.claimId) : undefined;
-    if (c && c.checkworthiness < threshold) {
+    if (c && c.checkworthiness < threshold && !prevChecks.has(c.id)) {
       emit(sid, { type: "set_check", claimId: c.id, verdict: "unchecked", confidence: null, reasoning: "", finding: "", sources: [], checkedAt: null });
     } else keep.push(job);
   }
@@ -270,14 +270,16 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[]) {
   const s = getSnapshot(sid)!;
   const topicIds = new Set(s.topics.map((t) => t.id));
   const aspectIds = new Set(s.aspects.map((a) => a.id));
-  const refs = new Map<string, string>();
-  const resolveTopic = (x: string) => (topicIds.has(x) ? x : refs.get(x));
-  const resolveAspect = (x: string) => (aspectIds.has(x) ? x : refs.get(x));
+  const topicRefs = new Map<string, string>();
+  const aspectRefs = new Map<string, string>();
+  const claimRefs = new Map<string, string | null>();
+  const resolveTopic = (x: string) => (topicIds.has(x) ? x : topicRefs.get(x));
+  const resolveAspect = (x: string) => (aspectIds.has(x) ? x : aspectRefs.get(x));
 
   let tPos = s.topics.length ? Math.max(...s.topics.map((t) => t.position)) + 1 : 0;
   for (const t of an.new_topics) {
     const id = newId("t");
-    refs.set(t.ref, id);
+    topicRefs.set(t.ref, id);
     topicIds.add(id);
     emit(sid, { type: "add_topic", topic: { id, title: t.title, summary: t.summary, position: tPos++ } });
   }
@@ -287,7 +289,7 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[]) {
     const topicId = resolveTopic(a.topic);
     if (!topicId) continue;
     const id = newId("a");
-    refs.set(a.ref, id);
+    aspectRefs.set(a.ref, id);
     aspectIds.add(id);
     const pos = aCount.get(topicId) ?? 0;
     aCount.set(topicId, pos + 1);
@@ -325,6 +327,7 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[]) {
       position: cPos++,
     };
     emit(sid, { type: "add_claim", claim });
+    if (c.ref) claimRefs.set(c.ref, claimRefs.has(c.ref) ? null : claim.id);
     if (auto) toCheck.push(claim.id);
   }
   // Später präzisierte Fakten (z. B. „die 85 Prozent beziehe ich auf humanoide Roboter“): Text nachschärfen und neu prüfen
@@ -343,11 +346,6 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[]) {
     if (topicIds.has(r.id)) emit(sid, { type: "rename", kind: "topic", id: r.id, title: r.title });
     else if (aspectIds.has(r.id)) emit(sid, { type: "rename", kind: "aspect", id: r.id, title: r.title });
   }
-  for (const item of an.topic_theses ?? []) {
-    const topicId = resolveTopic(item.topic);
-    const thesis = item.statement.trim();
-    if (topicId && topicIds.has(topicId) && thesis) emit(sid, { type: "topic_thesis", topicId, thesis });
-  }
   for (const u of an.summaries) {
     const id = resolveTopic(u.id) ?? resolveAspect(u.id);
     if (id) emit(sid, { type: "update_summary", kind: topicIds.has(id) ? "topic" : "aspect", id, summary: u.summary });
@@ -365,17 +363,36 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[]) {
       topicIds.delete(from);
     }
   }
-  const currentId = an.current_topic ? resolveTopic(an.current_topic) : undefined;
-  if (currentId && topicIds.has(currentId) && currentId !== s.session.currentTopicId) {
-    emit(sid, { type: "session_meta", patch: { currentTopicId: currentId } });
-  }
   applySpeakerAnalysis(sid, an);
   const fresh = getSnapshot(sid)!;
+  // A window-wide description is safe to show once its last segment has been heard.
+  const lastSegment = segs.at(-1);
+  let hasCurrent = false;
+  for (const item of an.conversation_contexts ?? []) {
+    if (!lastSegment) break;
+    const group = item.research_group?.trim().slice(0, 120) || null;
+    const ownerId = group ? resolveAspect(item.owner) : resolveTopic(item.owner);
+    if (!ownerId) continue;
+    const subject = { ownerId, researchGroup: group };
+    const topicId = group ? fresh.aspects.find(a => a.id === ownerId)?.topicId : ownerId;
+    if (!fresh.topics.some(t => t.id === topicId)) continue;
+    if (group && !fresh.claims.some(c => c.aspectId === ownerId && c.researchGroup === group)) continue;
+    const ref = item.central_claim;
+    const id = ref && (claimRefs.has(ref) ? claimRefs.get(ref) : ref);
+    const central = centralClaim(fresh, subject, id);
+    const current = item.current && !hasCurrent;
+    if (current) {
+      hasCurrent = true;
+      if (topicId !== fresh.session.currentTopicId) emit(sid, { type: "session_meta", patch: { currentTopicId: topicId } });
+    }
+    emit(sid, { type: "conversation_context", context: { ...subject, at: lastSegment.end, text: item.context.trim(),
+      centralClaimId: central?.id ?? null, current } });
+  }
   if (an.episode_summary) emit(sid, { type: "update_summary", kind: "session", id: sid, summary: an.episode_summary });
   if (an.episode_title && /^(Live-Mitschnitt|Episode)\b/.test(fresh.session.title)) meta(sid, { title: an.episode_title });
 
-  for (const id of toCheck) queueCheck(sid, id, false, true);
-  for (const id of recheck) queueCheck(sid, id, true, true);
+  for (const id of toCheck) queueCheck(sid, id, { markPending: false, auto: true });
+  for (const id of recheck) queueCheck(sid, id, { auto: true });
   const current = getSnapshot(sid)!;
   const through = segs.at(-1)?.end ?? Infinity;
   for (const job of q.waiting) {
@@ -385,7 +402,6 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[]) {
       job.until = undefined;
     }
   }
-  scheduleSummary(sid);
   drain();
 }
 
@@ -503,7 +519,10 @@ export async function startEpisode(sid: string, resume = false) {
   const s = getSnapshot(sid);
   if (!s?.session.audioUrl) throw new Error("Keine Audio-Adresse");
   const r = makeRunner(sid);
-  if (s.session.mode === "follow") r.gate = 0;
+  if (s.session.mode === "follow") {
+    r.gate = 0;
+    followPositions.set(sid, 0);
+  }
   meta(sid, { status: "running", progress: "Transkribiere die Folge … (dauert meist unter einer Minute)" });
   try {
     const { segments, duration } = await transcribeUrl(s.session.audioUrl, r.controller.signal);
@@ -524,9 +543,12 @@ export async function startEpisode(sid: string, resume = false) {
 /** Mitlauf-Modus: der Player meldet seine Position. Claude analysiert bis knapp voraus. */
 export function setPlayhead(sid: string, t: number) {
   const r = runners.get(sid);
-  if (!r) return;
-  r.gate = Math.max(r.gate, t + 120);
-  void pump(r);
+  followPositions.set(sid, t);
+  drain();
+  if (r) {
+    r.gate = Math.max(r.gate, t + 120);
+    void pump(r);
+  }
 }
 
 /** Nach Aufladen/Verbindungsfehlern fehlende Arbeit fortsetzen, erfolgreiche Ergebnisse behalten. */
@@ -554,12 +576,15 @@ export function retrySession(sid: string, playhead = 0) {
   }
   if (r) {
     r.retryAt = undefined;
-    if (s.session.mode === "follow") r.gate = Math.max(r.gate, playhead + 120);
+    if (s.session.mode === "follow") {
+      followPositions.set(sid, playhead);
+      r.gate = Math.max(r.gate, playhead + 120);
+    }
     void pump(r);
   }
   let queued = 0;
   for (const c of s.claims) {
-    if (c.verdict === "unchecked" && c.reasoning.startsWith("Prüfung fehlgeschlagen:") && !busyClaim(c.id)) {
+    if ((s.session.mode !== "follow" || c.start <= playhead) && c.verdict === "unchecked" && c.reasoning.startsWith("Prüfung fehlgeschlagen:") && !busyClaim(c.id)) {
       enqueueCheck(sid, c.id);
       queued++;
     }
@@ -635,10 +660,14 @@ export function stopLive(sid: string) {
 
 interface CheckQueue {
   /** auto = von der Prüfstufe ausgelöst (nicht per Klick) */
-  waiting: { sid: string; claimId: string; auto?: boolean; group?: string; until?: number; topicId?: string }[];
+  waiting: { sid: string; claimId: string; auto?: boolean; group?: string; until?: number; heardAt?: number; through?: number }[];
   running: number;
   active: Set<string>;
 }
+// Follow mode may structure upcoming transcript, but researches an automatic claim only once heard.
+const followPositions = ((g as typeof g & { __followPositions?: Map<string, number> }).__followPositions ??= new Map());
+const heard = (job: CheckQueue["waiting"][number]) =>
+  job.heardAt === undefined || job.heardAt <= (followPositions.get(job.sid) ?? 0);
 const q: CheckQueue = (g.__checkQ ??= { waiting: [], running: 0, active: new Set() });
 const checkJobs = (g.__checkJobs ??= new Map());
 const busyClaim = (id: string) => q.active.has(id) || q.waiting.some((x) => x.claimId === id);
@@ -646,15 +675,22 @@ const PARALLEL = 3;
 /** Letzter erfolgreicher Befund je Fakt: bleibt erhalten, falls eine erneute Prüfung fehlschlägt. */
 const prevChecks: Map<string, Extract<Op, { type: "set_check" }>> = (g.__prevChecks ??= new Map());
 
-export function enqueueCheck(sid: string, claimId: string, markPending = true, auto = false) {
-  queueCheck(sid, claimId, markPending, auto);
+interface CheckOptions {
+  markPending?: boolean;
+  auto?: boolean;
+  batch?: string;
+  through?: number;
+}
+
+export function enqueueCheck(sid: string, claimId: string, options: Pick<CheckOptions, "markPending" | "through"> = {}) {
+  queueCheck(sid, claimId, options);
   const waiting = q.waiting.find(job => job.sid === sid && job.claimId === claimId);
   if (waiting) {
     waiting.until = undefined;
-    if (!auto) {
-      waiting.group = undefined;
-      waiting.auto = false;
-    }
+    waiting.group = undefined;
+    waiting.heardAt = undefined;
+    waiting.through = options.through;
+    waiting.auto = false;
   }
   drain();
 }
@@ -664,46 +700,28 @@ function releaseChecks(sid: string) {
   drain();
 }
 
-export function enqueueGroup(sid: string, claimId: string) {
-  const s = getSnapshot(sid);
-  const anchor = s?.claims.find(c => c.id === claimId);
-  if (!s || !anchor?.researchGroup) return;
-  const group = researchGroupKey(anchor);
-  for (const c of s.claims) {
-    if (researchGroupKey(c) !== group || c.verdict !== "unchecked") continue;
-    queueCheck(sid, c.id, true, false);
-  }
-  for (const job of q.waiting) if (job.sid === sid && job.group === group) {
-    job.until = undefined;
-    job.auto = false;
-  }
-  drain();
-}
-
-/** Ein manueller Themenauftrag bündelt ausschließlich die angeforderten offenen Aussagen. */
-export function enqueueTopic(sid: string, topicId: string, requested: Set<string>) {
+/** A manual batch owns exactly the open IDs shown by one click, even while other batches are waiting. */
+export function enqueueTopic(sid: string, topicId: string, requested: Set<string>, subject?: ConversationSubject, through = Infinity) {
   const snapshot = getSnapshot(sid);
   if (!snapshot) return 0;
-  const group = JSON.stringify(["topic-check", topicId]);
+  const batch = newId("batch");
   let count = 0;
   for (const c of claimsOfTopic(snapshot, topicId)) {
-    if (!requested.has(c.id) || c.type === "opinion" || c.type === "forecast") continue;
-    if (c.verdict === "unchecked") queueCheck(sid, c.id, true, false);
-    const job = q.waiting.find(x => x.sid === sid && x.claimId === c.id);
-    if (!job) continue;
-    job.auto = false;
-    job.until = undefined;
-    job.group = group;
+    if (c.start > through || !requested.has(c.id) || !isOpenClaim(c) || busyClaim(c.id)) continue;
+    const owner = subjectOf(snapshot, c);
+    if (subject && (!owner || !sameSubject(subject, owner))) continue;
+    queueCheck(sid, c.id, { batch, through });
     count++;
   }
   drain();
   return count;
 }
 
-function queueCheck(sid: string, claimId: string, markPending: boolean, auto: boolean) {
+function queueCheck(sid: string, claimId: string, { markPending = true, auto = false, batch, through }: CheckOptions) {
   if (busyClaim(claimId)) return;
-  const c = getSnapshot(sid)?.claims.find(x => x.id === claimId);
-  if (!c) return;
+  const s = getSnapshot(sid);
+  const c = s?.claims.find(x => x.id === claimId);
+  if (!s || !c) return;
   if (markPending) {
     if (c.verdict !== "pending" && c.verdict !== "unchecked") {
       prevChecks.set(claimId, { type: "set_check", claimId, verdict: c.verdict, confidence: c.confidence, reasoning: c.reasoning.split("\n\n⚠ Die erneute Prüfung")[0], finding: c.finding, sources: c.sources, checkedAt: c.checkedAt });
@@ -714,9 +732,9 @@ function queueCheck(sid: string, claimId: string, markPending: boolean, auto: bo
       ? { type: "set_check", claimId, verdict: "pending", confidence: c.confidence, reasoning: c.reasoning.split("\n\n⚠ Die erneute Prüfung")[0], finding: c.finding, sources: c.sources, checkedAt: c.checkedAt }
       : { type: "set_check", claimId, verdict: "pending", confidence: null, reasoning: "", finding: "", sources: [], checkedAt: null });
   }
-  const group = c.researchGroup ? researchGroupKey(c) : undefined;
+  const group = batch ?? (auto && c.researchGroup ? researchGroupKey(c) : undefined);
   const collecting = group && auto && runners.has(sid);
-  q.waiting.push({ sid, claimId, auto, group, until: collecting ? c.start + 45 : undefined });
+  q.waiting.push({ sid, claimId, auto, group, through, heardAt: auto && s.session.mode === "follow" ? c.start : undefined, until: collecting ? c.start + 45 : undefined });
 }
 
 export function noteClaim(sid: string, claimId: string, note: string) {
@@ -764,7 +782,7 @@ export function addUserClaim(sid: string, segmentId: string, text?: string): { c
     position: s.claims.length,
   };
   emit(sid, { type: "add_claim", claim });
-  enqueueCheck(sid, claim.id, false);
+  enqueueCheck(sid, claim.id, { markPending: false });
   return { claimId: claim.id, existing: false };
 }
 
@@ -781,71 +799,14 @@ function ensureUserAspect(sid: string): string {
   return aspectId;
 }
 
-const summaryId = (topicId: string) => "summary:" + topicId;
-
-export function followTopicCheck(sid: string, enabled: boolean) {
-  emit(sid, { type: "session_meta", patch: { followTopicCheck: enabled } });
-  if (enabled) {
-    scheduleSummary(sid, true);
-    drain();
-  } else {
-    q.waiting = q.waiting.filter(job => job.sid !== sid || !job.topicId);
-    for (const [id, job] of checkJobs) if (job.sid === sid && id.startsWith("summary:")) job.controller.abort();
-  }
-}
-
-function scheduleSummary(sid: string, retry = false) {
-  const s = getSnapshot(sid);
-  if (!s?.session.followTopicCheck || s.session.source === "demo") return;
-  const topic = currentTopic(s);
-  q.waiting = q.waiting.filter(job => job.sid !== sid || !job.topicId || job.topicId === topic?.id);
-  if (!topic) return;
-  const statement = topicStatement(s, topic);
-  if (!statement) return;
-  if (topic.review?.statement === statement && !(retry && topic.review.verdict === "unchecked")) return;
-  const claimId = summaryId(topic.id);
-  if (!busyClaim(claimId)) q.waiting.push({ sid, claimId, topicId: topic.id });
-}
-
-async function runSummary(sid: string, topicId: string, signal: AbortSignal) {
-  const s = getSnapshot(sid);
-  if (!s?.session.followTopicCheck || signal.aborted) return;
-  const topic = s.topics.find(t => t.id === topicId);
-  if (!topic) return;
-  const statement = topicStatement(s, topic);
-  if (!statement) return;
-  const facts = claimsOfTopic(s, topicId);
-  const recent = facts.slice(-8);
-  const anchor = recent.at(-1);
-  const id = summaryId(topicId);
-  const claim: Claim = {
-    id, text: statement, quote: recent.map(c => c.quote).join(" … ").slice(0, 2800),
-    userNote: "Prüfe die inhaltliche Gesamtaussage des Themas anhand der Quellen. Unterscheide belegbare Kernaussage, Deutung und offene Punkte.",
-    aspectId: anchor?.aspectId ?? "", start: anchor?.start ?? 0, segmentId: null, speakerId: "",
-    type: "historical", checkworthiness: 1, verdict: "unchecked", confidence: null,
-    reasoning: "", finding: "", sources: [], checkedAt: null, position: 0,
-  };
-  const startedAt = Date.now();
-  try {
-    const { result, cost } = await checkClaim({ ...s, claims: [...s.claims, claim] }, id, effectiveCheck(s.session).forceFast, signal);
-    addClaudeCost(sid, "Faktencheck", cost, { startedAt });
-    if (!signal.aborted) emit(sid, { type: "topic_review", topicId, review: { ...result, statement, checkedAt: new Date().toISOString() } });
-  } catch (error) {
-    addClaudeCost(sid, "Faktencheck", (error as { cost?: Spend[] }).cost, { startedAt, error });
-    if (!signal.aborted) emit(sid, { type: "topic_review", topicId, review: {
-      statement, verdict: "unchecked", finding: "", reasoning: friendlyError(error), sources: [], checkedAt: null,
-    } });
-  }
-}
-
 function drain() {
   while (q.running < PARALLEL && q.waiting.length) {
     const activeJobs = [...checkJobs.values()];
-    const index = q.waiting.findIndex(job => job.until === undefined && !q.active.has(job.claimId) &&
+    const index = q.waiting.findIndex(job => job.until === undefined && heard(job) && !q.active.has(job.claimId) &&
       !activeJobs.some(active => job.group && active.sid === job.sid && active.group === job.group));
     if (index < 0) break;
     const [job] = q.waiting.splice(index, 1);
-    const siblings = job.group ? q.waiting.filter(x => x.sid === job.sid && x.group === job.group).slice(0, 7) : [];
+    const siblings = job.group ? q.waiting.filter(x => x.sid === job.sid && x.group === job.group && heard(x)).slice(0, 7) : [];
     q.waiting = q.waiting.filter(x => !siblings.includes(x));
     const ids = [job, ...siblings].map(x => x.claimId);
     q.running++;
@@ -854,22 +815,29 @@ function drain() {
       q.active.add(id);
       checkJobs.set(id, { sid: job.sid, startedAt: Date.now(), controller, group: job.group });
     }
-    const work = job.topicId ? runSummary(job.sid, job.topicId, controller.signal) : runCheck(job.sid, ids, controller.signal);
-    void work.finally(() => {
+    const through = job.through ?? (job.heardAt !== undefined ? followPositions.get(job.sid) : undefined);
+    void runCheck(job.sid, ids, controller.signal, through).finally(() => {
       q.running--;
       for (const id of ids) {
         q.active.delete(id);
         checkJobs.delete(id);
       }
-      if (job.topicId && !controller.signal.aborted) scheduleSummary(job.sid);
       drain();
     });
   }
 }
 
-async function runCheck(sid: string, ids: string[], signal: AbortSignal) {
-  const s = getSnapshot(sid);
-  if (!s) return;
+async function runCheck(sid: string, ids: string[], signal: AbortSignal, through = Infinity) {
+  const snapshot = getSnapshot(sid);
+  if (!snapshot) return;
+  const s = Number.isFinite(through) ? {
+    ...snapshot,
+    claims: snapshot.claims.filter(c => c.start <= through),
+    segments: snapshot.segments.filter(seg => seg.start <= through),
+    contexts: snapshot.contexts?.filter(c => c.at <= through),
+    // The undated editorial summary may cover the entire episode.
+    topics: snapshot.topics.map(t => ({ ...t, summary: "" })),
+  } : snapshot;
   const t0 = Date.now();
   const fast = effectiveCheck(s.session).forceFast;
   try {
@@ -883,7 +851,7 @@ async function runCheck(sid: string, ids: string[], signal: AbortSignal) {
       if (!latest) continue;
       if (original.text !== latest.text || original.quote !== latest.quote || original.userNote !== latest.userNote) {
         // Die nächste Runde startet nach Freigabe der aktiven Gruppe im finally des Jobs.
-        q.waiting.push({ sid, claimId, group: latest.researchGroup ? researchGroupKey(latest) : undefined });
+        q.waiting.push({ sid, claimId, through });
         continue;
       }
       prevChecks.delete(claimId);
@@ -915,8 +883,7 @@ export function recoverStale(sid: string) {
   const s = getSnapshot(sid);
   if (!s || s.session.source === "demo") return;
   if (s.session.status === "running") meta(sid, { status: "error", progress: "Unterbrochen (Server wurde neu gestartet)." });
-  for (const c of s.claims) if (c.verdict === "pending" && !busyClaim(c.id)) queueCheck(sid, c.id, false, true);
-  scheduleSummary(sid);
+  for (const c of s.claims) if (c.verdict === "pending" && !busyClaim(c.id)) queueCheck(sid, c.id, { markPending: false, auto: true });
   releaseChecks(sid);
 }
 
@@ -929,6 +896,7 @@ export function endLive(sid: string) {
 
 /** Laufende Verarbeitung abbrechen (vor dem Löschen). */
 export function cancelSession(sid: string) {
+  followPositions.delete(sid);
   failedRunners.delete(sid);
   // Drop waiting work before aborting active requests, whose cleanup drains the queue.
   q.waiting = q.waiting.filter((x) => x.sid !== sid);
@@ -965,7 +933,7 @@ function backlogFor(sid: string, threshold: number): number {
     if (c.verdict !== "unchecked" || c.checkworthiness < threshold) continue;
     if (c.type === "opinion" || c.type === "forecast") continue;
     if (busyClaim(c.id)) continue;
-    queueCheck(sid, c.id, true, true);
+    queueCheck(sid, c.id, { auto: true });
     n++;
   }
   drain();

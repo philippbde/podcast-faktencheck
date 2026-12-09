@@ -114,19 +114,19 @@ function Player({ s }: { s: Snapshot }) {
     void a.play().catch(() => {});
   }, [seek?.n]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  function report() {
+  function report(force = false) {
     const a = ref.current;
     if (!a) return;
     useStore.getState().setPlaybackTime(a.currentTime);
     if (!follow) return;
-    if (Math.abs(a.currentTime - lastSent.current) < 5) return;
+    if (!force && Math.abs(a.currentTime - lastSent.current) < 5) return;
     lastSent.current = a.currentTime;
     void fetch(`/api/sessions/${s.session.id}/position`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ t: a.currentTime }) });
   }
 
   return (
     <div className="flex min-w-0 flex-1 items-center gap-2 sm:max-w-xl">
-      <audio ref={ref} src={s.session.audioUrl!} controls preload="metadata" className="h-8 min-w-0 flex-1" onTimeUpdate={report} onSeeked={report} onLoadedMetadata={report} />
+      <audio ref={ref} src={s.session.audioUrl!} controls preload="metadata" className="h-8 min-w-0 flex-1" onTimeUpdate={() => report()} onSeeking={() => report(true)} onEnded={() => report(true)} onLoadedMetadata={() => report(true)} />
       {follow && <span className="hidden shrink-0 rounded-full bg-accent/10 px-2 py-0.5 text-[10px] font-semibold text-accent sm:inline">Mitlaufen</span>}
     </div>
   );
@@ -307,11 +307,11 @@ function useNoTabAudio() {
 }
 
 /** Fakt prüfen lassen (Button „Prüfen“ / „Erneut prüfen“). */
-export async function requestCheck(sessionId: string, claimId: string, notify: (t: string) => void, note?: string, group = false) {
+export async function requestCheck(sessionId: string, claimId: string, notify: (t: string) => void, options: { note?: string; openOnly?: boolean; through?: number } = {}) {
   const res = await fetch(`/api/sessions/${sessionId}/claims/${claimId}/check`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ note, group }),
+    body: JSON.stringify(options),
   });
   if (!res.ok) notify((await res.json().catch(() => ({}))).error ?? "Prüfung konnte nicht gestartet werden.");
 }

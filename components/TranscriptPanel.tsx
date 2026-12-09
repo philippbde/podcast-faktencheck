@@ -17,6 +17,7 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
   const playbackTime = useStore((x) => x.playbackTime);
   const view = useStore((x) => x.view);
   const playback = s.session.source === "episode" && effectiveView(s, view) === "live";
+  const segments = playback && level.kind === "session" ? s.segments.filter(seg => seg.start <= playbackTime) : s.segments;
   const playingSeg = playback ? playbackAt(s, playbackTime).segment?.id : undefined;
   const box = useRef<HTMLDivElement>(null);
   const [follow, setFollow] = useState(true);
@@ -179,7 +180,7 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
         <div>
           <div className="text-[13px] font-semibold">Transkript</div>
           <div className="text-[11px] text-ink-3">
-            {scopeClaims.length ? `${scopeClaims.length} Stelle${scopeClaims.length === 1 ? "" : "n"} markiert` : `${s.segments.length} Abschnitte`}
+            {scopeClaims.length ? `${scopeClaims.length} Stelle${scopeClaims.length === 1 ? "" : "n"} markiert` : `${segments.length} Abschnitte`}
           </div>
         </div>
         <div className="flex items-center gap-1">
@@ -204,10 +205,10 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
         onMouseEnter={() => (hover.current = true)}
         onMouseLeave={() => (hover.current = false)}
       >
-        {s.segments.map((x, i) => {
+        {segments.map((x, i) => {
           const c = claimBySeg.get(x.id);
           // Fortsetzung derselben Person kurz danach: ohne eigene Kopfzeile, wie ein Absatz im selben Beitrag
-          const before = s.segments[i - 1];
+          const before = segments[i - 1];
           const cont = !!before && before.speakerId === x.speakerId && (before.kind ?? "conversation") === (x.kind ?? "conversation") && before.quoted === x.quoted && x.start - before.end < 5 && x.id !== playingSeg && assigning !== x.id;
           const hl = inScope.has(x.id);
           const sp = s.speakers.find((y) => y.id === x.speakerId);
