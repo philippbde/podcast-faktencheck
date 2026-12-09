@@ -1,0 +1,46 @@
+import fs from "node:fs";
+import path from "node:path";
+
+/** Lokale Einstellungen (API-Keys, Prüfschwelle). Liegen in data/settings.json, nie im Browser. */
+export interface Settings {
+  anthropicKey: string;
+  deepgramKey: string;
+  /** Fakten ab dieser Relevanz werden automatisch geprüft (0–1) */
+  autoCheckThreshold: number;
+  /** "fast" = Sonnet (günstig), "thorough" = Opus (gründlicher, ca. doppelt so teuer) */
+  checkQuality: "fast" | "thorough";
+}
+
+const FILE = path.join(process.cwd(), "data", "settings.json");
+const DEFAULTS: Settings = { anthropicKey: "", deepgramKey: "", autoCheckThreshold: 0.75, checkQuality: "fast" };
+
+export function getSettings(): Settings {
+  let saved: Partial<Settings> = {};
+  try {
+    saved = JSON.parse(fs.readFileSync(FILE, "utf8"));
+  } catch {}
+  return {
+    ...DEFAULTS,
+    ...saved,
+    anthropicKey: saved.anthropicKey || process.env.ANTHROPIC_API_KEY || "",
+    deepgramKey: saved.deepgramKey || process.env.DEEPGRAM_API_KEY || "",
+  };
+}
+
+export function saveSettings(patch: Partial<Settings>) {
+  let saved: Partial<Settings> = {};
+  try {
+    saved = JSON.parse(fs.readFileSync(FILE, "utf8"));
+  } catch {}
+  const next = { ...saved };
+  for (const [k, v] of Object.entries(patch)) if (v !== undefined && v !== null) (next as Record<string, unknown>)[k] = v;
+  fs.mkdirSync(path.dirname(FILE), { recursive: true });
+  fs.writeFileSync(FILE, JSON.stringify(next, null, 2), { mode: 0o600 });
+}
+
+/** Für die Oberfläche: nur ob ein Key da ist und seine letzten Zeichen. */
+export function publicSettings() {
+  const s = getSettings();
+  const mask = (k: string) => (k ? `…${k.slice(-4)}` : null);
+  return { anthropic: mask(s.anthropicKey), deepgram: mask(s.deepgramKey), autoCheckThreshold: s.autoCheckThreshold, checkQuality: s.checkQuality };
+}

@@ -1,0 +1,45 @@
+import { createSession, listSessions } from "@/lib/db";
+import { startEpisode, startResearch } from "@/lib/pipeline";
+import { getSettings } from "@/lib/settings";
+import { newId } from "@/lib/tree";
+import type { Session } from "@/lib/types";
+
+export const dynamic = "force-dynamic";
+
+export function GET() {
+  return Response.json(listSessions());
+}
+
+/** Legt eine Episode- oder Live-Session an und startet die Verarbeitung. */
+export async function POST(req: Request) {
+  const b = (await req.json()) as { source: "episode" | "live"; title?: string; audioUrl?: string; sourceUrl?: string; mode?: "complete" | "follow"; notes?: string };
+  const st = getSettings();
+  const missing = [!st.deepgramKey && "Deepgram", !st.anthropicKey && "Anthropic"].filter(Boolean);
+  if (missing.length) return Response.json({ error: `Es fehlt noch der API-Key für ${missing.join(" und ")}.`, needsSettings: true }, { status: 400 });
+  if (b.source === "episode" && !b.audioUrl) return Response.json({ error: "Keine Audio-Adresse" }, { status: 400 });
+
+  const now = new Date();
+  const s: Session = {
+    id: newId("s"),
+    title: b.title?.trim() || (b.source === "live" ? `Live-Mitschnitt ${now.toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" })}` : "Episode"),
+    source: b.source,
+    sourceUrl: b.sourceUrl ?? null,
+    audioUrl: b.source === "episode" ? b.audioUrl! : null,
+    summary: "",
+    status: "idle",
+    createdAt: now.toISOString(),
+    mode: b.source === "live" ? "live" : b.mode === "follow" ? "follow" : "complete",
+    progress: b.source === "live" ? "Bereit – teile einen Tab, um zu starten." : "",
+    costUsd: 0,
+    analyzedUntil: 0,
+    contextNotes: b.notes?.trim().slice(0, 12000) ?? "",
+    contextDossier: "",
+    contextStatus: "",
+    throttle: "",
+  };
+  createSession(s);
+  // Rechercheauftrag zuerst anstoßen – die Gliederung wartet darauf
+  if (s.contextNotes) startResearch(s.id, s.contextNotes);
+  if (b.source === "episode") void startEpisode(s.id);
+  return Response.json({ id: s.id });
+}

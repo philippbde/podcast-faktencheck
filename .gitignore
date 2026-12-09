@@ -1,0 +1,15 @@
+node_modules
+.next
+data/*.db*
+.env*.local
+next-env.d.ts
+data/settings.json
+.env
+.DS_Store
+tsconfig.tsbuildinfo
+*.log
+.claude/settings.local.json
+
+# Alte Sicherungskopien
+.backup-vor-drosselung/
+*.bak

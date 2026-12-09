@@ -1,0 +1,142 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #f6f5f2;
+  --surface: #ffffff;
+  --surface-2: #efede8;
+  --line: #e2dfd8;
+  --ink: #1d1c1a;
+  --ink-2: #57544e;
+  --ink-3: #8b877f;
+  --accent: #2f5bd3;
+  --ok: #1f9d6b;
+  --warn: #d48a12;
+  --bad: #d23f4a;
+  --unsup: #7b7f8c;
+  --open: #cfccc4;
+  --pending: #2f7fd3;
+  --sp0: #2f5bd3;
+  --sp1: #b4508f;
+  --sp2: #138a8a;
+  --sp3: #a66a12;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141413;
+    --surface: #1d1d1b;
+    --surface-2: #262624;
+    --line: #34332f;
+    --ink: #f0eee9;
+    --ink-2: #b6b2a9;
+    --ink-3: #807c74;
+    --accent: #7c9cf5;
+    --ok: #3cc28b;
+    --warn: #e9a73a;
+    --bad: #f0646d;
+    --unsup: #9aa0ad;
+    --open: #4a4843;
+    --pending: #64a6f0;
+    --sp0: #7c9cf5;
+    --sp1: #e07cbb;
+    --sp2: #45c2c2;
+    --sp3: #e0a450;
+  }
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-accent: var(--accent);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+  --color-unsup: var(--unsup);
+  --color-open: var(--open);
+  --color-pending: var(--pending);
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+html,
+body {
+  background: var(--bg);
+  color: var(--ink);
+}
+
+body {
+  font-feature-settings: "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+/* „neu“-Puls für frisch eingetroffene Elemente */
+@keyframes fresh {
+  0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--accent) 55%, transparent); }
+  100% { box-shadow: 0 0 0 10px transparent; }
+}
+.is-fresh {
+  animation: fresh 1.4s ease-out 2;
+}
+
+@keyframes flash {
+  0%, 60% { background: color-mix(in oklab, var(--accent) 18%, transparent); }
+  100% { background: transparent; }
+}
+.flash {
+  animation: flash 1.8s ease-out;
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+.spin { animation: spin 1.2s linear infinite; }
+
+/* ---------- Zoom-Übergänge (View Transitions) ---------- */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 260ms;
+  animation-timing-function: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+::view-transition-group(*) {
+  animation-duration: 300ms;
+  animation-timing-function: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+@keyframes vt-out-left { to { opacity: 0; transform: translateX(-32px); } }
+@keyframes vt-in-right { from { opacity: 0; transform: translateX(32px); } }
+@keyframes vt-out-right { to { opacity: 0; transform: translateX(32px); } }
+@keyframes vt-in-left { from { opacity: 0; transform: translateX(-32px); } }
+@keyframes vt-zoom-out { to { opacity: 0; transform: scale(0.97); } }
+@keyframes vt-zoom-in { from { opacity: 0; transform: scale(1.03); } }
+@keyframes vt-fade-in { from { opacity: 0; } }
+@keyframes vt-fade-out { to { opacity: 0; } }
+
+html[data-nav="next"]::view-transition-old(root) { animation-name: vt-out-left; }
+html[data-nav="next"]::view-transition-new(root) { animation-name: vt-in-right; }
+html[data-nav="prev"]::view-transition-old(root) { animation-name: vt-out-right; }
+html[data-nav="prev"]::view-transition-new(root) { animation-name: vt-in-left; }
+html[data-nav="in"]::view-transition-old(root) { animation-name: vt-zoom-out; }
+html[data-nav="in"]::view-transition-new(root) { animation-name: vt-fade-in; }
+html[data-nav="out"]::view-transition-old(root) { animation-name: vt-fade-out; }
+html[data-nav="out"]::view-transition-new(root) { animation-name: vt-zoom-in; }
+
+/* Kopfzeile bleibt beim Übergang stehen */
+.vt-chrome { view-transition-name: chrome; }
+.vt-transcript { view-transition-name: transcript; }
+::view-transition-old(chrome),
+::view-transition-new(chrome),
+::view-transition-old(transcript),
+::view-transition-new(transcript) { animation: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .is-fresh, .flash { animation: none; }
+}
+
+.scrollbar-thin { scrollbar-width: thin; }
