@@ -4,6 +4,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import type { Op, Snapshot } from "@/lib/types";
 import { effectiveView, useStore } from "@/lib/store";
+import { singleTopic } from "@/lib/tree";
 import { paths, resolvePath, resolvePendingTransition, restoreScroll, siblingsOf, useGo, useLevel, type Level } from "@/lib/nav";
 import { Breadcrumb, CommandPalette, FilterBar, Notices, PaletteHint } from "./Chrome";
 import { TranscriptPanel } from "./TranscriptPanel";
@@ -80,7 +81,8 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
     if (!snap) return null;
     const p = resolvePath(snap, level, mergedInto);
     if (level.kind === "claim") return useStore.getState().returnTo ?? (p.aspect ? paths.aspect(sessionId, p.aspect.id) : paths.session(sessionId));
-    if (level.kind === "aspect" && p.topic) return paths.topic(sessionId, p.topic.id);
+    if (level.kind === "aspect" && p.topic && !singleTopic(snap)) return paths.topic(sessionId, p.topic.id);
+    if (level.kind === "aspect" && p.topic) return paths.session(sessionId);
     if (level.kind === "topic") return paths.session(sessionId);
     return null;
   }

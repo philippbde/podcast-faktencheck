@@ -1,9 +1,10 @@
 "use client";
+import { Overlays } from "./Overlays";
 import { ChevronDown, ChevronRight, Command, Filter as FilterIcon, Pencil, Search } from "lucide-react";
 import { useParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Snapshot } from "@/lib/types";
-import { aspectsOf, claimsOfAspect, claimsOfTopic, findingOf, speakerName, stats, topicsSorted, type FilterMode } from "@/lib/tree";
+import { singleTopic, aspectsOf, claimsOfAspect, claimsOfTopic, findingOf, speakerName, stats, topicsSorted, type FilterMode } from "@/lib/tree";
 import { useStore } from "@/lib/store";
 import { paths, resolvePath, useGo, useLevel } from "@/lib/nav";
 import { Link } from "./Levels";
@@ -26,7 +27,7 @@ export function Breadcrumb({ s }: { s: Snapshot }) {
   const { topic, aspect, claim } = resolvePath(s, level, mergedInto);
 
   const crumbs: Crumb[] = [{ label: "Folge", href: paths.session(sid) }];
-  if (topic)
+  if (topic && !singleTopic(s))
     crumbs.push({
       label: topic.title,
       href: paths.topic(sid, topic.id),
@@ -185,6 +186,7 @@ export function FilterBar({ s }: { s: Snapshot }) {
             {speakerName(s, sp.id)}
           </button>
         ))}
+        <span className="relative">
         <button
           onClick={() => useStore.getState().setOverlay("speakers")}
           className="rounded-full px-2 py-1 text-ink-3 hover:bg-surface-2 hover:text-ink"
@@ -193,6 +195,8 @@ export function FilterBar({ s }: { s: Snapshot }) {
         >
           <Pencil size={12} />
         </button>
+        <Overlays id="speakers" align="left" />
+        </span>
       </div>
       <label className="ml-auto flex items-center gap-1.5 text-xs text-ink-3">
         Sortieren

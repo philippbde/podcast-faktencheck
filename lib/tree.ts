@@ -194,3 +194,8 @@ export function findingOf(c: Claim): string {
   if (!hasResult(c)) return "";
   return c.finding || firstSentence(c.reasoning);
 }
+
+/** Hat die Folge genau ein Thema, überspringt die Oberfläche die Themenebene und zeigt direkt die Aspekte. */
+export function singleTopic(s: Snapshot) {
+  return s.topics.length === 1 ? s.topics[0] : null;
+}

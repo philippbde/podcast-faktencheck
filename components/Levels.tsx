@@ -16,6 +16,7 @@ import {
   speakerName,
   stats,
   statsSeverity,
+  singleTopic,
   topicsSorted,
   VERDICT_LABEL,
 } from "@/lib/tree";
@@ -189,6 +190,35 @@ const grid = "grid grid-cols-1 items-start gap-3 sm:grid-cols-2 xl:grid-cols-3 2
 
 // ---------------------------------------------------------------------------
 
+function AspectTiles({ s, topicId }: { s: Snapshot; topicId: string }) {
+  const sid = useSessionId();
+  const { filter, sort } = useStore();
+  const aspects = aspectsOf(s, topicId).map((a) => ({ a, claims: claimsOfAspect(s, a.id) }));
+  if (sort === "critical") aspects.sort((x, y) => statsSeverity(stats(y.claims.map((c) => c.verdict))) - statsSeverity(stats(x.claims.map((c) => c.verdict))));
+  else aspects.sort((x, y) => firstStart(x.claims) - firstStart(y.claims));
+  return (
+    <>
+      <SectionTitle count={aspects.length}>Aspekte</SectionTitle>
+      <div className={grid}>
+        {aspects.map(({ a, claims }) => {
+          const n = claims.filter((c) => matches(c, filter)).length;
+          return (
+            <Tile
+              key={a.id}
+              id={a.id}
+              href={paths.aspect(sid, a.id)}
+              title={a.title}
+              summary={a.summary}
+              meta={`${filter.mode === "all" && !filter.speakerId ? claims.length : `${n}/${claims.length}`} Fakten`}
+              claims={claims}
+            />
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
 export function SessionLevel({ s }: { s: Snapshot }) {
   const sid = useSessionId();
   const { filter, sort } = useStore();
@@ -200,8 +230,9 @@ export function SessionLevel({ s }: { s: Snapshot }) {
     <>
       <LevelHeader kicker="Folge" title={s.session.title} summary={s.session.summary} claims={s.claims} />
       {effectiveView(s, view) === "live" && <LivePanel s={s} />}
-      <SectionTitle count={topics.length}>Themen</SectionTitle>
-      <div className={grid}>
+      {singleTopic(s) && <AspectTiles s={s} topicId={singleTopic(s)!.id} />}
+      {!singleTopic(s) && <SectionTitle count={topics.length}>Themen</SectionTitle>}
+      {!singleTopic(s) && <div className={grid}>
         {topics.map(({ t, claims }) => {
           const n = claims.filter((c) => matches(c, filter)).length;
           return (
@@ -217,7 +248,7 @@ export function SessionLevel({ s }: { s: Snapshot }) {
             />
           );
         })}
-      </div>
+      </div>}
       {topics.length === 0 && (
         <Empty
           text={
