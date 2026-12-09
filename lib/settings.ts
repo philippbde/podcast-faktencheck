@@ -9,10 +9,14 @@ export interface Settings {
   autoCheckThreshold: number;
   /** "fast" = Sonnet (günstig), "thorough" = Opus (gründlicher, ca. doppelt so teuer) */
   checkQuality: "fast" | "thorough";
+  /** Faktenchecks über das Claude-Abo; auch Vorgabe für ältere Einstellungen ohne separate Auswahl. */
+  useSubscription: boolean;
+  /** Optional getrennte Wahl für Gliederung, Sprecherzuordnung und Kontextrecherche. */
+  useSubscriptionAux?: boolean;
 }
 
 const FILE = path.join(process.cwd(), "data", "settings.json");
-const DEFAULTS: Settings = { anthropicKey: "", deepgramKey: "", autoCheckThreshold: 0.75, checkQuality: "fast" };
+const DEFAULTS: Settings = { anthropicKey: "", deepgramKey: "", autoCheckThreshold: 0.75, checkQuality: "fast", useSubscription: true };
 
 export function getSettings(): Settings {
   let saved: Partial<Settings> = {};
@@ -42,5 +46,10 @@ export function saveSettings(patch: Partial<Settings>) {
 export function publicSettings() {
   const s = getSettings();
   const mask = (k: string) => (k ? `…${k.slice(-4)}` : null);
-  return { anthropic: mask(s.anthropicKey), deepgram: mask(s.deepgramKey), autoCheckThreshold: s.autoCheckThreshold, checkQuality: s.checkQuality };
+  return { anthropic: mask(s.anthropicKey), deepgram: mask(s.deepgramKey), autoCheckThreshold: s.autoCheckThreshold, checkQuality: s.checkQuality, useSubscription: s.useSubscription, useSubscriptionAux: s.useSubscriptionAux ?? s.useSubscription };
+}
+
+/** Kann die App Claude erreichen – über das Abo oder einen API-Key? */
+export function claudeReady(s: Settings = getSettings(), purpose: "check" | "aux" = "check") {
+  return (purpose === "aux" ? s.useSubscriptionAux ?? s.useSubscription : s.useSubscription) || !!s.anthropicKey;
 }

@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
 import type { Claim, Op, Session, SessionListItem, Snapshot, Verdict } from "./types";
+import { legacyReportTitle, applyOp, resolveSpeaker, voiceOf } from "./tree";
 import { publish } from "./bus";
 import { seedDemo } from "./seed";
 
@@ -73,11 +74,25 @@ function migrate(d: DatabaseSync) {
   try {
     d.exec("ALTER TABLE speakers ADD COLUMN guess TEXT");
   } catch {}
+  try { d.exec("ALTER TABLE segments ADD COLUMN kind TEXT NOT NULL DEFAULT 'conversation'"); } catch {}
+  for (const table of ["segments", "claims"]) {
+    try { d.exec(`ALTER TABLE ${table} ADD COLUMN source_speaker_id TEXT`); } catch {}
+    d.exec(`UPDATE ${table} SET source_speaker_id = speaker_id WHERE source_speaker_id IS NULL`);
+    try { d.exec(`ALTER TABLE ${table} ADD COLUMN manual_speaker_id TEXT`); } catch {}
+  }
+  try { d.exec("ALTER TABLE segments ADD COLUMN quoted TEXT"); } catch {}
   for (const col of ["context_notes", "context_dossier", "context_status"]) {
     try {
       d.exec(`ALTER TABLE sessions ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`);
     } catch {}
   }
+  try { d.exec("ALTER TABLE sessions ADD COLUMN current_topic_id TEXT"); } catch {}
+  try { d.exec("ALTER TABLE sessions ADD COLUMN follow_topic_check INTEGER NOT NULL DEFAULT 0"); } catch {}
+  try { d.exec("ALTER TABLE topics ADD COLUMN thesis TEXT"); } catch {}
+  try { d.exec("ALTER TABLE topics ADD COLUMN review TEXT"); } catch {}
+  try { d.exec("ALTER TABLE claims ADD COLUMN research_group TEXT"); } catch {}
+  try { d.exec("ALTER TABLE claims ADD COLUMN by_user INTEGER NOT NULL DEFAULT 0"); } catch {}
+  try { d.exec("ALTER TABLE claims ADD COLUMN user_note TEXT NOT NULL DEFAULT ''"); } catch {}
   try {
     d.exec("ALTER TABLE sessions ADD COLUMN throttle TEXT NOT NULL DEFAULT ''");
   } catch {}
@@ -87,6 +102,8 @@ type Row = Record<string, unknown>;
 
 function toSession(r: Row): Session {
   return {
+    followTopicCheck: !!r.follow_topic_check,
+    currentTopicId: (r.current_topic_id as string) || undefined,
     id: r.id as string,
     title: r.title as string,
     source: r.source as Session["source"],
@@ -110,9 +127,12 @@ function toClaim(r: Row): Claim {
   return {
     id: r.id as string,
     aspectId: r.aspect_id as string,
+    researchGroup: ((r.research_group as string | null) ?? legacyReportTitle(r.text as string, r.type as Claim["type"])) || undefined,
     text: r.text as string,
     quote: r.quote as string,
     speakerId: r.speaker_id as string,
+    sourceSpeakerId: (r.source_speaker_id as string) ?? (r.speaker_id as string),
+    manualSpeakerId: (r.manual_speaker_id as string) || undefined,
     start: r.start as number,
     segmentId: (r.segment_id as string) ?? null,
     type: r.type as Claim["type"],
@@ -121,6 +141,8 @@ function toClaim(r: Row): Claim {
     confidence: (r.confidence as number) ?? null,
     reasoning: r.reasoning as string,
     finding: (r.finding as string) ?? "",
+    userNote: (r.user_note as string) || undefined,
+    byUser: r.by_user ? true : undefined,
     sources: JSON.parse(r.sources as string),
     checkedAt: (r.checked_at as string) ?? null,
     position: r.position as number,
@@ -133,6 +155,9 @@ export function getSnapshot(id: string): Snapshot | null {
   if (!s) return null;
   return {
     session: toSession(s),
+    mergedSpeakers: (d.prepare("SELECT * FROM speakers WHERE session_id = ? AND alias_of IS NOT NULL ORDER BY label").all(id) as Row[]).map((r) => ({
+      id: r.id as string, label: r.label as string, name: (r.name as string) ?? null, color: r.color as number, guess: (r.guess as string) ?? null,
+    })),
     speakerAliases: Object.fromEntries(
       (d.prepare("SELECT id, alias_of FROM speakers WHERE session_id = ? AND alias_of IS NOT NULL").all(id) as Row[]).map((r) => [r.id as string, r.alias_of as string]),
     ),
@@ -146,11 +171,17 @@ export function getSnapshot(id: string): Snapshot | null {
     segments: (d.prepare("SELECT * FROM segments WHERE session_id = ? ORDER BY start").all(id) as Row[]).map((r) => ({
       id: r.id as string,
       speakerId: r.speaker_id as string,
+      sourceSpeakerId: (r.source_speaker_id as string) ?? (r.speaker_id as string),
+      manualSpeakerId: (r.manual_speaker_id as string) || undefined,
       start: r.start as number,
       end: r.end as number,
       text: r.text as string,
+      kind: (r.kind as Snapshot["segments"][number]["kind"]) ?? "conversation",
+      quoted: (r.quoted as string) || undefined,
     })),
     topics: (d.prepare("SELECT * FROM topics WHERE session_id = ? ORDER BY position").all(id) as Row[]).map((r) => ({
+      thesis: (r.thesis as string) || undefined,
+      review: r.review ? JSON.parse(r.review as string) : undefined,
       id: r.id as string,
       title: r.title as string,
       summary: r.summary as string,
@@ -201,9 +232,12 @@ export function persistOp(sessionId: string, op: Op) {
   switch (op.type) {
     case "add_segment": {
       const x = op.segment;
-      d.prepare("INSERT INTO segments (id,session_id,speaker_id,start,end,text) VALUES (?,?,?,?,?,?)").run(x.id, sessionId, x.speakerId, x.start, x.end, x.text);
+      d.prepare("INSERT INTO segments (id,session_id,speaker_id,start,end,text,source_speaker_id,kind,manual_speaker_id) VALUES (?,?,?,?,?,?,?,?,?)").run(x.id, sessionId, resolveSpeaker(getSnapshot(sessionId)!, voiceOf(x)), x.start, x.end, x.text, x.sourceSpeakerId ?? x.speakerId, x.kind ?? "conversation", x.manualSpeakerId ?? null);
       break;
     }
+    case "segment_kind":
+      d.prepare("UPDATE segments SET kind = ?, quoted = ? WHERE session_id = ? AND id = ?").run(op.kind, op.kind === "clip" ? op.quoted || getSnapshot(sessionId)?.segments.find((x) => x.id === op.id)?.quoted || null : null, sessionId, op.id);
+      break;
     case "add_topic": {
       const x = op.topic;
       d.prepare("INSERT INTO topics (id,session_id,title,summary,position) VALUES (?,?,?,?,?)").run(x.id, sessionId, x.title, x.summary, x.position);
@@ -217,13 +251,19 @@ export function persistOp(sessionId: string, op: Op) {
     case "add_claim": {
       const c = op.claim;
       d.prepare(
-        `INSERT INTO claims (id,session_id,aspect_id,text,quote,speaker_id,start,segment_id,type,checkworthiness,verdict,confidence,reasoning,sources,checked_at,position,finding)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      ).run(c.id, sessionId, c.aspectId, c.text, c.quote, c.speakerId, c.start, c.segmentId, c.type, c.checkworthiness, c.verdict, c.confidence, c.reasoning, JSON.stringify(c.sources), c.checkedAt, c.position, c.finding);
+        `INSERT INTO claims (id,session_id,aspect_id,text,quote,speaker_id,start,segment_id,type,checkworthiness,verdict,confidence,reasoning,sources,checked_at,position,finding,source_speaker_id,by_user,manual_speaker_id,research_group)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      ).run(c.id, sessionId, c.aspectId, c.text, c.quote, resolveSpeaker(getSnapshot(sessionId)!, voiceOf(c)), c.start, c.segmentId, c.type, c.checkworthiness, c.verdict, c.confidence, c.reasoning, JSON.stringify(c.sources), c.checkedAt, c.position, c.finding, c.sourceSpeakerId ?? c.speakerId, c.byUser ? 1 : 0, c.manualSpeakerId ?? null, c.researchGroup ?? "");
       break;
     }
     case "rename":
       d.prepare(`UPDATE ${op.kind === "topic" ? "topics" : "aspects"} SET title = ? WHERE id = ?`).run(op.title, op.id);
+      break;
+    case "topic_thesis":
+      d.prepare("UPDATE topics SET thesis=? WHERE session_id=? AND id=?").run(op.thesis, sessionId, op.topicId);
+      break;
+    case "topic_review":
+      d.prepare("UPDATE topics SET review=? WHERE session_id=? AND id=?").run(JSON.stringify(op.review),sessionId,op.topicId);
       break;
     case "update_summary":
       d.prepare(`UPDATE ${op.kind === "session" ? "sessions" : op.kind === "topic" ? "topics" : "aspects"} SET summary = ? WHERE id = ?`).run(op.summary, op.id);
@@ -235,6 +275,12 @@ export function persistOp(sessionId: string, op: Op) {
     case "move_aspect":
       d.prepare("UPDATE aspects SET topic_id = ? WHERE id = ?").run(op.topicId, op.aspectId);
       break;
+    case "update_claim":
+      d.prepare("UPDATE claims SET text = ?, quote = ?, checkworthiness = ? WHERE session_id = ? AND id = ?").run(op.text, op.quote, op.checkworthiness, sessionId, op.claimId);
+      break;
+    case "claim_note":
+      d.prepare("UPDATE claims SET user_note = ? WHERE session_id = ? AND id = ?").run(op.note, sessionId, op.claimId);
+      break;
     case "set_check":
       d.prepare("UPDATE claims SET verdict = ?, confidence = ?, reasoning = ?, finding = ?, sources = ?, checked_at = ? WHERE id = ?").run(
         op.verdict, op.confidence, op.reasoning, op.finding, JSON.stringify(op.sources), op.checkedAt, op.claimId,
@@ -243,13 +289,22 @@ export function persistOp(sessionId: string, op: Op) {
     case "rename_speaker":
       d.prepare("UPDATE speakers SET name = ? WHERE id = ?").run(op.name, op.id);
       break;
-    case "merge_speakers": {
-      const from = op.from.filter((x) => x !== op.into);
-      const q = from.map(() => "?").join(",");
-      if (!from.length) break;
-      d.prepare(`UPDATE segments SET speaker_id = ? WHERE session_id = ? AND speaker_id IN (${q})`).run(op.into, sessionId, ...from);
-      d.prepare(`UPDATE claims SET speaker_id = ? WHERE session_id = ? AND speaker_id IN (${q})`).run(op.into, sessionId, ...from);
-      d.prepare(`UPDATE speakers SET alias_of = ? WHERE session_id = ? AND (id IN (${q}) OR alias_of IN (${q}))`).run(op.into, sessionId, ...from, ...from);
+    case "set_segment_speaker":
+    case "merge_speakers":
+    case "unmerge_speaker": {
+      const current = getSnapshot(sessionId);
+      if (!current) break;
+      const next = applyOp(current, op);
+      d.exec("BEGIN IMMEDIATE");
+      try {
+        const link = d.prepare("UPDATE speakers SET alias_of = ?, guess = ? WHERE session_id = ? AND id = ?");
+        for (const sp of [...next.speakers, ...(next.mergedSpeakers ?? [])]) link.run(next.speakerAliases?.[sp.id] ?? null, sp.guess ?? null, sessionId, sp.id);
+        for (const table of ["segments", "claims"] as const) {
+          const update = d.prepare(`UPDATE ${table} SET speaker_id = ?, source_speaker_id = ?, manual_speaker_id = ? WHERE session_id = ? AND id = ?`);
+          for (const x of next[table]) update.run(x.speakerId, x.sourceSpeakerId ?? x.speakerId, x.manualSpeakerId ?? null, sessionId, x.id);
+        }
+        d.exec("COMMIT");
+      } catch (e) { d.exec("ROLLBACK"); throw e; }
       break;
     }
     case "speaker_guess":
@@ -259,8 +314,8 @@ export function persistOp(sessionId: string, op: Op) {
       d.prepare("INSERT OR IGNORE INTO speakers (id,session_id,label,name,color) VALUES (?,?,?,?,?)").run(op.speaker.id, sessionId, op.speaker.label, op.speaker.name, op.speaker.color);
       break;
     case "session_meta": {
-      const cols: Record<string, string> = { status: "status", progress: "progress", costUsd: "cost_usd", analyzedUntil: "analyzed_until", title: "title", summary: "summary", contextNotes: "context_notes", contextDossier: "context_dossier", contextStatus: "context_status", throttle: "throttle" };
-      for (const [k, v] of Object.entries(op.patch)) if (cols[k] && v !== undefined) d.prepare(`UPDATE sessions SET ${cols[k]} = ? WHERE id = ?`).run(v as string | number, sessionId);
+      const cols: Record<string, string> = { status: "status", progress: "progress", costUsd: "cost_usd", analyzedUntil: "analyzed_until", title: "title", summary: "summary", contextNotes: "context_notes", contextDossier: "context_dossier", contextStatus: "context_status", throttle: "throttle", followTopicCheck: "follow_topic_check", currentTopicId: "current_topic_id" };
+      for (const [k, v] of Object.entries(op.patch)) if (cols[k] && v !== undefined) d.prepare(`UPDATE sessions SET ${cols[k]} = ? WHERE id = ?`).run(typeof v === "boolean" ? Number(v) : v as string | number, sessionId);
       break;
     }
   }
@@ -275,7 +330,7 @@ export function applyAndPublish(sessionId: string, op: Op) {
 // ---------------------------------------------------------------- Verbrauch
 
 export interface UsageRow {
-  purpose: "Gliederung" | "Faktencheck" | "Transkription" | "Recherche";
+  purpose: "Gliederung" | "Sprecherzuordnung" | "Faktencheck" | "Transkription" | "Recherche";
   service: "Claude" | "Websuche" | "Deepgram";
   model: string;
   quantity: number;
@@ -305,6 +360,29 @@ export interface UsageReport {
   byPurpose: { purpose: string; usd: number; calls: number }[];
   byDay: { day: string; usd: number }[];
   bySession: { id: string; title: string; usd: number; untracked: number; exists: boolean; parts: { purpose: string; usd: number }[] }[];
+}
+
+export interface SessionUsage {
+  id: string;
+  usd: number;
+  claudeUsd: number;
+  untracked: number;
+  byPurpose: { purpose: string; usd: number; calls: number }[];
+  byService: { service: string; model: string; unit: string; quantity: number; usd: number }[];
+}
+
+/** Verbrauch einer einzelnen Folge, aufgeschlüsselt nach Zweck und Dienst. */
+export function sessionUsage(sessionId: string): SessionUsage | null {
+  const d = db();
+  const s = d.prepare("SELECT cost_usd FROM sessions WHERE id = ?").get(sessionId) as { cost_usd: number } | undefined;
+  const byPurpose = d.prepare("SELECT purpose, SUM(usd) usd, COUNT(*) calls FROM usage WHERE session_id = ? GROUP BY purpose ORDER BY usd DESC").all(sessionId) as SessionUsage["byPurpose"];
+  const byService = d
+    .prepare("SELECT service, model, unit, SUM(quantity) quantity, SUM(usd) usd FROM usage WHERE session_id = ? GROUP BY service, model, unit ORDER BY usd DESC, quantity DESC")
+    .all(sessionId) as SessionUsage["byService"];
+  if (!s && !byPurpose.length) return null;
+  const tracked = byPurpose.reduce((n, p) => n + p.usd, 0);
+  const untracked = Math.max(0, (s?.cost_usd ?? 0) - tracked);
+  return { id: sessionId, usd: tracked + untracked, claudeUsd: claudeCostOf(sessionId), untracked, byPurpose, byService };
 }
 
 export function usageReport(): UsageReport {

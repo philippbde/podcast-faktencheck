@@ -5,11 +5,13 @@ import { useEffect, useRef, useState } from "react";
 import type { Op, Snapshot } from "@/lib/types";
 import { effectiveView, useStore } from "@/lib/store";
 import { singleTopic } from "@/lib/tree";
+import { connectSessionEvents } from "@/lib/session-events";
 import { paths, resolvePath, resolvePendingTransition, restoreScroll, siblingsOf, useGo, useLevel, type Level } from "@/lib/nav";
 import { Breadcrumb, CommandPalette, FilterBar, Notices, PaletteHint } from "./Chrome";
 import { TranscriptPanel } from "./TranscriptPanel";
 import { SessionRuntime } from "./Runtime";
 import { ActivityButton, Overlays } from "./Overlays";
+import { NerdStats } from "./NerdStats";
 
 export function SessionShell({ sessionId, children }: { sessionId: string; children: React.ReactNode }) {
   const { snap, setSnapshot, apply, notify, transcriptOpen, toggleTranscript, setPalette, paletteOpen, mergedInto, setConnected, connected } = useStore();
@@ -28,6 +30,28 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
     return () => ro.disconnect();
   }, [snap !== null]);
 
+  // Tatsächlich sichtbare Fensterhöhe als --vh. Chrome-Leisten wie „… wird geteilt“ verkleinern das
+  // Fenster nachträglich; 100vh rechnet dann nicht immer richtig. Deshalb messen und regelmäßig nachprüfen.
+  useEffect(() => {
+    let last = 0;
+    const sync = () => {
+      const h = Math.round(window.visualViewport?.height ?? window.innerHeight);
+      if (h !== last) {
+        last = h;
+        document.documentElement.style.setProperty("--vh", `${h}px`);
+      }
+    };
+    sync();
+    window.addEventListener("resize", sync);
+    window.visualViewport?.addEventListener("resize", sync);
+    const t = setInterval(sync, 1500);
+    return () => {
+      window.removeEventListener("resize", sync);
+      window.visualViewport?.removeEventListener("resize", sync);
+      clearInterval(t);
+    };
+  }, []);
+
   // Zoom-Übergang abschließen, sobald die neue Seite steht
   useEffect(() => {
     restoreScroll(pathname);
@@ -36,19 +60,14 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
 
   // Live-Verbindung
   useEffect(() => {
-    const es = new EventSource(`/api/sessions/${sessionId}/events`);
-    es.addEventListener("snapshot", (e) => {
-      setSnapshot(JSON.parse((e as MessageEvent).data));
-      setConnected(true);
+    return connectSessionEvents(sessionId, {
+      snapshot: setSnapshot,
+      op: (op) => {
+        announce(op);
+        apply(op);
+      },
+      connected: setConnected,
     });
-    es.addEventListener("op", (e) => {
-      const op = JSON.parse((e as MessageEvent).data) as Op;
-      announce(op);
-      apply(op);
-    });
-    es.onerror = () => setConnected(false);
-    es.onopen = () => setConnected(true);
-    return () => es.close();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId]);
 
@@ -73,7 +92,13 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
       notify(`Dieser Aspekt gehört jetzt zum Thema „${s.topics.find((t) => t.id === op.topicId)?.title}“.`);
     }
     if (op.type === "set_check" && level.kind === "claim" && level.id === op.claimId) {
-      notify("Das Prüfergebnis für diesen Fakt ist da.");
+      // Nur melden, wenn eine laufende Prüfung endet – nicht beim Start („pending“) oder beim Zurücksetzen
+      const wasPending = s.claims.find((c) => c.id === op.claimId)?.verdict === "pending";
+      if (wasPending && op.verdict !== "pending") {
+        if (op.reasoning.includes("⚠ Die erneute Prüfung ist fehlgeschlagen")) notify("Die erneute Prüfung ist fehlgeschlagen – der letzte Befund bleibt stehen.");
+        else if (op.verdict === "unchecked") notify("Die Prüfung dieses Fakts ist fehlgeschlagen.");
+        else notify("Das Prüfergebnis für diesen Fakt ist da.");
+      }
     }
   }
 
@@ -106,7 +131,7 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
         return;
       }
       const t = e.target as HTMLElement;
-      if (paletteOpen || t.closest("input, textarea, select, [contenteditable]") || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (paletteOpen || mobileSheet || useStore.getState().overlay || t.closest("input, textarea, select, [contenteditable]") || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "Escape" || e.key === "Backspace") {
         const up = upHref();
         if (up) (e.preventDefault(), go(up, "out"));
@@ -126,6 +151,8 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
         setPalette(true);
       } else if (e.key === "t") {
         toggleTranscript();
+      } else if (e.key === "n") {
+        useStore.getState().toggleNerds();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -149,6 +176,25 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
     if (seekN && window.matchMedia("(max-width: 1023px)").matches) setMobileSheet(true);
   }, [seekN]);
 
+  useEffect(() => {
+    const desktop = window.matchMedia("(min-width: 1024px)");
+    const sync = () => { if (desktop.matches) setMobileSheet(false); };
+    sync();
+    desktop.addEventListener("change", sync);
+    return () => desktop.removeEventListener("change", sync);
+  }, []);
+
+  useEffect(() => {
+    if (!mobileSheet) return;
+    const close = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || useStore.getState().overlay || useStore.getState().paletteOpen) return;
+      e.stopImmediatePropagation();
+      setMobileSheet(false);
+    };
+    window.addEventListener("keydown", close, true);
+    return () => window.removeEventListener("keydown", close, true);
+  }, [mobileSheet]);
+
   if (!snap) {
     return (
       <div className="grid min-h-screen place-items-center text-sm text-ink-3">
@@ -164,6 +210,7 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
 
   return (
     <div className="min-h-screen">
+      <NerdStats s={snap} />
       <div ref={hdr} className="vt-chrome sticky top-0 z-30 border-b border-line bg-bg/85 backdrop-blur-md">
         <div className="mx-auto flex max-w-[1600px] items-center gap-3 px-4 py-2.5 sm:px-6">
           <a href="/" className="flex items-center gap-2 rounded-lg py-1 pr-2 text-[13px] font-semibold" title="Alle Folgen">
@@ -239,7 +286,7 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
           <KeyHints level={level.kind} />
         </main>
         {transcriptOpen && (
-          <aside className="vt-transcript sticky top-[calc(var(--hdr,110px)+24px)] my-6 hidden h-[calc(100vh-var(--hdr,110px)-48px)] w-[min(400px,32vw)] shrink-0 self-start overflow-hidden rounded-2xl border border-line bg-surface lg:block">
+          <aside className="vt-transcript sticky top-[calc(var(--hdr,110px)+24px)] my-6 hidden h-[calc(var(--vh,100dvh)-var(--hdr,110px)-48px)] w-[min(400px,32vw)] shrink-0 self-start overflow-hidden rounded-2xl border border-line bg-surface lg:block">
             <TranscriptPanel s={snap} />
           </aside>
         )}
@@ -254,8 +301,8 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
       </button>
       {mobileSheet && (
         <div className="fixed inset-0 z-40 bg-black/30 lg:hidden" onClick={() => setMobileSheet(false)}>
-          <div className="absolute inset-x-0 bottom-0 h-[70vh] overflow-hidden rounded-t-2xl border-t border-line bg-surface shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-line" />
+          <div className="absolute inset-x-0 bottom-0 flex h-[70vh] flex-col overflow-hidden rounded-t-2xl border-t border-line bg-surface shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-line" />
             <TranscriptPanel s={snap} onClose={() => setMobileSheet(false)} />
           </div>
         </div>
@@ -269,19 +316,53 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
 
 function ExportMenu({ id, canDelete }: { id: string; canDelete: boolean }) {
   const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const paletteOpen = useStore((x) => x.paletteOpen);
+  const overlay = useStore((x) => x.overlay);
+  useEffect(() => { if (paletteOpen || overlay) setOpen(false); }, [paletteOpen, overlay]);
+  useEffect(() => {
+    if (!open || paletteOpen || overlay) return;
+    const outside = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopImmediatePropagation();
+      setOpen(false);
+      ref.current?.querySelector("button")?.focus();
+    };
+    window.addEventListener("mousedown", outside);
+    window.addEventListener("keydown", escape, true);
+    return () => {
+      window.removeEventListener("mousedown", outside);
+      window.removeEventListener("keydown", escape, true);
+    };
+  }, [open, paletteOpen, overlay]);
   return (
-    <div className="relative" onMouseLeave={() => setOpen(false)}>
-      <button onClick={() => setOpen(!open)} className="rounded-full p-2 text-ink-3 hover:bg-surface-2 hover:text-ink" title="Exportieren und mehr">
+    <div ref={ref} className="relative">
+      <button aria-expanded={open} onClick={() => setOpen(!open)} className="rounded-full p-2 text-ink-3 hover:bg-surface-2 hover:text-ink" title="Exportieren und mehr">
         <MoreHorizontal size={16} />
       </button>
       {open && (
-        <div className="absolute top-full right-0 z-40 w-48 rounded-xl border border-line bg-surface p-1 text-[13px] shadow-xl">
+        <div className="absolute top-full right-0 z-40 w-60 rounded-xl border border-line bg-surface p-1 text-[13px] shadow-xl">
           <a className="block rounded-lg px-3 py-2 hover:bg-surface-2" href={`/api/sessions/${id}/export?format=md`}>
             Export als Markdown
+          </a>
+          <a className="block rounded-lg px-3 py-2 hover:bg-surface-2" href={`/api/sessions/${id}/export?format=md&only=problems`} title="Nur falsche, irreführende und teilweise richtige Aussagen">
+            Nur Problematisches (Markdown)
           </a>
           <a className="block rounded-lg px-3 py-2 hover:bg-surface-2" href={`/api/sessions/${id}/export?format=json`}>
             Export als JSON
           </a>
+          {canDelete && (
+            <button
+              className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left hover:bg-surface-2"
+              onClick={() => {
+                setOpen(false);
+                useStore.getState().toggleNerds();
+              }}
+            >
+              Statistiken für Nerds <kbd className="rounded border border-line px-1.5 font-mono text-[10px] text-ink-3">N</kbd>
+            </button>
+          )}
           {canDelete && (
             <button
               className="block w-full rounded-lg px-3 py-2 text-left text-bad hover:bg-surface-2"
@@ -327,12 +408,13 @@ function ViewToggle({ s }: { s: Snapshot }) {
   const cur = effectiveView(s, view);
   const pick = (v: "live" | "browse") => {
     setView(v);
+    if (v === "live" && s.session.source === "episode") useStore.getState().toggleTranscript(true);
     if (level.kind !== "session") go(paths.session(s.session.id), "out");
     else window.scrollTo({ top: 0, behavior: "smooth" });
   };
   const running = s.session.status === "running";
   return (
-    <div className="hidden items-center rounded-full border border-line bg-surface p-0.5 text-xs font-medium sm:flex" role="radiogroup" aria-label="Ansicht">
+    <div className="flex items-center rounded-full border border-line bg-surface p-0.5 text-xs font-medium" role="radiogroup" aria-label="Ansicht">
       {(
         [
           ["live", "Live", <Radio key="r" size={13} />],
@@ -345,7 +427,7 @@ function ViewToggle({ s }: { s: Snapshot }) {
           aria-checked={cur === v}
           onClick={() => pick(v)}
           className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 transition ${cur === v ? "bg-ink text-bg" : "text-ink-2 hover:text-ink"}`}
-          title={v === "live" ? "Aktuelles Thema und Live-Ticker oben auf der Folgenseite" : "Nur die Themen zum Durchstöbern"}
+          title={v === "live" ? s.session.source === "episode" ? "Transkript und Fakten folgen der Wiedergabeposition" : "Aktuelles Thema und Live-Ticker oben auf der Folgenseite" : "Nur die Themen zum Durchstöbern"}
         >
           {v === "live" && running && cur !== "live" ? <span className="size-1.5 animate-pulse rounded-full bg-bad" /> : icon}
           {label}

@@ -1,10 +1,11 @@
 "use client";
-import { ArrowDownToLine, X } from "lucide-react";
+import { ArrowDownToLine, Search, X } from "lucide-react";
 import { useParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Snapshot } from "@/lib/types";
-import { claimsOfAspect, claimsOfTopic, fmtTime, speakerName } from "@/lib/tree";
-import { isFresh, useStore } from "@/lib/store";
+import { claimsOfAspect, claimsOfTopic, fmtTime, segmentSpeakerLabel, speakerName } from "@/lib/tree";
+import { effectiveView, isFresh, useStore } from "@/lib/store";
+import { playbackAt } from "@/lib/playback";
 import { paths, resolvePath, useGo, useLevel } from "@/lib/nav";
 import { verdictColor } from "./Verdict";
 
@@ -13,9 +14,48 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
   const level = useLevel();
   const { mergedInto, seek, fresh } = useStore();
   const go = useGo();
+  const playbackTime = useStore((x) => x.playbackTime);
+  const view = useStore((x) => x.view);
+  const playback = s.session.source === "episode" && effectiveView(s, view) === "live";
+  const playingSeg = playback ? playbackAt(s, playbackTime).segment?.id : undefined;
   const box = useRef<HTMLDivElement>(null);
   const [follow, setFollow] = useState(true);
   const [flashId, setFlashId] = useState<string | null>(null);
+  const notify = useStore((x) => x.notify);
+  // „Diese Stelle prüfen“: Satz, der gerade zum Bearbeiten offen ist, und sein Entwurf
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  const [sending, setSending] = useState(false);
+  // Absatz, dessen Sprecher gerade korrigiert wird
+  const [assigning, setAssigning] = useState<string | null>(null);
+
+  async function setClip(segmentId: string, clip: boolean) {
+    setAssigning(null);
+    let quoted: string | null = null;
+    if (clip) quoted = window.prompt("Wer ist im Einspieler zu hören? (leer lassen, wenn unklar)")?.trim() || null;
+    const res = await fetch(`/api/sessions/${sid}/speakers`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "segment_kind", segmentId, kind: clip ? "clip" : "conversation", quoted }) });
+    if (!res.ok) notify((await res.text().catch(() => "")) || "Ändern fehlgeschlagen.");
+  }
+
+  async function assignSpeaker(segmentId: string, speakerId: string | null) {
+    setAssigning(null);
+    const res = await fetch(`/api/sessions/${sid}/speakers`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "assign_segment", segmentId, speakerId }) });
+    if (!res.ok) notify((await res.text().catch(() => "")) || "Zuordnung fehlgeschlagen.");
+  }
+  const canMark = s.session.source !== "demo";
+
+  async function markForCheck() {
+    if (!editing || sending) return;
+    setSending(true);
+    try {
+      const res = await fetch(`/api/sessions/${sid}/claims`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ segmentId: editing.id, text: editing.text }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) notify(data.error ?? "Prüfung konnte nicht gestartet werden.");
+      else notify(data.existing ? "Zu dieser Stelle gibt es schon einen Fakt." : "Wird geprüft – der Fakt erscheint beim passenden Aspekt.");
+      if (res.ok) setEditing(null);
+    } finally {
+      setSending(false);
+    }
+  }
 
   const p = resolvePath(s, level, mergedInto);
   const scopeClaims = useMemo(() => {
@@ -54,20 +94,27 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
   const scopeKey = scopeClaims.map((c) => c.id).join();
   useEffect(() => {
     if (activeSeg) (setFollow(false), scrollTo(activeSeg));
+    else if (playback) setFollow(true);
     else if (scopeClaims[0] && !live) (setFollow(false), scrollTo(scopeClaims[0].segmentId));
     else (setFollow(true), toEnd());
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scopeKey, activeSeg]);
+  }, [scopeKey, activeSeg, playback]);
+
+  useEffect(() => {
+    if (playback && follow && !activeSeg) scrollTo(playingSeg);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playback, playingSeg, follow, activeSeg]);
 
   // Sprung per Zeitstempel
   useEffect(() => {
-    if (!seek) return;
+    if (!seek || !box.current?.getClientRects().length) return;
     const seg = [...s.segments].reverse().find((x) => x.start <= seek.t + 0.5) ?? s.segments[0];
     if (seg) {
-      setFollow(false);
+      setFollow(playback);
       scrollTo(seg.id);
       setFlashId(seg.id);
       setTimeout(() => setFlashId(null), 1900);
+      useStore.getState().consumeSeek(seek.n);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seek?.n]);
@@ -75,13 +122,19 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
   // Live: am Ende bleiben, solange der Nutzer nicht hochscrollt
   const last = s.segments.at(-1)?.id;
   const [unseen, setUnseen] = useState(0);
+  const previousLast = useRef(last);
   useEffect(() => {
-    if (follow) toEnd(true);
+    if (previousLast.current === last) return;
+    previousLast.current = last;
+    if (follow && !playback) toEnd(true);
     else if (last) setUnseen((n) => n + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [last]);
+  const previousInterim = useRef(s.interim?.text);
   useEffect(() => {
-    if (follow) toEnd();
+    if (previousInterim.current === s.interim?.text) return;
+    previousInterim.current = s.interim?.text;
+    if (follow && !playback) toEnd();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.interim?.text]);
   useEffect(() => {
@@ -94,11 +147,12 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
     const b = box.current;
     if (!b || Date.now() - auto.current < 700) return;
     userAt.current = Date.now();
-    setFollow(b.scrollHeight - b.scrollTop - b.clientHeight < 60);
+    setFollow(!playback && b.scrollHeight - b.scrollTop - b.clientHeight < 60);
   };
   const resume = () => {
     setFollow(true);
-    toEnd(true);
+    if (playback) scrollTo(playingSeg);
+    else toEnd(true);
   };
   // Esc: zurück ins Mitlaufen (die Ebene darüber öffnet SessionShell)
   useEffect(() => {
@@ -108,7 +162,7 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [playback, playingSeg]);
   // Live und nicht im Fakt-Detail: nach 10 s ohne Scrollen (und Maus nicht über dem Transkript) wieder mitlaufen
   useEffect(() => {
     if (follow || !live || activeSeg) return;
@@ -120,7 +174,7 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
   }, [follow, live, activeSeg]);
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full min-h-0 flex-1 flex-col">
       <div className="flex items-center justify-between border-b border-line px-4 py-3">
         <div>
           <div className="text-[13px] font-semibold">Transkript</div>
@@ -130,12 +184,9 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
         </div>
         <div className="flex items-center gap-1">
           <button
-            onClick={() => {
-              setFollow(true);
-              toEnd(true);
-            }}
+            onClick={resume}
             className="rounded-md p-1.5 text-ink-3 hover:bg-surface-2 hover:text-ink"
-            title="Zum Ende springen"
+            title={playback ? "Zur gehörten Stelle springen" : "Zum Ende springen"}
           >
             <ArrowDownToLine size={15} />
           </button>
@@ -153,8 +204,11 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
         onMouseEnter={() => (hover.current = true)}
         onMouseLeave={() => (hover.current = false)}
       >
-        {s.segments.map((x) => {
+        {s.segments.map((x, i) => {
           const c = claimBySeg.get(x.id);
+          // Fortsetzung derselben Person kurz danach: ohne eigene Kopfzeile, wie ein Absatz im selben Beitrag
+          const before = s.segments[i - 1];
+          const cont = !!before && before.speakerId === x.speakerId && (before.kind ?? "conversation") === (x.kind ?? "conversation") && before.quoted === x.quoted && x.start - before.end < 5 && x.id !== playingSeg && assigning !== x.id;
           const hl = inScope.has(x.id);
           const sp = s.speakers.find((y) => y.id === x.speakerId);
           const dimmed = scopeClaims.length > 0 && !hl;
@@ -162,17 +216,113 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
             <div
               key={x.id}
               data-seg={x.id}
+              aria-current={x.id === playingSeg ? "time" : undefined}
               onClick={() => c && go(paths.claim(sid, c.id), "jump")}
-              className={`relative rounded-lg px-3 py-2 text-[13px] leading-relaxed transition ${c ? "cursor-pointer hover:bg-surface-2" : ""} ${x.id === activeSeg ? "bg-accent/10" : hl ? "bg-surface-2/80" : ""} ${dimmed ? "opacity-55" : ""} ${flashId === x.id ? "flash" : ""} ${isFresh(fresh, x.id) ? "is-fresh" : ""}`}
+              className={`group relative rounded-lg px-3 ${cont ? "pt-0 pb-1.5" : "pt-2 pb-1.5"} text-[13px] leading-relaxed transition ${c ? "cursor-pointer hover:bg-surface-2" : ""} ${x.id === activeSeg || x.id === playingSeg ? "bg-accent/10" : hl ? "bg-surface-2/80" : ""} ${dimmed ? "opacity-55" : ""} ${flashId === x.id ? "flash" : ""} ${isFresh(fresh, x.id) ? "is-fresh" : ""}`}
             >
               {c && <span className="absolute top-2.5 bottom-2.5 left-0.5 w-[3px] rounded-full" style={{ background: verdictColor(c.verdict) }} title="Enthält einen geprüften Fakt" />}
-              <div className="mb-0.5 flex items-center gap-2 text-[11px]">
-                <span className="font-semibold" style={{ color: `var(--sp${(sp?.color ?? 0) % 4})` }}>
-                  {speakerName(s, x.speakerId)}
-                </span>
+              {!cont && <div className="mb-0.5 flex items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setAssigning(assigning === x.id ? null : x.id);
+                  }}
+                  className="rounded font-semibold hover:underline"
+                  style={{ color: x.kind === "clip" ? "var(--ink-2)" : `var(--sp${(sp?.color ?? 0) % 4})` }}
+                  title="Falsche Person? Hier für diesen Absatz ändern"
+                  aria-expanded={assigning === x.id}
+                >
+                  {segmentSpeakerLabel(s, x)}
+                </button>
+                {x.manualSpeakerId && <span className="text-ink-3" title="Von dir für diesen Absatz zugeordnet">· von dir</span>}
+                {(x.kind === "advertisement" || x.kind === "disclaimer") && (
+                  <span className="rounded border border-line px-1.5 text-ink-2">{x.kind === "advertisement" ? "Werbung" : "Disclaimer"}</span>
+                )}
                 <span className="font-mono text-ink-3 tabular-nums">{fmtTime(x.start)}</span>
-              </div>
-              <div className={hl || !scopeClaims.length ? "text-ink" : "text-ink-2"}>{x.text}</div>
+                {x.id === playingSeg && <span className="font-semibold text-accent">Gerade zu hören</span>}
+              </div>}
+              {assigning === x.id && (
+                <div className="mb-1.5 flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                  <span className="text-[11px] text-ink-3">Gesagt von:</span>
+                  {s.speakers.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => void assignSpeaker(x.id, p.id)}
+                      className={`rounded-full border px-2 py-0.5 text-[11px] ${p.id === x.speakerId ? "border-accent text-accent" : "border-line text-ink-2 hover:border-accent hover:text-accent"}`}
+                    >
+                      {p.name || p.label}
+                    </button>
+                  ))}
+                  {(!x.kind || x.kind === "conversation" || x.kind === "clip") && (
+                    <button
+                      type="button"
+                      onClick={() => void setClip(x.id, x.kind !== "clip")}
+                      className={`rounded-full border px-2 py-0.5 text-[11px] ${x.kind === "clip" ? "border-accent text-accent" : "border-line text-ink-2 hover:border-accent hover:text-accent"}`}
+                      title="Eingespielter O-Ton statt Gespräch"
+                    >
+                      Einspieler
+                    </button>
+                  )}
+                  {x.manualSpeakerId && (
+                    <button type="button" onClick={() => void assignSpeaker(x.id, null)} className="rounded-full px-2 py-0.5 text-[11px] text-ink-3 hover:text-ink">
+                      Wie erkannt
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className={`${hl || !scopeClaims.length ? "text-ink" : "text-ink-2"} ${x.kind === "clip" ? "border-l-2 border-line pl-2 italic" : ""}`}>{x.text}</div>
+              {editing?.id !== x.id && (cont || (canMark && !c && (!x.kind || x.kind === "conversation" || x.kind === "clip"))) && (
+                <span className="absolute top-1 right-1.5 hidden items-center gap-1 rounded-full bg-surface/95 p-0.5 shadow-sm group-focus-within:inline-flex group-hover:inline-flex">
+                  {cont && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setAssigning(x.id);
+                      }}
+                      className="rounded-full border border-line px-2 py-0.5 text-[11px] text-ink-3 hover:border-accent hover:text-accent"
+                      title="Diesen Absatz einer anderen Person zuordnen"
+                    >
+                      Person
+                    </button>
+                  )}
+                  {canMark && !c && (!x.kind || x.kind === "conversation" || x.kind === "clip") && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEditing({ id: x.id, text: x.text });
+                      }}
+                      className="inline-flex items-center gap-1 rounded-full border border-line px-2 py-0.5 text-[11px] text-ink-3 hover:border-accent hover:text-accent"
+                      title="Diese Aussage mit Websuche prüfen lassen"
+                    >
+                      <Search size={11} /> Prüfen
+                    </button>
+                  )}
+                </span>
+              )}
+              {editing?.id === x.id && (
+                <div className="mt-2 space-y-2" onClick={(e) => e.stopPropagation()}>
+                  <textarea
+                    value={editing.text}
+                    onChange={(e) => setEditing({ id: x.id, text: e.target.value })}
+                    rows={3}
+                    aria-label="Zu prüfende Aussage"
+                    className="w-full rounded-lg border border-line bg-bg px-2.5 py-2 text-[13px] outline-none focus:border-accent"
+                  />
+                  <p className="text-[11px] text-ink-3">Kürze oder präzisiere die Aussage, wenn nur ein Teil des Satzes geprüft werden soll.</p>
+                  <div className="flex gap-2">
+                    <button type="button" disabled={sending || !editing.text.trim()} onClick={() => void markForCheck()} className="rounded-full bg-ink px-3 py-1 text-[11px] font-medium text-bg disabled:opacity-40">
+                      Prüfen
+                    </button>
+                    <button type="button" onClick={() => setEditing(null)} className="rounded-full px-3 py-1 text-[11px] text-ink-3 hover:text-ink">
+                      Abbrechen
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           );
         })}
@@ -188,15 +338,12 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
           </div>
         )}
         {s.segments.length === 0 && <div className="p-6 text-center text-sm text-ink-3">Noch nichts transkribiert.</div>}
-        {!follow && live && (
+        {!follow && (live || playback) && (
           <button
-            onClick={() => {
-              setFollow(true);
-              toEnd(true);
-            }}
+            onClick={resume}
             className="sticky bottom-2 z-10 ml-auto mr-1 flex w-fit items-center gap-1.5 rounded-full bg-ink px-3 py-1.5 text-[11px] font-semibold text-bg shadow-lg"
           >
-            <span className="size-1.5 animate-pulse rounded-full bg-bad" /> Live{unseen > 0 ? ` · ${unseen} neu` : ""} ↓
+            <span className="size-1.5 animate-pulse rounded-full bg-bad" /> {playback ? "Zur gehörten Stelle" : `Live${unseen > 0 ? ` · ${unseen} neu` : ""}`} ↓
           </button>
         )}
       </div>

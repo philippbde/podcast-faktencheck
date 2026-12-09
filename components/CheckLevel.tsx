@@ -1,48 +1,90 @@
 "use client";
 import { useEffect, useState } from "react";
+import { CHECK_LEVELS, levelOf, stricter } from "@/lib/checklevels";
 
-/** Wie viel automatisch geprüft wird – als verständliche Stufen statt eines Schwellwerts. */
-export const CHECK_LEVELS = [
-  { t: 1.01, label: "Nichts", hint: "nur per Klick", cost: "0 $" },
-  { t: 0.75, label: "Das Wichtigste", hint: "zentrale Zahlen & Tatsachen", cost: "ca. 0,50 $/Std." },
-  { t: 0.6, label: "Viel", hint: "die meisten konkreten Aussagen", cost: "ca. 3–6 $/Std." },
-  { t: 0, label: "Alles Prüfbare", hint: "jede überprüfbare Aussage", cost: "ca. 10–15 $/Std." },
-] as const;
+export { CHECK_LEVELS, levelOf };
 
-export const levelOf = (t: number) => CHECK_LEVELS.reduce((best, l) => (Math.abs(l.t - t) < Math.abs(best.t - t) ? l : best), CHECK_LEVELS[1]);
+const THRESHOLD_CHANGED = "check-threshold-changed";
+
+/** Beide Anzeigen beim Zurückkehren und nach dem Speichern aktuell halten. */
+export function useCheckThreshold() {
+  const [threshold, setThreshold] = useState<number | null>(null);
+  useEffect(() => {
+    let version = 0;
+    const refresh = async () => {
+      const request = ++version;
+      try {
+        const res = await fetch("/api/settings");
+        if (!res.ok) return;
+        const p = await res.json();
+        if (request === version) setThreshold(p.autoCheckThreshold);
+      } catch {} // Beim nächsten Fokus erneut laden.
+    };
+    const saved = (event: Event) => {
+      version++;
+      setThreshold((event as CustomEvent<number>).detail);
+    };
+    void refresh();
+    window.addEventListener("focus", refresh);
+    window.addEventListener(THRESHOLD_CHANGED, saved);
+    return () => {
+      version++;
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener(THRESHOLD_CHANGED, saved);
+    };
+  }, []);
+  return threshold;
+}
 
 /**
  * Stufenwahl, speichert sofort. Beim Hochstufen werden schon erkannte Fakten laufender Folgen
  * nachträglich geprüft – das meldet onSaved.
  */
-export function CheckLevelPicker({ compact = false, onSaved }: { compact?: boolean; onSaved?: (msg: string) => void }) {
-  const [t, setT] = useState<number | null>(null);
+export function CheckLevelPicker({ compact = false, onSaved, throttledSessionId }: { compact?: boolean; onSaved?: (msg: string) => void; throttledSessionId?: string }) {
+  const t = useCheckThreshold();
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    fetch("/api/settings")
-      .then((r) => r.json())
-      .then((p) => setT(p.autoCheckThreshold));
-  }, []);
   const cur = t === null ? null : levelOf(t);
+  // Kostenbremse aktiv: gilt für diese Folge eine strengere Stufe als eingestellt
+  const eff = t === null ? null : throttledSessionId ? levelOf(stricter(t)) : cur;
+  const throttled = !!throttledSessionId && !!eff && !!cur && eff.t !== cur.t;
 
   async function pick(nt: number) {
     setBusy(true);
-    setT(nt);
-    const res = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ autoCheckThreshold: nt }) });
-    const p = await res.json();
-    setBusy(false);
-    const l = levelOf(nt);
-    onSaved?.(
-      p.queued > 0
-        ? `Automatisch prüfen: ${l.label}. ${p.queued} bereits erkannte ${p.queued === 1 ? "Fakt wird" : "Fakten werden"} jetzt nachgeprüft.`
-        : `Automatisch prüfen: ${l.label}.`,
-    );
+    try {
+      const res = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ autoCheckThreshold: nt }) });
+      const p = await res.json();
+      if (!res.ok) throw new Error(p.error ?? "Prüfstufe konnte nicht gespeichert werden.");
+      window.dispatchEvent(new CustomEvent(THRESHOLD_CHANGED, { detail: p.autoCheckThreshold }));
+      let queued: number = p.queued ?? 0;
+      let throttleMessage = "";
+      // Klick in einer gedrosselten Folge hebt die Bremse für diese Folge auf
+      if (throttledSessionId) {
+        try {
+          const r2 = await fetch(`/api/sessions/${throttledSessionId}/throttle`, { method: "POST" });
+          const p2 = await r2.json();
+          if (!r2.ok) throw new Error();
+          throttleMessage = " Kostenbremse für diese Folge aufgehoben.";
+          queued += p2.queued ?? 0;
+        } catch {
+          throttleMessage = " Kostenbremse konnte nicht aufgehoben werden. Bitte erneut versuchen.";
+        }
+      }
+      onSaved?.(
+        `Automatisch prüfen: ${levelOf(p.autoCheckThreshold).label}.${throttleMessage}` +
+          (queued > 0 ? ` ${queued} bereits erkannte ${queued === 1 ? "Fakt wird" : "Fakten werden"} jetzt nachgeprüft.` : ""),
+      );
+    } catch {
+      onSaved?.("Prüfstufe konnte nicht gespeichert werden. Bitte erneut versuchen.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
     <div className={compact ? "flex flex-wrap gap-1" : "grid gap-2 sm:grid-cols-4"} role="radiogroup" aria-label="Automatisch prüfen">
       {CHECK_LEVELS.map((l) => {
-        const on = cur?.t === l.t;
+        const on = eff?.t === l.t;
+        const configured = throttled && cur?.t === l.t;
         return (
           <button
             key={l.label}
@@ -51,10 +93,16 @@ export function CheckLevelPicker({ compact = false, onSaved }: { compact?: boole
             aria-checked={on}
             disabled={busy || t === null}
             onClick={() => pick(l.t)}
-            title={`${l.hint} · ${l.cost}`}
+            title={
+              on && throttled
+                ? `Gilt gerade wegen der Kostenbremse (über 2 $). Eingestellt ist „${cur?.label}“. Klick hebt die Bremse für diese Folge auf.`
+                : configured
+                  ? "So eingestellt, wird in dieser Folge aber wegen der Kostenbremse gerade nicht angewendet. Klick hebt die Bremse auf."
+                  : `${l.hint} · ${l.cost}`
+            }
             className={
               compact
-                ? `rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${on ? "border-accent bg-accent/10 text-accent" : "border-line text-ink-2 hover:border-ink-3"}`
+                ? `rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${on ? (throttled ? "border-warn bg-warn/15 text-ink" : "border-accent bg-accent/10 text-accent") : configured ? "border-dashed border-ink-3 text-ink-2" : "border-line text-ink-2 hover:border-ink-3"}`
                 : `rounded-xl border px-3 py-2.5 text-left transition ${on ? "border-accent bg-accent/10" : "border-line bg-surface hover:border-ink-3"}`
             }
           >

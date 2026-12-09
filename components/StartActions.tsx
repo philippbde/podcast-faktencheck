@@ -1,10 +1,14 @@
 "use client";
 import { ArrowRight, BookOpen, Link2, Loader2, Radio } from "lucide-react";
+import Link from "next/link";
 import { useState } from "react";
+import { useCheckThreshold } from "@/components/CheckLevel";
+import { durationMinutes, estimateCheckCost, levelOf } from "@/lib/checklevels";
 
 interface Episode {
   title: string;
   audioUrl: string;
+  link: string | null;
   date: string | null;
   duration: string | null;
 }
@@ -17,6 +21,8 @@ export function StartActions({ ready }: { ready: boolean }) {
   const [mode, setMode] = useState<"complete" | "follow">("complete");
   const [notes, setNotes] = useState("");
   const [showNotes, setShowNotes] = useState(false);
+  const threshold = useCheckThreshold();
+  const level = threshold === null ? null : levelOf(threshold);
 
   async function create(body: object) {
     setBusy(true);
@@ -42,7 +48,7 @@ export function StartActions({ ready }: { ready: boolean }) {
     const data = await res.json();
     setBusy(false);
     if (!res.ok) return setErr(data.error ?? "Fehler");
-    if (data.kind === "audio") return create({ source: "episode", title: data.title, audioUrl: data.audioUrl, sourceUrl: url, mode });
+    if (data.kind === "audio") return create({ source: "episode", title: data.title, audioUrl: data.audioUrl, sourceUrl: data.sourceUrl ?? url, mode });
     if (!data.episodes.length) return setErr("Im Feed wurden keine Folgen mit Audio gefunden.");
     setFeed(data);
   }
@@ -72,7 +78,7 @@ export function StartActions({ ready }: { ready: boolean }) {
           <input
             value={url}
             onChange={(e) => setUrl(e.target.value)}
-            placeholder="RSS-Feed oder MP3-Link"
+            placeholder="Webseite, Apple Podcasts, RSS oder MP3"
             className="min-w-0 flex-1 rounded-full border border-line bg-bg px-3.5 py-2 text-[13px] outline-none focus:border-accent"
             disabled={!ready}
           />
@@ -92,6 +98,12 @@ export function StartActions({ ready }: { ready: boolean }) {
             </button>
           ))}
         </div>
+        {level && (
+          <p className="mt-3 text-xs text-ink-3">
+            Automatisch geprüft wird: <span className="font-medium text-ink-2">{level.label}</span> ({level.hint}, {level.cost}).{" "}
+            <Link href="/settings" className="underline hover:text-accent">Ändern</Link>
+          </p>
+        )}
       </div>
 
       <div className="sm:col-span-2">
@@ -127,7 +139,7 @@ export function StartActions({ ready }: { ready: boolean }) {
               <li key={ep.audioUrl}>
                 <button
                   disabled={busy}
-                  onClick={() => create({ source: "episode", title: `${feed.title}: ${ep.title}`, audioUrl: ep.audioUrl, sourceUrl: url, mode })}
+                  onClick={() => create({ source: "episode", title: `${feed.title}: ${ep.title}`, audioUrl: ep.audioUrl, sourceUrl: ep.link ?? url, mode })}
                   className="flex w-full items-center gap-3 px-1 py-2.5 text-left hover:text-accent disabled:opacity-50"
                 >
                   <span className="min-w-0 flex-1">
@@ -135,6 +147,7 @@ export function StartActions({ ready }: { ready: boolean }) {
                     <span className="text-xs text-ink-3">
                       {ep.date ? new Date(ep.date).toLocaleDateString("de-DE") : ""}
                       {ep.duration ? ` · ${fmtDur(ep.duration)}` : ""}
+                      {level && durationMinutes(ep.duration) ? ` · Prüfung ${estimateCheckCost(durationMinutes(ep.duration)!, level.t)}` : ""}
                     </span>
                   </span>
                   <ArrowRight size={14} className="shrink-0 text-ink-3" />
@@ -149,11 +162,6 @@ export function StartActions({ ready }: { ready: boolean }) {
 }
 
 function fmtDur(d: string) {
-  if (/^\d+$/.test(d)) {
-    const s = +d;
-    return `${Math.round(s / 60)} min`;
-  }
-  const p = d.split(":").map(Number);
-  const min = p.length === 3 ? p[0] * 60 + p[1] : p[0];
-  return `${min} min`;
+  const m = durationMinutes(d);
+  return m === null ? d : `${m} min`;
 }

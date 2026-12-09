@@ -1,5 +1,16 @@
 import type { Claim, Op, Snapshot, Verdict } from "./types";
 
+export function researchGroupKey(c: Claim) {
+  return c.researchGroup ? JSON.stringify([c.aspectId, c.researchGroup]) : c.id;
+}
+
+/** Alte Folgen ohne Gruppenhinweis: nur klar benannte Quartalskennzahlen zusammenfassen. */
+export function legacyReportTitle(text: string, type: Claim["type"]) {
+  if (type !== "statistic" || !/quartal/i.test(text) || !/umsatz|wachstum|marge|cashflow|gewinn/i.test(text)) return;
+  const subject = text.match(/^([\p{Lu}][\p{L}\d&.-]+) (?:meldete|berichtete|erzielte|wies|verzeichnete)\b/u)?.[1];
+  if (subject && /jüngsten Quartal|Quartal vor dem jüngsten/i.test(text)) return subject + " · Quartalszahlen";
+}
+
 /**
  * Kennung der Live-Verbindung, aus der eine Stimme stammt: "" für die erste Verbindung
  * bzw. die Datei-Transkription, sonst das Kürzel aus „Weiter mithören“ (`<sid>_<run>_sp<n>`).
@@ -10,21 +21,42 @@ export function speakerRun(sessionId: string, speakerId: string): string {
   return i > 0 ? rest.slice(0, i) : "";
 }
 
+/** Resolve direct links without depending on the order in which voices were merged. */
+export function resolveSpeaker(s: Pick<Snapshot, "speakerAliases">, id: string): string {
+  const seen = new Set<string>();
+  while (s.speakerAliases?.[id] && !seen.has(id)) {
+    seen.add(id);
+    id = s.speakerAliases[id];
+  }
+  return id;
+}
+
+/** Stimme, aus der sich der angezeigte Sprecher ergibt: Nutzer-Zuordnung vor Erkennung. */
+export function voiceOf(x: { speakerId: string; sourceSpeakerId?: string; manualSpeakerId?: string }) {
+  return x.manualSpeakerId ?? x.sourceSpeakerId ?? x.speakerId;
+}
+
 /** Applies a tree operation to a snapshot without mutating it. IDs stay stable. */
 export function applyOp(s: Snapshot, op: Op): Snapshot {
   switch (op.type) {
     case "add_segment":
-      return { ...s, interim: null, segments: [...s.segments, op.segment].sort((a, b) => a.start - b.start) };
+      return { ...s, interim: null, segments: [...s.segments, { ...op.segment, sourceSpeakerId: op.segment.sourceSpeakerId ?? op.segment.speakerId, speakerId: resolveSpeaker(s, voiceOf(op.segment)) }].sort((a, b) => a.start - b.start) };
+    case "segment_kind":
+      return { ...s, segments: s.segments.map((x) => x.id === op.id ? { ...x, kind: op.kind, quoted: op.kind === "clip" ? op.quoted || x.quoted || undefined : undefined } : x) };
     case "add_topic":
       return { ...s, topics: [...s.topics, op.topic] };
     case "add_aspect":
       return { ...s, aspects: [...s.aspects, op.aspect] };
     case "add_claim":
-      return { ...s, claims: [...s.claims, op.claim] };
+      return { ...s, claims: [...s.claims, { ...op.claim, sourceSpeakerId: op.claim.sourceSpeakerId ?? op.claim.speakerId, speakerId: resolveSpeaker(s, voiceOf(op.claim)) }] };
     case "rename":
       return op.kind === "topic"
         ? { ...s, topics: s.topics.map((t) => (t.id === op.id ? { ...t, title: op.title } : t)) }
         : { ...s, aspects: s.aspects.map((a) => (a.id === op.id ? { ...a, title: op.title } : a)) };
+    case "topic_thesis":
+      return { ...s, topics: s.topics.map(t => t.id === op.topicId ? { ...t, thesis: op.thesis } : t) };
+    case "topic_review":
+      return { ...s, topics: s.topics.map(t => t.id === op.topicId ? { ...t, review: op.review } : t) };
     case "update_summary":
       if (op.kind === "session") return { ...s, session: { ...s.session, summary: op.summary } };
       return op.kind === "topic"
@@ -38,6 +70,10 @@ export function applyOp(s: Snapshot, op: Op): Snapshot {
       };
     case "move_aspect":
       return { ...s, aspects: s.aspects.map((a) => (a.id === op.aspectId ? { ...a, topicId: op.topicId } : a)) };
+    case "update_claim":
+      return { ...s, claims: s.claims.map((c) => (c.id === op.claimId ? { ...c, text: op.text, quote: op.quote, checkworthiness: op.checkworthiness } : c)) };
+    case "claim_note":
+      return { ...s, claims: s.claims.map((c) => (c.id === op.claimId ? { ...c, userNote: op.note || undefined } : c)) };
     case "set_check":
       return {
         ...s,
@@ -49,19 +85,41 @@ export function applyOp(s: Snapshot, op: Op): Snapshot {
       };
     case "rename_speaker":
       return { ...s, speakers: s.speakers.map((sp) => (sp.id === op.id ? { ...sp, name: op.name } : sp)) };
-    case "merge_speakers": {
-      const from = new Set(op.from.filter((x) => x !== op.into));
-      const map = (id: string) => (from.has(id) ? op.into : id);
+    case "merge_speakers":
+    case "unmerge_speaker": {
       const aliases = { ...(s.speakerAliases ?? {}) };
-      for (const [k, v] of Object.entries(aliases)) if (from.has(v)) aliases[k] = op.into;
-      for (const f of from) aliases[f] = op.into;
+      const all = [...s.speakers, ...(s.mergedSpeakers ?? [])];
+      if (op.type === "merge_speakers") {
+        const into = resolveSpeaker(s, op.into);
+        for (const id of op.from) if (id !== into && all.some((sp) => sp.id === id)) aliases[id] = into;
+      } else {
+        delete aliases[op.id];
+      }
+      const next = { speakerAliases: aliases };
+      const remap = <T extends { speakerId: string; sourceSpeakerId?: string }>(x: T): T => ({
+        ...x, sourceSpeakerId: x.sourceSpeakerId ?? x.speakerId,
+        speakerId: resolveSpeaker(next, voiceOf(x)),
+      });
       return {
         ...s,
-        speakers: s.speakers.filter((x) => !from.has(x.id)),
-        segments: s.segments.map((x) => (from.has(x.speakerId) ? { ...x, speakerId: op.into } : x)),
-        claims: s.claims.map((x) => (from.has(x.speakerId) ? { ...x, speakerId: op.into } : x)),
-        interim: s.interim && s.interim.speakerId ? { ...s.interim, speakerId: map(s.interim.speakerId) } : s.interim,
+        speakers: all.filter((sp) => !aliases[sp.id]).map((sp) => op.type === "unmerge_speaker" && sp.id === op.id ? { ...sp, guess: "" } : sp),
+        mergedSpeakers: all.filter((sp) => aliases[sp.id]),
+        segments: s.segments.map(remap),
+        claims: s.claims.map(remap),
+        // Interim text has no durable provenance; the next audio update restores it.
+        interim: null,
         speakerAliases: aliases,
+      };
+    }
+    case "set_segment_speaker": {
+      const set = <T extends { speakerId: string; sourceSpeakerId?: string; manualSpeakerId?: string }>(x: T): T => {
+        const y = { ...x, sourceSpeakerId: x.sourceSpeakerId ?? x.speakerId, manualSpeakerId: op.speakerId ?? undefined };
+        return { ...y, speakerId: resolveSpeaker(s, voiceOf(y)) };
+      };
+      return {
+        ...s,
+        segments: s.segments.map((x) => (x.id === op.segmentId ? set(x) : x)),
+        claims: s.claims.map((c) => (c.segmentId === op.segmentId ? set(c) : c)),
       };
     }
     case "speaker_guess":
@@ -71,7 +129,7 @@ export function applyOp(s: Snapshot, op: Op): Snapshot {
     case "session_meta":
       return { ...s, session: { ...s.session, ...op.patch } };
     case "interim":
-      return { ...s, interim: op.text ? { text: op.text, speakerId: op.speakerId } : null };
+      return { ...s, interim: op.text ? { text: op.text, speakerId: op.speakerId ? resolveSpeaker(s, op.speakerId) : null } : null };
   }
 }
 
@@ -143,7 +201,7 @@ export interface Filter {
 export function matches(c: Claim, f: Filter): boolean {
   if (f.speakerId && c.speakerId !== f.speakerId) return false;
   if (f.mode === "problems") return ["false", "misleading", "partly"].includes(c.verdict);
-  if (f.mode === "open") return ["unchecked", "pending", "unsupported"].includes(c.verdict);
+  if (f.mode === "open") return ["unchecked", "pending"].includes(c.verdict);
   return true;
 }
 
@@ -157,6 +215,21 @@ export function claimsOfAspect(s: Snapshot, aspectId: string) {
   return s.claims.filter((c) => c.aspectId === aspectId).sort((a, b) => a.start - b.start);
 }
 
+export function currentTopic(s: Snapshot) {
+  const explicit = s.topics.find(t => t.id === s.session.currentTopicId);
+  if (explicit) return explicit;
+  const last = s.claims.reduce<Claim | undefined>((latest, c) => !latest || c.start >= latest.start ? c : latest, undefined);
+  const aspect = s.aspects.find(a => a.id === last?.aspectId);
+  return s.topics.find(t => t.id === aspect?.topicId) ?? s.topics.at(-1);
+}
+
+export function topicStatement(s: Snapshot, topic: Snapshot["topics"][number]) {
+  if (topic.thesis) return topic.thesis;
+  // Ältere Themen haben nur eine redaktionelle Beschreibung.
+  const claims = claimsOfTopic(s, topic.id).filter(c => c.type !== "opinion" && c.type !== "forecast" && c.verdict !== "not_checkable");
+  return claims.sort((a, b) => b.checkworthiness - a.checkworthiness)[0]?.text ?? "";
+}
+
 export function claimsOfTopic(s: Snapshot, topicId: string) {
   const ids = new Set(aspectsOf(s, topicId).map((a) => a.id));
   return s.claims.filter((c) => ids.has(c.aspectId)).sort((a, b) => a.start - b.start);
@@ -168,6 +241,12 @@ export function topicsSorted(s: Snapshot) {
 
 export function firstStart(claims: Claim[]) {
   return claims.length ? Math.min(...claims.map((c) => c.start)) : Infinity;
+}
+
+/** Anzeigename für einen Absatz: bei Einspielern die zitierte Person statt der erkannten Stimme. */
+export function segmentSpeakerLabel(s: Snapshot, seg: { speakerId: string; kind?: string; quoted?: string }) {
+  if (seg.kind === "clip") return seg.quoted ? `${seg.quoted} (Einspieler)` : "Einspieler";
+  return speakerName(s, seg.speakerId);
 }
 
 export function speakerName(s: Snapshot, id: string) {
@@ -203,6 +282,7 @@ export const hasResult = (c: Claim) => RESULT_VERDICTS.has(c.verdict);
 
 /** Was die Prüfung ergeben hat – in einem Satz. Leer, solange nicht geprüft. */
 export function findingOf(c: Claim): string {
+  if (c.verdict === "pending") return c.finding; // alter Befund während einer erneuten Prüfung
   if (!hasResult(c)) return "";
   return c.finding || firstSentence(c.reasoning);
 }

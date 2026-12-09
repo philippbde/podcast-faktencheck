@@ -1,10 +1,14 @@
 "use client";
-import { Activity as ActivityIcon, BookOpen, Check, Ear, ExternalLink, ListTree, Loader2, Merge, Receipt, Search, X } from "lucide-react";
-import { Fragment, useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { Activity as ActivityIcon, BookOpen, Check, ChevronRight, Ear, ExternalLink, ListTree, Loader2, Merge, Receipt, Search, X } from "lucide-react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { usePathname, useRouter } from "next/navigation";
+import { resolveSpeaker } from "@/lib/tree";
 import { useStore } from "@/lib/store";
 import type { Activity } from "@/lib/pipeline";
-import type { UsageReport } from "@/lib/db";
+import type { SessionUsage, UsageReport } from "@/lib/db";
+import type { Snapshot } from "@/lib/types";
+import type { Bucket, LimitsReport } from "@/lib/limits";
 
 type Tab = "usage" | "activity" | "speakers" | "context";
 const TAB_LABEL: Record<Tab, string> = { activity: "Aktivität", usage: "Verbrauch", context: "Kontext", speakers: "Sprecher" };
@@ -18,6 +22,26 @@ export function Overlays({ id, align = "right" }: { id: Tab; align?: "left" | "r
   const open = useStore((x) => x.overlay === id);
   const setOverlay = useStore((x) => x.setOverlay);
   const ref = useRef<HTMLElement>(null);
+  const anchor = useRef<HTMLSpanElement>(null);
+  const [position, setPosition] = useState<{ left: number; top: number; maxHeight: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const rect = anchor.current?.parentElement?.getBoundingClientRect();
+      if (!rect) return;
+      const width = Math.min(416, window.innerWidth - 32);
+      const left = Math.max(16, Math.min(align === "right" ? rect.right - width : rect.left, window.innerWidth - width - 16));
+      const top = Math.max(16, Math.min(rect.bottom + 8, window.innerHeight - 160));
+      setPosition({ left, top, maxHeight: Math.min(window.innerHeight * .7, window.innerHeight - top - 16) });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open, align]);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -25,10 +49,11 @@ export function Overlays({ id, align = "right" }: { id: Tab; align?: "left" | "r
       // vor allen anderen Esc-Handlern (Ebene hoch, Transkript) abfangen
       e.stopImmediatePropagation();
       setOverlay(null);
+      anchor.current?.parentElement?.querySelector<HTMLButtonElement>("button")?.focus();
     };
     const onDown = (e: MouseEvent) => {
       // Klicks im Fenster oder auf den zugehörigen Knopf (gleicher Container) nicht abfangen
-      if (ref.current?.parentElement?.contains(e.target as Node)) return;
+      if (ref.current?.contains(e.target as Node) || anchor.current?.parentElement?.contains(e.target as Node)) return;
       setOverlay(null);
     };
     window.addEventListener("keydown", onKey, true);
@@ -38,19 +63,33 @@ export function Overlays({ id, align = "right" }: { id: Tab; align?: "left" | "r
       window.removeEventListener("mousedown", onDown);
     };
   }, [open, setOverlay]);
-  if (!open) return null;
-  return (
-    <section
-      ref={ref}
-      aria-label={TAB_LABEL[id]}
-      className={`absolute top-full z-50 mt-2 max-h-[70vh] w-[min(26rem,calc(100vw-2rem))] cursor-auto overflow-y-auto rounded-2xl border border-line bg-bg p-4 text-left text-ink shadow-xl ${align === "right" ? "right-0" : "left-0"}`}
-    >
-      <button onClick={() => setOverlay(null)} className="absolute top-2.5 right-2.5 rounded-full p-1.5 text-ink-3 hover:bg-surface-2 hover:text-ink" title="Schließen (Esc)">
-        <X size={14} />
-      </button>
-      {id === "usage" ? <UsageView /> : id === "speakers" ? <SpeakersView /> : id === "context" ? <ContextView /> : <ActivityView />}
-    </section>
-  );
+  const positioned = position !== null;
+  useEffect(() => {
+    if (!open || !positioned) return;
+    const trigger = anchor.current?.parentElement?.querySelector<HTMLButtonElement>("button");
+    const panel = ref.current;
+    panel?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
+    return () => {
+      if (document.activeElement === document.body || panel?.contains(document.activeElement)) trigger?.focus({ preventScroll: true });
+    };
+  }, [open, positioned]);
+  return <>
+    <span ref={anchor} className="hidden" />
+    {open && position && createPortal(
+      <section
+        ref={ref}
+        role="dialog"
+        aria-label={TAB_LABEL[id]}
+        style={position}
+        className="fixed z-50 w-[min(26rem,calc(100vw-2rem))] cursor-auto overflow-y-auto overscroll-contain rounded-2xl border border-line bg-bg p-4 text-left text-ink shadow-xl"
+      >
+        <button onClick={() => setOverlay(null)} className="absolute top-2.5 right-2.5 rounded-full p-1.5 text-ink-3 hover:bg-surface-2 hover:text-ink" title="Schließen (Esc)" aria-label={`${TAB_LABEL[id]} schließen`}>
+          <X size={14} />
+        </button>
+        {id === "usage" ? <UsageView /> : id === "speakers" ? <SpeakersView /> : id === "context" ? <ContextView /> : <ActivityView />}
+      </section>, document.body,
+    )}
+  </>;
 }
 
 /** Kleine Knöpfe für die Kopfleiste der Startseite. */
@@ -255,58 +294,119 @@ const MODEL_LABEL: Record<string, string> = {
   "claude-opus-5-5": "Claude Opus",
   "claude-opus-5": "Claude Opus",
 };
-const COLOR: Record<string, string> = { Claude: "var(--accent)", Websuche: "var(--sp1)", Deepgram: "var(--sp2)", "Ohne Aufschlüsselung": "var(--open)" };
-const H2 = "mt-7 mb-2.5 text-[12px] font-semibold tracking-wide text-ink-3 uppercase";
+const PURPOSE_COLOR: Record<string, string> = {
+  Transkription: "var(--sp2)",
+  Gliederung: "var(--accent)",
+  Faktencheck: "var(--sp1)",
+  Recherche: "var(--sp3)",
+  Sprecherzuordnung: "var(--unsup)",
+};
+const H3 = "text-[11px] font-semibold tracking-wide text-ink-3 uppercase";
+
+/** „claude-sonnet-5-5 (Abo)“ → „Claude Sonnet (Abo)“, Websuche/Deepgram lesbar benennen. */
+function serviceLabel(r: { service: string; model: string }) {
+  if (r.service === "Claude") {
+    const abo = r.model.endsWith(" (Abo)");
+    const base = abo ? r.model.slice(0, -6) : r.model;
+    return `${MODEL_LABEL[base] ?? base}${abo ? " (Abo)" : ""}`;
+  }
+  if (r.service === "Websuche") return r.model.endsWith("(Abo)") ? "Websuche (Abo)" : "Websuche";
+  if (r.service === "Deepgram") return "Deepgram";
+  return r.service;
+}
+
+/** Aufklappbarer Abschnitt; der Zustand bleibt im Browser gespeichert. */
+function Fold({ id, title, right, defaultOpen = false, children }: { id: string; title: React.ReactNode; right?: React.ReactNode; defaultOpen?: boolean; children: React.ReactNode }) {
+  const key = `usage-fold:${id}`;
+  const [open, setOpen] = useState(() => {
+    try {
+      const v = localStorage.getItem(key);
+      return v === null ? defaultOpen : v === "1";
+    } catch {
+      return defaultOpen;
+    }
+  });
+  const toggle = () => {
+    setOpen(!open);
+    try {
+      localStorage.setItem(key, open ? "0" : "1");
+    } catch {}
+  };
+  return (
+    <div className="border-t border-line">
+      <button type="button" onClick={toggle} aria-expanded={open} className="flex w-full items-baseline gap-2 py-2 text-left hover:text-ink">
+        <ChevronRight size={12} className={`shrink-0 self-center text-ink-3 transition-transform ${open ? "rotate-90" : ""}`} />
+        <span className="min-w-0 truncate font-semibold">{title}</span>
+        {right !== undefined && <span className="ml-auto shrink-0 font-semibold tabular-nums">{right}</span>}
+      </button>
+      {open && <div className="pb-3 pl-5">{children}</div>}
+    </div>
+  );
+}
+
+/** Tabelle „Dienst · Menge · Kosten“. */
+function ServiceRows({ rows }: { rows: { service: string; model: string; unit: string; quantity: number; usd: number }[] }) {
+  return (
+    <div className="grid grid-cols-[1fr_auto_auto] gap-x-3 gap-y-0.5 text-[11px]">
+      {rows.map((r) => (
+        <Fragment key={`${r.service}|${r.model}|${r.unit}`}>
+          <span className="truncate">{r.service === "Ohne Aufschlüsselung" ? `${r.service} (${r.model})` : serviceLabel(r)}</span>
+          <span className="text-right text-ink-3 tabular-nums">{qty(r.quantity, r.unit)}</span>
+          <span className="text-right tabular-nums">{usd(r.usd)}</span>
+        </Fragment>
+      ))}
+    </div>
+  );
+}
+
+type UsageResponse = UsageReport & { current: SessionUsage | null; throttleUsd: number };
 
 function UsageView() {
-  const [r, setR] = useState<UsageReport | null>(null);
+  const pathname = usePathname();
+  const snap = useStore((x) => x.snap);
+  const sid = snap && pathname?.startsWith(`/session/${snap.session.id}`) && snap.session.source !== "demo" ? snap.session.id : null;
+  const [r, setR] = useState<UsageResponse | null>(null);
   useEffect(() => {
-    const load = () => fetch("/api/usage").then((x) => x.json()).then(setR);
+    const load = () =>
+      fetch(`/api/usage${sid ? `?session=${encodeURIComponent(sid)}` : ""}`)
+        .then((x) => x.json())
+        .then(setR)
+        .catch(() => {});
     load();
     const t = setInterval(load, 5000);
     return () => clearInterval(t);
-  }, []);
+  }, [sid]);
   if (!r) return <Loader2 size={16} className="animate-spin text-ink-3" />;
+  const others = r.bySession.filter((s) => s.id !== sid);
   return (
     <div className="text-[12px] leading-snug">
-      <div className="flex items-baseline gap-2 pr-6">
-        <h2 className="text-sm font-semibold">Verbrauch</h2>
-        <span className="ml-auto text-base font-semibold tabular-nums">{usd(r.totalUsd)}</span>
-      </div>
+      <h2 className="pr-6 text-sm font-semibold">Verbrauch</h2>
       <p className="text-[11px] text-ink-3">Aus Listenpreisen berechnet, kann von der Abrechnung abweichen.</p>
 
-      <div className="mt-2 divide-y divide-line">
-        {r.bySession.map((s) => (
-          <div key={s.id} className="py-1.5">
-            <div className="flex items-baseline gap-2">
-              <span className={`truncate ${s.exists ? "font-medium" : "text-ink-3"}`}>
-                {s.title}
-                {s.exists ? "" : " (gelöscht)"}
-              </span>
-              <span className="ml-auto shrink-0 font-semibold tabular-nums">{usd(s.usd)}</span>
-            </div>
-            {(s.parts.length > 0 || s.untracked > 0.0001) && (
-              <div className="mt-0.5 grid grid-cols-[1fr_auto] gap-x-3 pl-2 text-[11px] text-ink-3">
-                {s.parts.map((p) => (
-                  <Fragment key={p.purpose}>
-                    <span className="truncate">{p.purpose}</span>
-                    <span className="tabular-nums">{usd(p.usd)}</span>
-                  </Fragment>
-                ))}
-                {s.untracked > 0.0001 && (
-                  <Fragment>
-                    <span className="truncate">ohne Aufschlüsselung</span>
-                    <span className="tabular-nums">{usd(s.untracked)}</span>
-                  </Fragment>
-                )}
-              </div>
-            )}
+      {sid && snap && r.current && <CurrentSession u={r.current} snap={snap} throttleUsd={r.throttleUsd} />}
+      {sid && snap && !r.current && <p className="mt-3 text-ink-3">Für diese Folge ist noch nichts angefallen.</p>}
+
+      <div className="mt-3">
+        <Fold id="total" title="Gesamt, alle Folgen" right={usd(r.totalUsd)} defaultOpen={!sid}>
+          {r.byService.length ? <ServiceRows rows={r.byService} /> : <div className="text-ink-3">Noch kein Verbrauch.</div>}
+          {r.byDay.length > 1 && <Days days={r.byDay} />}
+        </Fold>
+
+        <Fold id="others" title={sid ? `Andere Folgen (${others.length})` : `Folgen (${others.length})`} defaultOpen={!sid}>
+          <div className="divide-y divide-line">
+            {others.map((s) => (
+              <OtherSession key={s.id} s={s} />
+            ))}
+            {!others.length && <div className="py-1 text-ink-3">Keine weiteren Folgen mit Verbrauch.</div>}
           </div>
-        ))}
-        {!r.bySession.length && <div className="py-2 text-ink-3">Noch kein Verbrauch.</div>}
+        </Fold>
+
+        <Fold id="limits" title="Limits & Guthaben">
+          <LimitsSection />
+        </Fold>
       </div>
 
-      <div className="mt-2 flex gap-3 border-t border-line pt-2 text-[11px] text-ink-3">
+      <div className="flex gap-3 border-t border-line pt-2 text-[11px] text-ink-3">
         <a href="https://console.anthropic.com/settings/billing" target="_blank" rel="noreferrer" className="flex items-center gap-1 hover:text-ink">
           Anthropic-Guthaben <ExternalLink size={10} />
         </a>
@@ -314,6 +414,206 @@ function UsageView() {
           Deepgram <ExternalLink size={10} />
         </a>
       </div>
+    </div>
+  );
+}
+
+/** Die gerade geöffnete Folge: Summe, Anteile nach Zweck, Kennzahlen und Kostenbremse. */
+function CurrentSession({ u, snap, throttleUsd }: { u: SessionUsage; snap: Snapshot; throttleUsd: number }) {
+  const checked = snap.claims.filter((c) => !["unchecked", "pending", "not_checkable"].includes(c.verdict)).length;
+  const checkUsd = u.byPurpose.find((p) => p.purpose === "Faktencheck")?.usd ?? 0;
+  const minutes = u.byService.filter((r) => r.service === "Deepgram").reduce((n, r) => n + r.quantity, 0);
+  const viaAbo = u.byService.some((r) => r.model.endsWith("(Abo)"));
+  const parts = [...u.byPurpose.filter((p) => p.usd > 0), ...(u.untracked > 0.0001 ? [{ purpose: "ohne Aufschlüsselung", usd: u.untracked, calls: 0 }] : [])];
+  const t = snap.session.throttle;
+  const brake = Math.min(1, u.claudeUsd / throttleUsd);
+  return (
+    <div className="mt-3 rounded-xl bg-surface p-3">
+      <div className="flex items-baseline gap-2">
+        <span className={H3}>Diese Folge</span>
+        <span className="ml-auto text-base font-semibold tabular-nums">{usd(u.usd)}</span>
+      </div>
+      <div className="truncate text-[11px] text-ink-3">{snap.session.title}</div>
+
+      {u.usd > 0 && (
+        <div className="mt-2.5 flex h-2 overflow-hidden rounded-full bg-surface-2">
+          {parts.map((p) => (
+            <span key={p.purpose} title={`${p.purpose}: ${usd(p.usd)}`} style={{ width: `${(p.usd / u.usd) * 100}%`, background: PURPOSE_COLOR[p.purpose] ?? "var(--open)" }} />
+          ))}
+        </div>
+      )}
+      <div className="mt-2 grid grid-cols-[auto_1fr_auto] items-center gap-x-2 gap-y-0.5 text-[11px]">
+        {parts.map((p) => (
+          <Fragment key={p.purpose}>
+            <span className="size-2 rounded-full" style={{ background: PURPOSE_COLOR[p.purpose] ?? "var(--open)" }} />
+            <span className="truncate">{p.purpose}</span>
+            <span className="text-right tabular-nums">{usd(p.usd)}</span>
+          </Fragment>
+        ))}
+      </div>
+
+      <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-ink-3">
+        <span>
+          {checked} {checked === 1 ? "Fakt" : "Fakten"} geprüft{checked > 0 && checkUsd > 0 ? ` · ≈ ${usd(checkUsd / checked)} pro Fakt` : ""}
+        </span>
+        {minutes >= 1 && (
+          <span>
+            {Math.round(minutes)} Min. Audio · ≈ {usd((u.usd / minutes) * 60)} pro Stunde
+          </span>
+        )}
+        {viaAbo && <span>Teilweise über das Claude-Abo (0 $)</span>}
+      </div>
+
+      <div className="mt-2.5">
+        <div className="flex items-baseline text-[11px]">
+          <span>Kostenbremse</span>
+          <span className="ml-auto text-ink-3 tabular-nums">
+            {t === "on" ? "aktiv – prüft sparsamer" : t === "undone" ? "aufgehoben" : `Claude ${usd(u.claudeUsd)} von ${usd(throttleUsd)}`}
+          </span>
+        </div>
+        <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-surface-2">
+          <div className="h-full rounded-full" style={{ width: `${brake * 100}%`, background: t === "on" ? "var(--warn)" : brake > 0.8 ? "var(--warn)" : "var(--accent)" }} />
+        </div>
+      </div>
+
+      <details className="mt-2.5 text-[11px]">
+        <summary className="cursor-pointer text-ink-3 hover:text-ink">Nach Dienst und Modell</summary>
+        <div className="mt-1.5">
+          <ServiceRows rows={u.byService} />
+        </div>
+      </details>
+    </div>
+  );
+}
+
+/** Kleines Tagesdiagramm der letzten Tage. */
+function Days({ days }: { days: UsageReport["byDay"] }) {
+  const list = [...days].slice(0, 14).reverse();
+  const max = Math.max(...list.map((d) => d.usd), 0.01);
+  return (
+    <div className="mt-3">
+      <div className="mb-1 text-[11px] text-ink-3">Pro Tag (letzte {list.length})</div>
+      <div className="flex h-12 items-end gap-0.5">
+        {list.map((d) => (
+          <span key={d.day} title={`${new Date(d.day).toLocaleDateString("de-DE")}: ${usd(d.usd)}`} className="min-h-px flex-1 rounded-sm bg-accent/70" style={{ height: `${(d.usd / max) * 100}%` }} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function OtherSession({ s }: { s: UsageReport["bySession"][number] }) {
+  const [open, setOpen] = useState(false);
+  const hasParts = s.parts.length > 0 || s.untracked > 0.0001;
+  return (
+    <div className="py-1.5">
+      <div className="flex items-baseline gap-2">
+        <button type="button" onClick={() => setOpen(!open)} disabled={!hasParts} aria-expanded={open} className="self-center text-ink-3 hover:text-ink disabled:opacity-0" aria-label="Aufschlüsselung">
+          <ChevronRight size={11} className={`transition-transform ${open ? "rotate-90" : ""}`} />
+        </button>
+        {s.exists ? (
+          <OLink href={`/session/${s.id}`} className="min-w-0 truncate hover:underline">
+            {s.title}
+          </OLink>
+        ) : (
+          <span className="min-w-0 truncate text-ink-3">{s.title} (gelöscht)</span>
+        )}
+        <span className="ml-auto shrink-0 tabular-nums">{usd(s.usd)}</span>
+      </div>
+      {open && (
+        <div className="mt-0.5 grid grid-cols-[1fr_auto] gap-x-3 pl-5 text-[11px] text-ink-3">
+          {s.parts.map((p) => (
+            <Fragment key={p.purpose}>
+              <span className="truncate">{p.purpose}</span>
+              <span className="tabular-nums">{usd(p.usd)}</span>
+            </Fragment>
+          ))}
+          {s.untracked > 0.0001 && (
+            <Fragment>
+              <span className="truncate">ohne Aufschlüsselung</span>
+              <span className="tabular-nums">{usd(s.untracked)}</span>
+            </Fragment>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const num = (n: number) => (n >= 1e6 ? `${(n / 1e6).toLocaleString("de-DE", { maximumFractionDigits: 1 })} Mio.` : n >= 1e4 ? `${Math.round(n / 1000).toLocaleString("de-DE")} Tsd.` : n.toLocaleString("de-DE"));
+const clock = (t: number) => new Date(t).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+
+/** Balken „frei / Obergrenze pro Minute“. Unter 20 % frei wird er rot. */
+function LimitBar({ label, b }: { label: string; b?: Bucket }) {
+  if (!b || !b.limit) return null;
+  const free = Math.max(0, Math.min(1, b.remaining / b.limit));
+  return (
+    <>
+      <span className="text-ink-3">{label}</span>
+      <span className="relative h-1.5 self-center overflow-hidden rounded-full bg-surface-2">
+        <span className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${free * 100}%`, background: free < 0.2 ? "var(--bad)" : "var(--accent)" }} />
+      </span>
+      <span className="text-right tabular-nums text-ink-3">
+        {num(b.remaining)} / {num(b.limit)}
+      </span>
+    </>
+  );
+}
+
+/** Rate-Limits von Anthropic (aus den Antwort-Headern) und das Deepgram-Guthaben. */
+function LimitsSection() {
+  const [l, setL] = useState<LimitsReport | null>(null);
+  useEffect(() => {
+    const load = () => fetch("/api/limits").then((x) => (x.ok ? x.json() : null)).then(setL).catch(() => {});
+    load();
+    const t = setInterval(load, 30_000);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <div>
+      {!l ? (
+        <Loader2 size={14} className="animate-spin text-ink-3" />
+      ) : (
+        <div className="space-y-2.5">
+          <div>
+            <div className="font-medium">Anthropic</div>
+            {l.anthropic.creditEmptyAt && (
+              <div className="mt-0.5 rounded bg-surface-2 px-2 py-1 text-[11px]">Guthaben aufgebraucht (seit {clock(l.anthropic.creditEmptyAt)}). Bitte in der Anthropic-Konsole aufladen.</div>
+            )}
+            {l.anthropic.models.map((m) => (
+              <div key={m.model} className="mt-1">
+                <div className="text-[11px]">
+                  {MODEL_LABEL[m.model] ?? m.model} <span className="text-ink-3">· pro Minute, Stand {clock(m.at)}</span>
+                </div>
+                <div className="mt-0.5 grid grid-cols-[auto_1fr_auto] gap-x-2 gap-y-0.5 pl-2 text-[11px]">
+                  <LimitBar label="Anfragen" b={m.requests} />
+                  <LimitBar label="Eingabe-Tokens" b={m.inputTokens} />
+                  <LimitBar label="Ausgabe-Tokens" b={m.outputTokens} />
+                </div>
+              </div>
+            ))}
+            {!l.anthropic.models.length && !l.anthropic.creditEmptyAt && <div className="text-[11px] text-ink-3">Keine Limits verfügbar (Key hinterlegt?).</div>}
+            <p className="mt-1 text-[11px] text-ink-3">
+              Das Guthaben selbst gibt Anthropic nicht über die API heraus, nur in der Konsole.
+              {l.anthropic.rateLimitedAt ? ` Zuletzt ausgebremst um ${clock(l.anthropic.rateLimitedAt)}.` : ""}
+            </p>
+          </div>
+          <div>
+            <div className="flex items-baseline gap-2">
+              <span className="font-medium">Deepgram</span>
+              {l.deepgram && "balances" in l.deepgram && (
+                <span className="ml-auto font-semibold tabular-nums">
+                  {l.deepgram.balances.length
+                    ? l.deepgram.balances.map((b) => (b.units?.toLowerCase() === "usd" ? usd(b.amount) : `${b.amount.toLocaleString("de-DE")} ${b.units}`)).join(" · ")
+                    : "kein Guthaben"}
+                </span>
+              )}
+            </div>
+            {l.deepgram && "error" in l.deepgram && <div className="text-[11px] text-ink-3">{l.deepgram.error}.</div>}
+            {!l.deepgram && <div className="text-[11px] text-ink-3">Kein Deepgram-Key hinterlegt.</div>}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -351,9 +651,19 @@ function SpeakersView() {
   const [names, setNames] = useState<Record<string, string>>({});
   if (!s) return null;
   const sid = s.session.id;
+  const selected = sel.filter((id) => s.speakers.some((sp) => sp.id === id));
+  const target = into && selected.includes(into) ? into : selected[0];
 
-  const post = (body: object) =>
-    fetch(`/api/sessions/${sid}/speakers`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const post = async (body: object) => {
+    try {
+      const response = await fetch(`/api/sessions/${sid}/speakers`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      if (!response.ok) throw new Error(await response.text());
+      return true;
+    } catch (e) {
+      notify(e instanceof Error ? e.message : "Zuordnung konnte nicht gespeichert werden.");
+      return false;
+    }
+  };
 
   const stats = (id: string) => {
     const segs = s.segments.filter((x) => x.speakerId === id);
@@ -365,15 +675,14 @@ function SpeakersView() {
     const name = names[id];
     const sp = s!.speakers.find((x) => x.id === id);
     if (name === undefined || !sp || name.trim() === (sp.name ?? "")) return;
-    await post({ action: "rename", id, name });
+    if (!await post({ action: "rename", id, name })) return;
     notify(name.trim() ? `${sp.label} heißt jetzt „${name.trim()}“.` : `Name von ${sp.label} entfernt.`);
   }
 
   async function merge() {
-    const target = into || sel[0];
-    const from = sel.filter((x) => x !== target);
+    const from = selected.filter((x) => x !== target);
     if (!from.length) return;
-    await post({ action: "merge", from, into: target });
+    if (!await post({ action: "merge", from, into: target })) return;
     if (filter.speakerId && from.includes(filter.speakerId)) setFilter({ speakerId: target });
     const tName = s!.speakers.find((x) => x.id === target);
     notify(`${from.length + 1} Stimmen zusammengelegt zu „${tName?.name || tName?.label}“.`);
@@ -383,7 +692,7 @@ function SpeakersView() {
 
   /** KI-Vorschlag annehmen: neue Stimme nach „Weiter mithören“ in den früheren Sprecher legen. */
   async function acceptGuess(id: string, target: string) {
-    await post({ action: "merge", from: [id], into: target });
+    if (!await post({ action: "merge", from: [id], into: target })) return;
     if (filter.speakerId === id) setFilter({ speakerId: target });
     const sp = s!.speakers.find((x) => x.id === id);
     const t = s!.speakers.find((x) => x.id === target);
@@ -394,25 +703,24 @@ function SpeakersView() {
   const guessOf = (id: string) => {
     const g = s.speakers.find((x) => x.id === id)?.guess;
     if (!g) return null;
-    return s.speakers.find((x) => x.id === (s.speakerAliases?.[g] ?? g) && x.id !== id) ?? null;
+    return s.speakers.find((x) => x.id === resolveSpeaker(s, g) && x.id !== id) ?? null;
   };
 
   const toggle = (id: string) => setSel((x) => (x.includes(id) ? x.filter((y) => y !== id) : [...x, id]));
-  const target = into && sel.includes(into) ? into : sel[0];
 
   return (
     <>
       <h2 className="text-xl font-semibold">Sprecher</h2>
       <p className="mt-1 text-[13px] text-ink-2">
-        Namen eintragen (Enter speichert). Hat die Erkennung eine Person in mehrere Stimmen aufgeteilt, diese anhaken und zusammenlegen – auch neue Sätze werden dann richtig zugeordnet.
+        Nach dem Weiterhören ordnen wir neue Stimmen anhand des Gesprächskontexts automatisch zu. Jede Zuordnung lässt sich unten lösen. Namen eintragen (Enter speichert). Hat die Erkennung eine Person in mehrere Stimmen aufgeteilt, diese anhaken und zusammenlegen – auch neue Sätze werden dann richtig zugeordnet. Steht nur ein einzelner Absatz bei der falschen Person, im Transkript auf den Namen klicken.
       </p>
       <ul className="mt-5 space-y-2">
         {s.speakers.map((sp) => {
           const st = stats(sp.id);
-          const on = sel.includes(sp.id);
+          const on = selected.includes(sp.id);
           return (
             <li key={sp.id} className={`rounded-xl border bg-surface p-3 transition ${on ? "border-accent" : "border-line"}`}>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <button
                   type="button"
                   onClick={() => toggle(sp.id)}
@@ -431,7 +739,7 @@ function SpeakersView() {
                   onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()}
                   className="min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-[14px] font-medium hover:border-line focus:border-accent focus:outline-none"
                 />
-                <span className="shrink-0 text-[11px] text-ink-3 tabular-nums">
+                <span className="w-full pl-[3.25rem] text-[11px] text-ink-3 tabular-nums">
                   {sp.name ? `${sp.label} · ` : ""}
                   {st.segs} Abschnitte · {st.claims} Fakten
                 </span>
@@ -461,12 +769,30 @@ function SpeakersView() {
         })}
       </ul>
 
-      {sel.length >= 2 && (
+      {!!s.mergedSpeakers?.length && (
+        <div className="mt-4 space-y-2">
+          <h3 className="text-sm font-semibold">Zugeordnete Stimmen</h3>
+          {s.mergedSpeakers.map((sp) => {
+            const target = resolveSpeaker(s, sp.id);
+            const person = s.speakers.find((x) => x.id === target);
+            return (
+              <div key={sp.id} className="flex items-center justify-between gap-3 rounded-xl border border-line p-3 text-[13px]">
+                <span>{sp.name || sp.label} → {person?.name || person?.label || target}</span>
+                <button className="shrink-0 rounded-full border border-line px-3 py-1" onClick={async () => {
+                  if (await post({ action: "unmerge", id: sp.id })) notify(`${sp.label} wieder getrennt. Die automatische Zuordnung bleibt für diese Stimme aus.`);
+                }}>Zuordnung lösen</button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {selected.length >= 2 && (
         <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-accent/40 bg-accent/5 p-3 text-[13px]">
           <Merge size={15} className="text-accent" />
-          <span>{sel.length} Stimmen zusammenlegen zu</span>
+          <span>{selected.length} Stimmen zusammenlegen zu</span>
           <select value={target} onChange={(e) => setInto(e.target.value)} className="rounded-lg border border-line bg-surface px-2 py-1 font-medium">
-            {sel.map((id) => {
+            {selected.map((id) => {
               const sp = s.speakers.find((x) => x.id === id);
               return (
                 <option key={id} value={id}>
@@ -480,7 +806,7 @@ function SpeakersView() {
           </button>
         </div>
       )}
-      {sel.length === 1 && <p className="mt-3 text-xs text-ink-3">Noch mindestens eine weitere Stimme anhaken, um zusammenzulegen.</p>}
+      {selected.length === 1 && <p className="mt-3 text-xs text-ink-3">Noch mindestens eine weitere Stimme anhaken, um zusammenzulegen.</p>}
     </>
   );
 }
@@ -495,7 +821,7 @@ function ContextView() {
   const [busy, setBusy] = useState(false);
   if (!s) return null;
   const ss = s.session;
-  const val = notes ?? ss.contextNotes;
+  const val = notes ?? (ss.contextNotes || (ss.source === "episode" ? [ss.title, ss.sourceUrl].filter(Boolean).join("\n") : ""));
   const running = ss.contextStatus === "running";
 
   async function send(research: boolean) {

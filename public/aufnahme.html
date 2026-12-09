@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Aufnahme · Faktencheck</title>
+<!--
+  Bewusst eine statische Seite ohne Next.js: Sie wird beim Umbauen der App nicht neu geladen,
+  die Tab-Freigabe bleibt also bestehen. Ist der Server kurz weg, puffert sie das Audio und schickt es nach.
+-->
+<style>
+  :root { --bg: #f5f4f0; --surface: #fff; --ink: #1d1d1b; --ink2: #5f5e5a; --ink3: #8f8d87; --line: #e4e2dc; --accent: #3b5bdb; --bad: #c94a4a; --warn: #c98a1e; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #161615; --surface: #1f1f1d; --ink: #ecebe6; --ink2: #b4b2ab; --ink3: #85837c; --line: #33322f; --accent: #7b93f0; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  main { padding: 16px; display: grid; gap: 12px; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 15px; }
+  .muted { color: var(--ink3); font-size: 12px; }
+  button { font: inherit; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); padding: 6px 12px; cursor: pointer; }
+  button:hover { border-color: var(--ink3); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.stop { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 600; }
+  button:disabled { opacity: .4; cursor: default; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); animation: pulse 1.2s infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 12px; display: grid; gap: 8px; }
+  .warn { color: var(--warn); }
+  .err { color: var(--bad); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <div class="row" style="justify-content: space-between">
+    <h1 id="title">Mithören</h1>
+    <span class="muted" id="ext"></span>
+  </div>
+
+  <section class="card" id="idle">
+    <div>Gleich öffnet Chrome die Tab-Auswahl (das Fenster wird dafür kurz groß). Wähle den Tab mit dem Podcast und lass „Tab-Audio teilen“ eingeschaltet.</div>
+    <div class="row"><button class="primary" id="start">Tab wählen &amp; mithören</button></div>
+  </section>
+
+  <section class="card" id="live" hidden>
+    <div class="row"><span class="dot"></span><strong id="clock">0:00</strong><span class="muted" id="status">Audio kommt an</span></div>
+    <div class="row">
+      <button id="back" title="15 Sekunden zurück" disabled>« 15 s</button>
+      <button id="toggle" disabled>Pause</button>
+      <button id="fwd" title="15 Sekunden vor" disabled>15 s »</button>
+      <span class="muted" id="media"></span>
+    </div>
+    <div class="row"><button class="stop" id="stop">Aufnahme beenden</button></div>
+  </section>
+
+  <div class="muted" id="hint">Dieses Fenster offen lassen. Du kannst es klein neben den Podcast legen.</div>
+  <div class="err" id="error" hidden></div>
+</main>
+
+<script>
+(() => {
+  const sid = new URLSearchParams(location.search).get("session");
+  const $ = (id) => document.getElementById(id);
+  const bc = new BroadcastChannel("faktencheck-aufnahme");
+  const ORIGIN = location.origin;
+
+  let mr = null, stream = null, header = null, since = 0;
+  let queue = [], sending = false, needStart = true, failingSince = 0, pausedByUs = false, error = "";
+  let media = null;
+
+  // ---- Erweiterung „Faktencheck – Podcast-Steuerung“ (optional)
+  const ext = { ready: false, n: 0, pending: new Map() };
+  window.addEventListener("message", (e) => {
+    const d = e.data;
+    if (e.source !== window || d?.source !== "faktencheck-ext") return;
+    if (d.type === "hello" || d.type === "media") { ext.ready = true; media = d.media ?? media; render(); }
+    if (d.type === "reply") { ext.pending.get(d.id)?.(d.result); ext.pending.delete(d.id); }
+  });
+  window.postMessage({ source: "faktencheck", type: "ping" }, ORIGIN);
+  function remote(cmd, extra = {}) {
+    if (!ext.ready) return Promise.resolve(null);
+    const id = ++ext.n;
+    return new Promise((res) => {
+      ext.pending.set(id, (r) => { if (r?.state) media = { ...media, ...r.state }; render(); res(r); });
+      window.postMessage({ source: "faktencheck", type: "cmd", id, cmd, ...extra }, ORIGIN);
+      setTimeout(() => { if (ext.pending.delete(id)) res(null); }, 3000);
+    });
+  }
+  const announce = (active) => window.postMessage({ source: "faktencheck", type: "recorder", active }, ORIGIN);
+
+  // ---- Server
+  const post = (path, body) => fetch(`/api/sessions/${sid}/${path}`, {
+    method: "POST",
+    ...(body instanceof Blob ? { body } : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  });
+
+  async function pump() {
+    if (sending) return;
+    sending = true;
+    let restarts = 0;
+    try {
+      while (queue.length) {
+        if (needStart) {
+          const r = await post("live", { action: "start" });
+          if (r.status === 400) {
+            const msg = (await r.json().catch(() => ({}))).error;
+            fail(msg || "Die Folge nimmt gerade kein Audio an.");
+            return;
+          }
+          if (!r.ok) throw new Error("start");
+          needStart = false;
+          // Neue Verbindung braucht den WebM-Kopf der Aufnahme
+          if (queue[0] !== header) queue.unshift(header);
+        }
+        const res = await post("audio", queue[0]);
+        if (res.status === 409) {
+          if (++restarts > 3) throw new Error("409");
+          needStart = true;
+          continue;
+        }
+        if (!res.ok) throw new Error(String(res.status));
+        queue.shift();
+        online();
+      }
+    } catch {
+      offline();
+      setTimeout(() => { sending = false; pump(); }, 2000);
+      return;
+    }
+    sending = false;
+  }
+
+  function online() {
+    failingSince = 0;
+    // Erst weiterspielen, wenn der Puffer nachgeschickt ist
+    if (pausedByUs && queue.length <= 2) { pausedByUs = false; remote("play"); }
+    render();
+  }
+  function offline() {
+    if (!failingSince) failingSince = Date.now();
+    if (Date.now() - failingSince > 4000 && !pausedByUs && media?.playing !== false) {
+      pausedByUs = true;
+      remote("pause");
+    }
+    render();
+  }
+  function fail(msg) {
+    error = msg;
+    stop(false);
+  }
+
+  // ---- Aufnahme
+  const baseH = window.outerHeight; // Höhe ohne Teilen-Leiste, damit das Fenster bei jeder neuen Aufnahme nicht weiter wächst
+  async function start() {
+    error = "";
+    // Chromes Tab-Auswahl erscheint in diesem Fenster. Im kleinen Format sieht man die Tabs nicht,
+    // also für die Auswahl kurz groß machen und danach wieder an die alte Stelle schrumpfen.
+    const before = { x: window.screenX, y: window.screenY, w: window.outerWidth };
+    const bigW = Math.min(820, screen.availWidth), bigH = Math.min(720, screen.availHeight);
+    try {
+      window.moveTo(screen.availLeft + Math.round((screen.availWidth - bigW) / 2), screen.availTop + Math.round((screen.availHeight - bigH) / 2));
+      window.resizeTo(bigW, bigH);
+      await new Promise((r) => setTimeout(r, 120));
+    } catch {}
+    // Chrome ignoriert das Verkleinern manchmal, solange die Teilen-Leiste aufklappt, deshalb nachfassen.
+    // Mit Freigabe etwas höher, weil die Leiste „wird mit … geteilt“ Platz braucht.
+    const restore = () => {
+      const fit = () => { try { window.resizeTo(before.w, baseH + (stream?.getAudioTracks().length ? 70 : 0)); window.moveTo(before.x, before.y); } catch {} };
+      fit(); setTimeout(fit, 300); setTimeout(fit, 1000);
+    };
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+        systemAudio: "include",
+        selfBrowserSurface: "exclude",
+        preferCurrentTab: false,
+      });
+    } catch { restore(); return; }
+    restore();
+    const audio = stream.getAudioTracks();
+    stream.getVideoTracks().forEach((t) => t.stop());
+    if (!audio.length) {
+      error = "Es wurde kein Ton geteilt. Bitte einen Tab wählen und „Tab-Audio teilen“ einschalten.";
+      render();
+      return;
+    }
+    header = null; queue = []; needStart = true; pausedByUs = false; failingSince = 0;
+    mr = new MediaRecorder(new MediaStream(audio), { mimeType: "audio/webm;codecs=opus", audioBitsPerSecond: 64000 });
+    mr.ondataavailable = (e) => {
+      if (!e.data.size) return;
+      if (!header) header = e.data;
+      queue.push(e.data);
+      pump();
+    };
+    // Freigabe in Chrome beendet: Podcast anhalten, damit nichts verloren geht
+    audio[0].onended = () => { if (mr?.state === "recording") { remote("pause"); stop(true); } };
+    mr.start(1000);
+    since = Date.now();
+    announce(true);
+    render();
+  }
+
+  function stop(finish = true) {
+    announce(false);
+    if (mr && mr.state !== "inactive") mr.stop();
+    stream?.getTracks().forEach((t) => t.stop());
+    mr = null; stream = null;
+    if (finish) {
+      // Rest nachschicken, dann auswerten
+      const wait = () => (queue.length && failingSince === 0 ? setTimeout(wait, 300) : post("live", { action: "stop" }).catch(() => {}));
+      setTimeout(wait, 1200);
+    }
+    render();
+  }
+
+  window.addEventListener("beforeunload", () => {
+    if (mr) fetch(`/api/sessions/${sid}/live`, { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "stop" }) });
+  });
+
+  // ---- Anzeige und Austausch mit der App
+  const fmt = (s) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = String(s % 60).padStart(2, "0"); return h ? `${h}:${String(m).padStart(2, "0")}:${x}` : `${m}:${x}`; };
+  function status() {
+    return { type: "status", sid, recording: !!mr, since, buffered: queue.length, offline: !!failingSince, error, ext: ext.ready, media };
+  }
+  function render() {
+    $("idle").hidden = !!mr;
+    $("live").hidden = !mr;
+    $("clock").textContent = fmt((Date.now() - since) / 1000);
+    $("status").textContent = failingSince
+      ? `App nicht erreichbar – puffere ${queue.length} s${pausedByUs ? ", Podcast angehalten" : ""}`
+      : queue.length > 3 ? `schicke Puffer nach (${queue.length} s) …` : "Audio kommt an";
+    $("status").className = failingSince ? "warn" : "muted";
+    $("ext").textContent = ext.ready ? "Steuerung verbunden" : "";
+    for (const id of ["back", "toggle", "fwd"]) $(id).disabled = !ext.ready;
+    $("toggle").textContent = media?.playing === false ? "Weiter" : "Pause";
+    $("media").textContent = media ? `${media.site || ""} ${media.currentTime != null ? fmt(media.currentTime) : ""}`.trim() : ext.ready ? "" : "Für Pause/Spulen: Erweiterung installieren";
+    $("error").hidden = !error;
+    $("error").textContent = error;
+    document.title = mr ? `● ${fmt((Date.now() - since) / 1000)} · Aufnahme` : "Aufnahme · Faktencheck";
+    bc.postMessage(status());
+  }
+
+  $("start").onclick = start;
+  $("stop").onclick = () => stop(true);
+  $("toggle").onclick = () => { pausedByUs = false; remote(media?.playing === false ? "play" : "pause"); };
+  $("back").onclick = () => remote("seek", { delta: -15 });
+  $("fwd").onclick = () => remote("seek", { delta: 15 });
+  bc.onmessage = (e) => {
+    const d = e.data;
+    if (d?.sid && d.sid !== sid) return;
+    if (d?.type === "stop" && mr) stop(true);
+    if (d?.type === "ping") bc.postMessage(status());
+  };
+  setInterval(() => { if (failingSince) offline(); render(); }, 1000);
+  if (!sid) { error = "Keine Folge angegeben."; $("start").disabled = true; }
+  render();
+})();
+</script>
+</body>
+</html>

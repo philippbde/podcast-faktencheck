@@ -1,5 +1,5 @@
 import { AlertTriangle, ArrowUpRight, Loader2, Settings, Sparkles } from "lucide-react";
-import { getSettings } from "@/lib/settings";
+import { claudeReady, getSettings } from "@/lib/settings";
 import { HomeButtons } from "@/components/Overlays";
 import { StartActions } from "@/components/StartActions";
 import { listSessions } from "@/lib/db";
@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
 export default function Home() {
   const sessions = listSessions();
   const st = getSettings();
-  const ready = !!(st.anthropicKey && st.deepgramKey);
+  const ready = !!(claudeReady(st) && st.deepgramKey);
   return (
     <div className="mx-auto max-w-5xl px-4 py-10 sm:px-6 sm:py-16">
       <div className="mb-10 flex items-center gap-3">
@@ -34,7 +34,7 @@ export default function Home() {
         <a href="/settings" className="mb-4 flex items-center gap-3 rounded-2xl border border-warn/40 bg-warn/10 px-4 py-3 text-[13px] hover:border-warn">
           <AlertTriangle size={16} className="shrink-0 text-warn" />
           <span>
-            <b>Noch nicht startklar:</b> Es fehlen API-Schlüssel für {[!st.anthropicKey && "Claude", !st.deepgramKey && "Deepgram"].filter(Boolean).join(" und ")}. Hier hinterlegen →
+            <b>Noch nicht startklar:</b> Es fehlt der Zugang zu {[!claudeReady(st) && "Claude", !st.deepgramKey && "Deepgram"].filter(Boolean).join(" und ")}. Hier einrichten →
           </span>
         </a>
       )}

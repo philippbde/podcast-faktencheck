@@ -1,6 +1,6 @@
 import { createSession, listSessions } from "@/lib/db";
 import { startEpisode, startResearch } from "@/lib/pipeline";
-import { getSettings } from "@/lib/settings";
+import { claudeReady, getSettings } from "@/lib/settings";
 import { newId } from "@/lib/tree";
 import type { Session } from "@/lib/types";
 
@@ -14,7 +14,7 @@ export function GET() {
 export async function POST(req: Request) {
   const b = (await req.json()) as { source: "episode" | "live"; title?: string; audioUrl?: string; sourceUrl?: string; mode?: "complete" | "follow"; notes?: string };
   const st = getSettings();
-  const missing = [!st.deepgramKey && "Deepgram", !st.anthropicKey && "Anthropic"].filter(Boolean);
+  const missing = [!st.deepgramKey && "Deepgram", (!claudeReady(st) || !claudeReady(st, "aux")) && "Claude"].filter(Boolean);
   if (missing.length) return Response.json({ error: `Es fehlt noch der API-Key für ${missing.join(" und ")}.`, needsSettings: true }, { status: 400 });
   if (b.source === "episode" && !b.audioUrl) return Response.json({ error: "Keine Audio-Adresse" }, { status: 400 });
 
@@ -37,6 +37,9 @@ export async function POST(req: Request) {
     contextStatus: "",
     throttle: "",
   };
+  if (s.source === "episode" && s.sourceUrl) {
+    s.contextNotes = [s.title, s.sourceUrl, b.notes?.trim()].filter(Boolean).join("\n\n").slice(0, 12000);
+  }
   createSession(s);
   // Rechercheauftrag zuerst anstoßen – die Gliederung wartet darauf
   if (s.contextNotes) startResearch(s.id, s.contextNotes);
