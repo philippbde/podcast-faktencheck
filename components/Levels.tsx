@@ -7,11 +7,14 @@ import {
   aspectsOf,
   claimsOfAspect,
   claimsOfTopic,
+  currentTopic,
+  topicStatement,
   findingOf,
   firstStart,
   hasResult,
   fmtTime,
   matches,
+  researchGroupKey,
   severity,
   segmentSpeakerLabel,
   speakerName,
@@ -284,6 +287,7 @@ export function SessionLevel({ s }: { s: Snapshot }) {
   }
   return (
     <>
+      {effectiveView(s, view) === "live" && <StickyTopic s={s} />}
       <LevelHeader kicker="Folge" title={s.session.title} summary={s.session.summary} claims={s.claims} />
       {effectiveView(s, view) === "live" && <LivePanel s={s} />}
       {singleTopic(s) && <AspectTiles s={s} topicId={singleTopic(s)!.id} />}
@@ -334,6 +338,7 @@ export function TopicLevel({ s }: { s: Snapshot }) {
   return (
     <>
       <LevelHeader id={topic.id} kicker="Thema" title={topic.title} summary={topic.summary} claims={claimsOfTopic(s, topic.id)} />
+      <TopicCheck s={s} topicId={topic.id} members={claimsOfTopic(s, topic.id)} />
       <SectionTitle count={aspects.length}>Aspekte</SectionTitle>
       <div className={grid}>
         {aspects.map(({ a, claims }) => {
@@ -364,19 +369,148 @@ export function AspectLevel({ s }: { s: Snapshot }) {
   const claims = claimsOfAspect(s, aspect.id);
   const shown = [...claims];
   if (sort === "critical") shown.sort((a, b) => severity(b.verdict) - severity(a.verdict) || b.checkworthiness - a.checkworthiness);
+  const groups = new Map<string, Claim[]>();
+  for (const c of shown) {
+    const key = researchGroupKey(c);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(c);
+  }
   return (
     <>
       <LevelHeader id={aspect.id} kicker={`Aspekt · ${topic?.title ?? ""}`} title={aspect.title} summary={aspect.summary} claims={claims} />
       <SectionTitle count={claims.length}>Überprüfbare Fakten</SectionTitle>
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        {shown.map((c) => (
-          <ClaimCard key={c.id} s={s} c={c} dim={!matches(c, filter)} />
-        ))}
+        {Array.from(groups, ([key, members]) => members.length > 1
+          ? <div key={key} className="rounded-2xl border border-line bg-surface"><ResearchGroup s={s} members={members} /></div>
+          : <ClaimCard key={key} s={s} c={members[0]} dim={!matches(members[0], filter)} />)}
       </div>
       {claims.length === 0 && <Empty text="Zu diesem Aspekt wurden noch keine überprüfbaren Fakten genannt." />}
       <SiblingPager />
     </>
   );
+}
+
+function TopicCheck({ s, topicId, members, label = "Thema prüfen" }: {
+  s: Snapshot; topicId: string; members: Claim[]; label?: string;
+}) {
+  const [busy, setBusy] = useState(false);
+  const notify = useStore(x => x.notify);
+  const open = members.filter(c => c.verdict === "unchecked" && c.type !== "forecast" && c.type !== "opinion");
+  if (s.session.source === "demo" || !open.length) return null;
+  async function check() {
+    setBusy(true);
+    try {
+      const response = await fetch(`/api/sessions/${s.session.id}/topics/${topicId}/check`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ claimIds: open.map(c => c.id) }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Themenprüfung fehlgeschlagen.");
+      notify(result.queued ? `Zur gemeinsamen Prüfung vorgemerkt: ${result.queued}.` : "Alle Aussagen sind bereits in Prüfung oder geprüft.");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Themenprüfung fehlgeschlagen.");
+    } finally { setBusy(false); }
+  }
+  return <button type="button" disabled={busy} onClick={() => void check()} className="shrink-0 rounded-full border border-accent/40 bg-surface px-3 py-1 text-xs font-medium text-accent disabled:opacity-50">
+    {busy ? "Wird vorgemerkt …" : `${label} (${open.length})`}
+  </button>;
+}
+
+function ResearchGroup({ s, members, headed = true }: { s: Snapshot; members: Claim[]; headed?: boolean }) {
+  const sid = useSessionId();
+  const notify = useStore(x => x.notify);
+  const first = members[0];
+  const topicId = s.aspects.find(a => a.id === first.aspectId)?.topicId;
+  return (
+    <div className="px-3 py-2">
+      {headed && <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+        <h4 className="text-sm font-semibold">{first.researchGroup}</h4>
+        {topicId && <TopicCheck s={s} topicId={topicId} members={members} label="Gruppe prüfen" />}
+      </div>}
+      <ul className="ml-1 border-l-2 border-accent/35">
+        {members.map(member => (
+          <li key={member.id} className="relative py-2 pl-4">
+            <span aria-hidden="true" className="absolute -left-[5px] top-4 size-2 rounded-full ring-2 ring-surface" style={{ background: verdictColor(member.verdict) }} />
+            <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-ink-3">
+              <VerdictBadge v={member.verdict} /><TimeButton t={member.start} />
+              <Relevance value={member.checkworthiness} showLabel={false} />
+              {s.session.source !== "demo" && member.verdict !== "pending" && member.verdict !== "not_checkable" && (
+                <button type="button" className="ml-auto rounded-full border border-line px-2 py-0.5 text-ink-2 hover:border-accent" onClick={() => void requestCheck(sid, member.id, notify)}>
+                  {member.verdict === "unchecked" ? "Einzeln prüfen" : "Erneut prüfen"}
+                </button>
+              )}
+            </div>
+            <Link href={paths.claim(sid, member.id)} className="block text-sm leading-relaxed hover:underline">{member.text}</Link>
+            {findingOf(member) && <p className="text-xs text-ink-2">{findingOf(member)}</p>}
+            {member.sources[0] && <a className="text-xs text-accent underline" href={member.sources[0].url} target="_blank" rel="noreferrer">{member.sources[0].title}</a>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+type TickerEntry = { topicId: string; members: Claim[] };
+
+function StickyTopic({ s }: { s: Snapshot }) {
+  const topic = currentTopic(s);
+  const notify = useStore(x => x.notify);
+  const [busy, setBusy] = useState(false);
+  if (!topic) return null;
+  const watching = !!s.session.followTopicCheck;
+  const statement = topicStatement(s, topic);
+  const review = topic.review?.statement === statement ? topic.review : undefined;
+  async function toggle(follow: boolean) {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/sessions/${s.session.id}/topics/${topic!.id}/check`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ follow }),
+      });
+      if (!res.ok) throw new Error((await res.json()).error);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Themenprüfung konnte nicht geändert werden.");
+    } finally { setBusy(false); }
+  }
+  return <section aria-label="Aktuelles Thema" className="sticky top-[var(--hdr,110px)] z-20 mb-3 max-h-[45dvh] overflow-y-auto rounded-xl border border-accent/35 bg-surface px-4 py-3 shadow-sm">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <span className="text-xs text-ink-3">Aktuelles Thema</span>
+        <h2 className="text-base font-semibold">{topic.title}</h2>
+      </div>
+      {s.session.source !== "demo" && <label className="flex items-center gap-2 text-xs font-medium">
+        <input type="checkbox" className="accent-accent" checked={watching} disabled={busy} onChange={e => void toggle(e.target.checked)} />
+        Kernaussage laufend prüfen
+      </label>}
+    </div>
+    {statement && <p className="mt-1 text-sm">{statement}</p>}
+    {review && review.verdict !== "unchecked" ? <details className="mt-2 text-xs">
+      <summary className="cursor-pointer"><VerdictBadge v={review.verdict} /> {review.finding}</summary>
+      <p className="my-1">{review.reasoning}</p>
+      {review.sources.map((src,i) => <a key={i} href={src.url} target="_blank" rel="noreferrer" className="mr-3 underline">{src.title}</a>)}
+    </details> : review ? <p className="mt-1 text-xs text-bad">Prüfung fehlgeschlagen: {review.reasoning} <button type="button" disabled={busy} onClick={() => void toggle(true)} className="underline">Erneut versuchen</button></p>
+      : watching && <p className="mt-1 text-xs text-ink-3">{statement ? "Prüfung der aktuellen Kernaussage steht aus …" : "Wartet auf eine Kernaussage …"}</p>}
+  </section>;
+}
+
+function TickerTopics({ s, entries, candidates }: { s: Snapshot; entries: TickerEntry[]; candidates: Claim[] }) {
+  const sections = new Map<string, Claim[][]>();
+  for (const {topicId, members} of entries) {
+    if (!sections.has(topicId)) sections.set(topicId, []);
+    if (members.length) sections.get(topicId)!.push(members);
+  }
+  return <ul className="space-y-3 p-2">{Array.from(sections, ([topicId, blocks]) => {
+    const topic = s.topics.find(t => t.id === topicId);
+    if (!topic) return null;
+    const aspects = new Set(aspectsOf(s, topicId).map(a => a.id));
+    const members = candidates.filter(c => aspects.has(c.aspectId));
+    return <li key={topicId} className="overflow-hidden rounded-xl border border-line bg-surface">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface-2 px-3 py-2">
+        <Link href={paths.topic(s.session.id, topicId)} className="text-sm font-semibold hover:underline">{topic.title}</Link>
+        <TopicCheck s={s} topicId={topicId} members={members} />
+      </div>
+      {blocks.map(block => <ResearchGroup key={researchGroupKey(block[0])} s={s} members={block} headed={!!block[0].researchGroup} />)}
+    </li>;
+  })}</ul>;
 }
 
 function ClaimCard({ s, c, dim }: { s: Snapshot; c: Claim; dim: boolean }) {
@@ -801,8 +935,9 @@ export { VERDICT_LABEL, Link };
  */
 function LivePanel({ s }: { s: Snapshot }) {
   const sid = useSessionId();
-  const feed = useStore((x) => x.feed);
+  const [limit, setLimit] = useState(8);
   const fresh = useStore((x) => x.fresh);
+  const feed = useStore((x) => x.feed);
   const notify = useStore((x) => x.notify);
   const filter = useStore((x) => x.filter);
   const sort = useStore((x) => x.sort);
@@ -824,7 +959,7 @@ function LivePanel({ s }: { s: Snapshot }) {
   // Letzter Satz plus das, was gerade läuft – so bleibt das Zitat nicht bei einem Wort hängen
   const lastText = [s.segments.at(-1)?.text, s.interim?.text].filter(Boolean).join(" ");
 
-  const items = Object.entries(feed)
+  const events = Object.entries(feed)
     .map(([id, e]) => ({ id, ...e }))
     .filter((e) => (e.kind === "topic"
       ? s.topics.some((t) => t.id === e.id) && (!filtering || claimsOfTopic(s, e.id).some(visible))
@@ -839,8 +974,25 @@ function LivePanel({ s }: { s: Snapshot }) {
         ? s.claims.find((c) => c.id === e.id)!.start
         : firstStart(claimsOfTopic(s, e.id)) - 0.001;
       return (sort === "critical" ? score(b) - score(a) : 0) || spoken(b) - spoken(a) || b.at - a.at;
-    })
-    .slice(0, 8);
+    });
+  const grouped = new Map<string, Claim[]>();
+  const entries = events.filter(e => {
+    if (e.kind !== "claim") return true;
+    const c = s.claims.find(x => x.id === e.id)!;
+    const key = researchGroupKey(c);
+    const members = grouped.get(key);
+    if (members) {
+      members.push(c);
+      return false;
+    }
+    grouped.set(key, [c]);
+    return true;
+  });
+  const items: TickerEntry[] = entries.slice(0, limit).map(entry => {
+    if (entry.kind === "topic") return { topicId: entry.id, members: [] };
+    const claim = s.claims.find(c => c.id === entry.id)!;
+    return { topicId: s.aspects.find(a => a.id === claim.aspectId)!.topicId, members: grouped.get(researchGroupKey(claim))! };
+  });
 
   const running = s.session.status === "running";
   const checking = s.claims.filter((c) => c.verdict === "pending").length;
@@ -897,67 +1049,12 @@ function LivePanel({ s }: { s: Snapshot }) {
           )}
         </div>
         {items.length === 0 && <p className="px-3 py-4 text-[13px] text-ink-3">{filtering ? "Keine Themen oder Fakten im aktuellen Filter." : "Hier erscheinen neue Themen und Fakten, sobald sie erkannt werden."}</p>}
-        <ul>
-          {items.map((e) => {
-            if (e.kind === "topic") {
-              const t = s.topics.find((x) => x.id === e.id)!;
-              return (
-                <li key={e.id}>
-                  <Link href={paths.topic(sid, t.id)} className={`flex items-start gap-3 rounded-xl px-3 py-2 hover:bg-surface-2 ${isFresh(fresh, t.id) ? "is-fresh" : ""}`}>
-                    <Sparkles size={15} className="mt-0.5 shrink-0 text-accent" />
-                    <span className="min-w-0">
-                      <span className="block text-[11px] font-medium text-accent">Neues Thema</span>
-                      <span className="block text-[14px] leading-snug font-semibold">{t.title}</span>
-                    </span>
-                  </Link>
-                </li>
-              );
-            }
-            const c = s.claims.find((x) => x.id === e.id)!;
-            const f = findingOf(c);
-            return (
-              <li key={e.id}>
-                <Link href={paths.claim(sid, c.id)} className={`flex items-start gap-3 rounded-xl px-3 py-2 hover:bg-surface-2 ${isFresh(fresh, c.id) ? "is-fresh" : ""}`}>
-                  {c.verdict === "pending" ? (
-                    <RefreshCw size={15} className="mt-0.5 shrink-0 animate-spin text-pending" />
-                  ) : (
-                    <span className="mt-1 h-3.5 w-[3px] shrink-0 rounded-full" style={{ background: verdictColor(c.verdict) }} />
-                  )}
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-2">
-                    <span className="block text-[11px] font-medium" style={{ color: c.verdict === "unchecked" ? "var(--ink-3)" : verdictColor(c.verdict) }}>
-                      {c.verdict === "pending" ? "Wird geprüft …" : c.verdict === "unchecked" ? "Fakt erkannt" : VERDICT_LABEL[c.verdict]}
-                    </span>
-                      <Relevance value={c.checkworthiness} showLabel={false} />
-                      {c.byUser && <span className="text-[11px] text-ink-3">· von dir</span>}
-                    </span>
-                    {f ? (
-                      <>
-                        <span className="block text-[14px] leading-snug font-semibold">{f}</span>
-                        <span className="mt-0.5 block line-clamp-1 text-[12px] text-ink-3">Behauptet: {c.text}</span>
-                      </>
-                    ) : (
-                      <span className="block text-[14px] leading-snug">{c.text}</span>
-                    )}
-                  </span>
-                  {c.verdict === "unchecked" && (
-                    <button
-                      type="button"
-                      onClick={(ev) => {
-                        ev.preventDefault();
-                        ev.stopPropagation();
-                        void requestCheck(s.session.id, c.id, notify);
-                      }}
-                      className="shrink-0 rounded-full border border-line px-2.5 py-1 text-xs font-medium text-ink-2 hover:border-accent hover:text-accent"
-                    >
-                      Prüfen
-                    </button>
-                  )}
-                </Link>
-              </li>
-            );
-          })}
-        </ul>
+        <TickerTopics s={s} entries={items} candidates={s.claims.filter(visible)} />
+        {items.length < entries.length && (
+          <button type="button" className="mx-3 my-2 text-xs font-medium text-accent" onClick={() => setLimit(n => n + 8)}>
+            Weitere Einträge anzeigen
+          </button>
+        )}
       </div>
     </section>
   );
@@ -1019,13 +1116,21 @@ function TopicTimeline({ s, currentId }: { s: Snapshot; currentId?: string }) {
 
 /** RSS: Die gehörte Stelle bestimmt den Inhalt, unabhängig vom Analysefortschritt. */
 function PlaybackPanel({ s }: { s: Snapshot }) {
-  const sid = useSessionId();
   const time = useStore((x) => x.playbackTime);
   const filter = useStore((x) => x.filter);
   const notify = useStore((x) => x.notify);
   const essential = useStore((x) => x.essentialFactsOnly);
   const { claims } = playbackAt(s, time);
   const shown = claims.filter((c) => matches(c, filter) && (!essential || isEssentialFact(c)));
+  const groups = new Map<string, Claim[]>();
+  for (const c of shown) {
+    const key = researchGroupKey(c);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(c);
+  }
+  const entries = Array.from(groups.values(), members => ({
+    topicId: s.aspects.find(a => a.id === members[0].aspectId)!.topicId, members,
+  }));
   return (
     <section className="mb-6 space-y-3" aria-label="Live zur Wiedergabe">
       <div className="overflow-hidden rounded-2xl border border-line bg-surface">
@@ -1039,35 +1144,7 @@ function PlaybackPanel({ s }: { s: Snapshot }) {
             Automatisch prüfen <CheckLevelPicker compact onSaved={notify} throttledSessionId={s.session.throttle === "on" ? s.session.id : undefined} />
           </span>
         </div>
-        <ol className="divide-y divide-line" aria-label="Fakten zur Wiedergabe, neueste zuerst">
-          {shown.map((c) => (
-            <li key={c.id} className="group flex items-start gap-3 px-4 py-4 transition hover:bg-surface-2/50">
-              <div className="flex w-12 shrink-0 flex-col items-center gap-2 pt-0.5">
-                <span className="font-mono text-[11px] text-ink-3 tabular-nums">{fmtTime(c.start)}</span>
-                {c.verdict === "pending" ? <RefreshCw size={13} className="animate-spin text-pending" /> : <span className="size-2 rounded-full" style={{ background: verdictColor(c.verdict) }} />}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="mb-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
-                  <SpeakerTag s={s} id={c.speakerId} segmentId={c.segmentId} />
-                  <span style={{ color: verdictColor(c.verdict) }}>{c.verdict === "unchecked" ? "Fakt erkannt" : c.verdict === "pending" ? "Wird geprüft …" : VERDICT_LABEL[c.verdict]}</span>
-                </div>
-                <Link href={paths.claim(sid, c.id)} className="block text-[14px] leading-relaxed font-medium hover:underline">
-                  {findingOf(c) || c.text}
-                </Link>
-                {findingOf(c) && <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-ink-3">Behauptet: {c.text}</p>}
-                <div className="mt-2 flex flex-wrap items-center gap-3">
-                  <TimeButton t={c.start} />
-                  <Link href={paths.claim(sid, c.id)} className="text-xs text-ink-3 hover:text-accent">Details</Link>
-                  {c.verdict === "unchecked" && (
-                    <button type="button" onClick={() => void requestCheck(s.session.id, c.id, notify)} className="ml-auto flex items-center gap-1.5 rounded-full border border-line px-3 py-1 text-xs font-medium text-ink-2 hover:border-accent hover:text-accent">
-                      <Search size={12} /> Prüfen
-                    </button>
-                  )}
-                </div>
-              </div>
-            </li>
-          ))}
-        </ol>
+        <TickerTopics s={s} entries={entries} candidates={shown} />
         {!shown.length && <p className="px-4 py-8 text-center text-sm text-ink-3">{claims.length ? "Keine Fakten im aktuellen Filter." : "Hier laufen neue Fakten ein, während du hörst. Die Analyse kann etwas verzögert sein."}</p>}
       </div>
     </section>

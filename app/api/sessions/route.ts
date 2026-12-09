@@ -14,7 +14,7 @@ export function GET() {
 export async function POST(req: Request) {
   const b = (await req.json()) as { source: "episode" | "live"; title?: string; audioUrl?: string; sourceUrl?: string; mode?: "complete" | "follow"; notes?: string };
   const st = getSettings();
-  const missing = [!st.deepgramKey && "Deepgram", !claudeReady(st) && "Claude"].filter(Boolean);
+  const missing = [!st.deepgramKey && "Deepgram", (!claudeReady(st) || !claudeReady(st, "aux")) && "Claude"].filter(Boolean);
   if (missing.length) return Response.json({ error: `Es fehlt noch der API-Key für ${missing.join(" und ")}.`, needsSettings: true }, { status: 400 });
   if (b.source === "episode" && !b.audioUrl) return Response.json({ error: "Keine Audio-Adresse" }, { status: 400 });
 

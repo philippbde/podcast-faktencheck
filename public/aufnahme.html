@@ -38,7 +38,7 @@
   </div>
 
   <section class="card" id="idle">
-    <div>Wähle im nächsten Schritt den Tab mit dem Podcast und lass „Tab-Audio teilen“ eingeschaltet.</div>
+    <div>Gleich öffnet Chrome die Tab-Auswahl (das Fenster wird dafür kurz groß). Wähle den Tab mit dem Podcast und lass „Tab-Audio teilen“ eingeschaltet.</div>
     <div class="row"><button class="primary" id="start">Tab wählen &amp; mithören</button></div>
   </section>
 
@@ -150,8 +150,24 @@
   }
 
   // ---- Aufnahme
+  const baseH = window.outerHeight; // Höhe ohne Teilen-Leiste, damit das Fenster bei jeder neuen Aufnahme nicht weiter wächst
   async function start() {
     error = "";
+    // Chromes Tab-Auswahl erscheint in diesem Fenster. Im kleinen Format sieht man die Tabs nicht,
+    // also für die Auswahl kurz groß machen und danach wieder an die alte Stelle schrumpfen.
+    const before = { x: window.screenX, y: window.screenY, w: window.outerWidth };
+    const bigW = Math.min(820, screen.availWidth), bigH = Math.min(720, screen.availHeight);
+    try {
+      window.moveTo(screen.availLeft + Math.round((screen.availWidth - bigW) / 2), screen.availTop + Math.round((screen.availHeight - bigH) / 2));
+      window.resizeTo(bigW, bigH);
+      await new Promise((r) => setTimeout(r, 120));
+    } catch {}
+    // Chrome ignoriert das Verkleinern manchmal, solange die Teilen-Leiste aufklappt, deshalb nachfassen.
+    // Mit Freigabe etwas höher, weil die Leiste „wird mit … geteilt“ Platz braucht.
+    const restore = () => {
+      const fit = () => { try { window.resizeTo(before.w, baseH + (stream?.getAudioTracks().length ? 70 : 0)); window.moveTo(before.x, before.y); } catch {} };
+      fit(); setTimeout(fit, 300); setTimeout(fit, 1000);
+    };
     try {
       stream = await navigator.mediaDevices.getDisplayMedia({
         video: true,
@@ -160,7 +176,8 @@
         selfBrowserSurface: "exclude",
         preferCurrentTab: false,
       });
-    } catch { return; }
+    } catch { restore(); return; }
+    restore();
     const audio = stream.getAudioTracks();
     stream.getVideoTracks().forEach((t) => t.stop());
     if (!audio.length) {

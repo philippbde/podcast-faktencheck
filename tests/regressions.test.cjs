@@ -118,6 +118,7 @@ function pipeline(overrides = {}) {
         if (op.type === 'add_speaker') snap.speakers.push(op.speaker);
         if (op.type === 'add_segment') snap.segments.push(op.segment);
         if (op.type === 'add_claim') snap.claims.push(op.claim);
+        if (op.type === 'topic_review') snap.topics.find(t => t.id === op.topicId).review = op.review;
         if (op.type === 'add_topic') snap.topics.push(op.topic);
         if (op.type === 'add_aspect') snap.aspects.push(op.aspect);
       },
@@ -528,4 +529,98 @@ test('a running re-check keeps the previous finding and sources visible', () => 
   assert.deepEqual(c.sources, src);
   assert.equal(c.reasoning, 'Belegt');
   api.cancelSession('s');
+});
+
+test('live research holds related claims across windows, flushes on subject change and respects the threshold', async () => {
+  class Live { constructor(emit) { this.emit = emit; } cancel() {} }
+  const batches = [];
+  const { api, snap } = pipeline({
+    deepgram: { DeepgramLive: Live },
+    claude: {
+      analyzeChunk: async (_s, segs) => ({ cost: [], analysis: { ...emptyAnalysis,
+        claims: segs.map(seg => ({ aspect: 'a', segment_id: seg.id, text: seg.text,
+          type: 'statistic', research_group: seg.text.includes('Salesforce') ? null : 'Snowflake · Quartalszahlen',
+          checkworthiness: seg.text.includes('Marge') || seg.text.includes('Salesforce') ? .3 : .9 })) } }),
+      checkClaims: async (s, ids) => {
+        batches.push(ids.map(id => s.claims.find(c => c.id === id).text).join('|'));
+        return { results: new Map(ids.map(id => [id, verdict.input])), cost: [] };
+      },
+    },
+  });
+  snap.session.mode = snap.session.source = 'live';
+  snap.aspects.push({ id: 'a', topicId: 't' });
+  const runner = api.startLive('s');
+  async function emit(start, end, text) {
+    runner.live.emit([{ speaker: 0, start, end, text }]);
+    await flush();
+  }
+  await emit(0, 25, 'Snowflake Umsatz');
+  assert.equal(batches.length, 0);
+  await emit(25, 30, 'Snowflake Cashflow');
+  await emit(30, 36, 'Snowflake Marge');
+  await emit(36, 50, 'Salesforce Agentforce');
+  assert.deepEqual(batches, ['Snowflake Umsatz|Snowflake Cashflow']);
+  assert.equal(snap.claims.find(c => c.text === 'Snowflake Marge').verdict, 'unchecked');
+  api.cancelSession('s');
+});
+
+test('one researched batch assigns out-of-order results by ID and rejects an incomplete response', async () => {
+  const s = snapshot();
+  s.claims.push({ ...s.claims[0], id: 'd', text: 'Cashflow' });
+  let results = [{ ...verdict.input, claimId: 'd', verdict: 'false' }, { ...verdict.input, claimId: 'c' }];
+  const api = claude(async () => response([{ ...verdict, input: { results } }], 1));
+  assert.equal((await api.checkClaims(s, ['c', 'd'])).results.get('d').verdict, 'false');
+  results = results.slice(1);
+  await assert.rejects(api.checkClaims(s, ['c', 'd']), /Unvollständiges Gruppenurteil/);
+});
+
+test('topic check researches open claims across aspects once and excludes completed, unselected and unrelated claims', async () => {
+  const calls = [];
+  const { api, snap } = pipeline({ claude: {
+    checkClaims: async (_s, ids) => {
+      calls.push(Array.from(ids));
+      return { results: new Map(ids.map(id => [id, verdict.input])), cost: [] };
+    },
+  } });
+  snap.aspects = [{ id: 'a', topicId: 't' }, { id: 'b', topicId: 't' }, { id: 'z', topicId: 'other' }];
+  const base = { ...snap.claims[0], aspectId: 'a' };
+  snap.claims = [base, { ...base, id: 'd', aspectId: 'b' }, { ...base, id: 'done', verdict: 'true' },
+    { ...base, id: 'hidden' }, { ...base, id: 'outside', aspectId: 'z' }];
+  const selected = new Set(['c', 'd', 'done', 'outside']);
+  assert.equal(api.enqueueTopic('s', 't', selected), 2);
+  assert.equal(api.enqueueTopic('s', 't', selected), 0);
+  await flush();
+  assert.deepEqual(calls, [['c', 'd']]);
+  assert.equal(snap.claims.find(c => c.id === 'hidden').verdict, 'unchecked');
+  assert.equal(snap.claims.find(c => c.id === 'outside').verdict, 'unchecked');
+});
+
+test('continuous topic check catches a changed summary once, preserves individual verdicts and stops on disable', async () => {
+  const calls = [];
+  const { api, snap } = pipeline({ claude: { checkClaim: (s, id, _fast, signal) => {
+    const d = deferred();
+    calls.push({ text: s.claims.find(c => c.id === id).text, signal, ...d });
+    return d.promise;
+  } } });
+  snap.topics[0].thesis = 'Erste Kernaussage';
+  api.followTopicCheck('s', true);
+  api.followTopicCheck('s', true);
+  assert.equal(calls.length, 1);
+  snap.topics[0].thesis = 'Zweite Kernaussage';
+  calls[0].resolve({ result: verdict.input, cost: [] });
+  await flush();
+  assert.equal(calls[1].text, 'Zweite Kernaussage');
+  calls[1].resolve({ result: verdict.input, cost: [] });
+  await flush();
+  assert.equal(snap.topics[0].review.statement, 'Zweite Kernaussage');
+  assert.equal(snap.claims[0].verdict, 'unchecked');
+  api.followTopicCheck('s', true);
+  assert.equal(calls.length, 2);
+  snap.topics[0].thesis = 'Dritte Kernaussage';
+  api.followTopicCheck('s', true);
+  api.followTopicCheck('s', false);
+  assert.ok(calls[2].signal.aborted);
+  calls[2].resolve({ result: verdict.input, cost: [] });
+  await flush();
+  assert.equal(snap.topics[0].review.statement, 'Zweite Kernaussage');
 });

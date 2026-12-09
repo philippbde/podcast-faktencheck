@@ -1,5 +1,16 @@
 import type { Claim, Op, Snapshot, Verdict } from "./types";
 
+export function researchGroupKey(c: Claim) {
+  return c.researchGroup ? JSON.stringify([c.aspectId, c.researchGroup]) : c.id;
+}
+
+/** Alte Folgen ohne Gruppenhinweis: nur klar benannte Quartalskennzahlen zusammenfassen. */
+export function legacyReportTitle(text: string, type: Claim["type"]) {
+  if (type !== "statistic" || !/quartal/i.test(text) || !/umsatz|wachstum|marge|cashflow|gewinn/i.test(text)) return;
+  const subject = text.match(/^([\p{Lu}][\p{L}\d&.-]+) (?:meldete|berichtete|erzielte|wies|verzeichnete)\b/u)?.[1];
+  if (subject && /jüngsten Quartal|Quartal vor dem jüngsten/i.test(text)) return subject + " · Quartalszahlen";
+}
+
 /**
  * Kennung der Live-Verbindung, aus der eine Stimme stammt: "" für die erste Verbindung
  * bzw. die Datei-Transkription, sonst das Kürzel aus „Weiter mithören“ (`<sid>_<run>_sp<n>`).
@@ -42,6 +53,10 @@ export function applyOp(s: Snapshot, op: Op): Snapshot {
       return op.kind === "topic"
         ? { ...s, topics: s.topics.map((t) => (t.id === op.id ? { ...t, title: op.title } : t)) }
         : { ...s, aspects: s.aspects.map((a) => (a.id === op.id ? { ...a, title: op.title } : a)) };
+    case "topic_thesis":
+      return { ...s, topics: s.topics.map(t => t.id === op.topicId ? { ...t, thesis: op.thesis } : t) };
+    case "topic_review":
+      return { ...s, topics: s.topics.map(t => t.id === op.topicId ? { ...t, review: op.review } : t) };
     case "update_summary":
       if (op.kind === "session") return { ...s, session: { ...s.session, summary: op.summary } };
       return op.kind === "topic"
@@ -55,6 +70,8 @@ export function applyOp(s: Snapshot, op: Op): Snapshot {
       };
     case "move_aspect":
       return { ...s, aspects: s.aspects.map((a) => (a.id === op.aspectId ? { ...a, topicId: op.topicId } : a)) };
+    case "update_claim":
+      return { ...s, claims: s.claims.map((c) => (c.id === op.claimId ? { ...c, text: op.text, quote: op.quote, checkworthiness: op.checkworthiness } : c)) };
     case "claim_note":
       return { ...s, claims: s.claims.map((c) => (c.id === op.claimId ? { ...c, userNote: op.note || undefined } : c)) };
     case "set_check":
@@ -196,6 +213,21 @@ export function aspectsOf(s: Snapshot, topicId: string) {
 
 export function claimsOfAspect(s: Snapshot, aspectId: string) {
   return s.claims.filter((c) => c.aspectId === aspectId).sort((a, b) => a.start - b.start);
+}
+
+export function currentTopic(s: Snapshot) {
+  const explicit = s.topics.find(t => t.id === s.session.currentTopicId);
+  if (explicit) return explicit;
+  const last = s.claims.reduce<Claim | undefined>((latest, c) => !latest || c.start >= latest.start ? c : latest, undefined);
+  const aspect = s.aspects.find(a => a.id === last?.aspectId);
+  return s.topics.find(t => t.id === aspect?.topicId) ?? s.topics.at(-1);
+}
+
+export function topicStatement(s: Snapshot, topic: Snapshot["topics"][number]) {
+  if (topic.thesis) return topic.thesis;
+  // Ältere Themen haben nur eine redaktionelle Beschreibung.
+  const claims = claimsOfTopic(s, topic.id).filter(c => c.type !== "opinion" && c.type !== "forecast" && c.verdict !== "not_checkable");
+  return claims.sort((a, b) => b.checkworthiness - a.checkworthiness)[0]?.text ?? "";
 }
 
 export function claimsOfTopic(s: Snapshot, topicId: string) {

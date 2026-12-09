@@ -7,7 +7,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const s = getSnapshot(id);
   if (!s) return Response.json({ error: "Folge nicht gefunden." }, { status: 404 });
   if (s.session.source === "demo") return Response.json({ error: "In der Demo nicht verfügbar." }, { status: 400 });
-  if (!claudeReady()) return Response.json({ error: "Claude ist nicht erreichbar: Abo in den Einstellungen einschalten oder einen API-Key hinterlegen." }, { status: 400 });
+  if (!claudeReady(undefined, "aux")) return Response.json({ error: "Claude ist nicht erreichbar: Abo in den Einstellungen einschalten oder einen API-Key hinterlegen." }, { status: 400 });
   const body = await req.json().catch(() => ({}));
   const t = typeof body?.t === "number" && Number.isFinite(body.t) ? Math.max(0, body.t) : 0;
   const queued = retrySession(id, t);

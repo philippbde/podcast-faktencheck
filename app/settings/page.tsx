@@ -9,6 +9,7 @@ interface Pub {
   autoCheckThreshold: number;
   checkQuality: "fast" | "thorough";
   useSubscription: boolean;
+  useSubscriptionAux: boolean;
   errors?: Record<string, string>;
 }
 
@@ -19,6 +20,7 @@ export default function SettingsPage() {
   const [levelMsg, setLevelMsg] = useState("");
   const [quality, setQ] = useState<"fast" | "thorough">("fast");
   const [sub, setSub] = useState(true);
+  const [subAux, setSubAux] = useState(true);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
 
@@ -29,6 +31,7 @@ export default function SettingsPage() {
         setPub(p);
         setQ(p.checkQuality);
         setSub(p.useSubscription);
+        setSubAux(p.useSubscriptionAux);
       });
   }, []);
 
@@ -39,11 +42,12 @@ export default function SettingsPage() {
     const res = await fetch("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ anthropicKey, deepgramKey, checkQuality: quality, useSubscription: sub }),
+      body: JSON.stringify({ anthropicKey, deepgramKey, checkQuality: quality, useSubscription: sub, useSubscriptionAux: subAux }),
     });
     const p: Pub = await res.json();
     setPub(p);
     setSub(p.useSubscription);
+    setSubAux(p.useSubscriptionAux);
     setBusy(false);
     if (!p.errors?.anthropic) setA("");
     if (!p.errors?.deepgram) setD("");
@@ -60,7 +64,7 @@ export default function SettingsPage() {
 
       <form onSubmit={save} className="mt-8 space-y-6">
         <KeyField
-          label="Anthropic-API-Key (optional) – nur als Ausweichweg"
+          label="Anthropic-API-Key (für API-Modus und Ausweichweg)"
           status={pub?.anthropic}
           error={pub?.errors?.anthropic}
           value={anthropicKey}
@@ -122,14 +126,25 @@ export default function SettingsPage() {
           <label className="flex cursor-pointer items-start gap-3">
             <input type="checkbox" checked={sub} onChange={(e) => setSub(e.target.checked)} className="mt-0.5 size-4 accent-accent" />
             <span>
-              <span className="block text-[13px] font-semibold">Alles über das Claude-Abo (empfohlen)</span>
+              <span className="block text-[13px] font-semibold">Faktenchecks über das Claude-Abo</span>
               <span className="block text-xs text-ink-3">
-                Gliederung, Faktenchecks und Recherche laufen über Claude Code auf diesem Mac und zählen gegen die Limits deines Abos statt gegen das API-Guthaben. Ist
+                Faktenchecks laufen über Claude Code auf diesem Mac und zählen gegen die Limits deines Abos statt gegen das API-Guthaben. Ist
                 ein API-Key hinterlegt, springt die App bei erreichtem Abo-Limit automatisch auf die API um.
               </span>
             </span>
           </label>
           {pub?.errors?.subscription && <p className="mt-1.5 text-xs text-bad">{pub.errors.subscription}</p>}
+        </div>
+
+        <div>
+          <label className="flex cursor-pointer items-start gap-3">
+            <input type="checkbox" checked={subAux} onChange={(e) => setSubAux(e.target.checked)} className="mt-0.5 size-4 accent-accent" />
+            <span>
+              <span className="block text-[13px] font-semibold">Gliederung und Kontextrecherche über das Claude-Abo</span>
+              <span className="block text-xs text-ink-3">Ausgeschaltet: Gliederung, Sprecherzuordnung und Kontextrecherche nutzen den Anthropic-API-Key. Die API-Recherche ist auf wenige Such- und Abrufaufrufe begrenzt; API-Kosten fallen separat an.</span>
+            </span>
+          </label>
+          {pub?.errors?.subscriptionAux && <p className="mt-1.5 text-xs text-bad">{pub.errors.subscriptionAux}</p>}
         </div>
 
         <button disabled={busy} className="inline-flex items-center gap-2 rounded-full bg-ink px-5 py-2.5 text-[13px] font-medium text-bg disabled:opacity-50">

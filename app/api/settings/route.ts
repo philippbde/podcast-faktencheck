@@ -12,7 +12,7 @@ export function GET() {
 
 /** Speichert Keys erst, nachdem sie erfolgreich getestet wurden. */
 export async function POST(req: Request) {
-  const body = (await req.json()) as { anthropicKey?: string; deepgramKey?: string; autoCheckThreshold?: number; checkQuality?: "fast" | "thorough"; useSubscription?: boolean };
+  const body = (await req.json()) as { anthropicKey?: string; deepgramKey?: string; autoCheckThreshold?: number; checkQuality?: "fast" | "thorough"; useSubscription?: boolean; useSubscriptionAux?: boolean };
   const errors: Record<string, string> = {};
   const patch: Record<string, unknown> = {};
   const a = body.anthropicKey?.trim();
@@ -46,6 +46,12 @@ export async function POST(req: Request) {
     const st = await cliAuthStatus();
     if (st.ok) patch.useSubscription = true;
     else errors.subscription = `${st.error} Im Terminal einmal „claude“ starten und mit dem Abo anmelden.`;
+  }
+  if (body.useSubscriptionAux === false) patch.useSubscriptionAux = false;
+  if (body.useSubscriptionAux === true) {
+    const st = await cliAuthStatus();
+    if (st.ok) patch.useSubscriptionAux = true;
+    else errors.subscriptionAux = `${st.error} Im Terminal einmal „claude“ starten und mit dem Abo anmelden.`;
   }
   saveSettings(patch);
   return Response.json({ ...publicSettings(), errors, queued });

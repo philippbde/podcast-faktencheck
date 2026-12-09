@@ -1,11 +1,11 @@
-import { analyzeSpeakers, analyzeChunk, checkClaim, friendlyError, researchContext, type Analysis, type Spend } from "./claude";
+import { analyzeSpeakers, analyzeChunk, checkClaim, checkClaims, friendlyError, researchContext, type Analysis, type Spend } from "./claude";
 import { applyAndPublish, claudeCostOf, getSnapshot, recordUsage, type UsageRow } from "./db";
 import { listenerCount, publish } from "./bus";
 import { bootedAt, statsOf, traceAnalysis, traceAudio, traceCall } from "./debugstats";
 import { DEEPGRAM_USD_PER_MIN, DeepgramLive, transcribeUrl, type RawSegment } from "./deepgram";
 import { stricter } from "./checklevels";
 import { getSettings } from "./settings";
-import { newId, speakerRun, resolveSpeaker } from "./tree";
+import { topicStatement, currentTopic, claimsOfTopic, newId, researchGroupKey, speakerRun, resolveSpeaker } from "./tree";
 import type { Claim, Op, Segment, Session } from "./types";
 
 /**
@@ -33,7 +33,7 @@ interface Runner {
   timer?: ReturnType<typeof setInterval>;
 }
 
-const g = globalThis as unknown as { __runners?: Map<string, Runner>; __checkQ?: CheckQueue; __prevChecks?: Map<string, Extract<Op, { type: "set_check" }>>; __checkJobs?: Map<string, { sid: string; startedAt: number; controller: AbortController }> };
+const g = globalThis as unknown as { __runners?: Map<string, Runner>; __checkQ?: CheckQueue; __prevChecks?: Map<string, Extract<Op, { type: "set_check" }>>; __checkJobs?: Map<string, { sid: string; startedAt: number; controller: AbortController; group?: string }> };
 const runners = (g.__runners ??= new Map());
 const failedRunners: Map<string, Runner> = ((g as typeof g & { __failedRunners?: Map<string, Runner> }).__failedRunners ??= new Map());
 
@@ -306,6 +306,7 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[]) {
     const claim: Claim = {
       id: newId("c"),
       aspectId,
+      researchGroup: c.research_group?.trim().slice(0, 120) || undefined,
       text: c.text,
       quote: c.quote,
       speakerId: seg?.speakerId ?? segs[0]?.speakerId ?? "",
@@ -326,10 +327,26 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[]) {
     emit(sid, { type: "add_claim", claim });
     if (auto) toCheck.push(claim.id);
   }
+  // Später präzisierte Fakten (z. B. „die 85 Prozent beziehe ich auf humanoide Roboter“): Text nachschärfen und neu prüfen
+  const recheck: string[] = [];
+  for (const u of an.claim_updates ?? []) {
+    const c = s.claims.find((x) => x.id === u.id);
+    if (!c || c.byUser || !u.text.trim() || u.text.trim() === c.text) continue;
+    const checkworthiness = Math.max(0, Math.min(1, u.checkworthiness));
+    emit(sid, { type: "update_claim", claimId: c.id, text: u.text.trim(), quote: u.quote || c.quote, checkworthiness });
+    const checkable = c.type !== "opinion" && c.type !== "forecast";
+    const wasChecked = c.verdict !== "unchecked" && c.verdict !== "not_checkable";
+    if (checkable && (wasChecked || checkworthiness >= threshold)) recheck.push(c.id);
+  }
 
   for (const r of an.renames) {
     if (topicIds.has(r.id)) emit(sid, { type: "rename", kind: "topic", id: r.id, title: r.title });
     else if (aspectIds.has(r.id)) emit(sid, { type: "rename", kind: "aspect", id: r.id, title: r.title });
+  }
+  for (const item of an.topic_theses ?? []) {
+    const topicId = resolveTopic(item.topic);
+    const thesis = item.statement.trim();
+    if (topicId && topicIds.has(topicId) && thesis) emit(sid, { type: "topic_thesis", topicId, thesis });
   }
   for (const u of an.summaries) {
     const id = resolveTopic(u.id) ?? resolveAspect(u.id);
@@ -348,12 +365,28 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[]) {
       topicIds.delete(from);
     }
   }
+  const currentId = an.current_topic ? resolveTopic(an.current_topic) : undefined;
+  if (currentId && topicIds.has(currentId) && currentId !== s.session.currentTopicId) {
+    emit(sid, { type: "session_meta", patch: { currentTopicId: currentId } });
+  }
   applySpeakerAnalysis(sid, an);
   const fresh = getSnapshot(sid)!;
   if (an.episode_summary) emit(sid, { type: "update_summary", kind: "session", id: sid, summary: an.episode_summary });
   if (an.episode_title && /^(Live-Mitschnitt|Episode)\b/.test(fresh.session.title)) meta(sid, { title: an.episode_title });
 
-  for (const id of toCheck) enqueueCheck(sid, id, false, true);
+  for (const id of toCheck) queueCheck(sid, id, false, true);
+  for (const id of recheck) queueCheck(sid, id, true, true);
+  const current = getSnapshot(sid)!;
+  const through = segs.at(-1)?.end ?? Infinity;
+  for (const job of q.waiting) {
+    if (job.sid !== sid || job.until === undefined) continue;
+    const c = current.claims.find(x => x.id === job.claimId);
+    if (!c || through >= job.until || current.claims.some(x => x.start > c.start && x.start <= through && researchGroupKey(x) !== job.group)) {
+      job.until = undefined;
+    }
+  }
+  scheduleSummary(sid);
+  drain();
 }
 
 function applySpeakerAnalysis(sid: string, an: Pick<Analysis, "speaker_names" | "speaker_matches" | "segment_kinds">) {
@@ -382,6 +415,14 @@ function applySpeakerAnalysis(sid: string, an: Pick<Analysis, "speaker_names" | 
     const label = (x: typeof sp) => (x.name ?? "").trim().toLowerCase();
     // Einspieler-Stimmen gehören nie zu einem Gesprächspartner.
     if ((label(sp) === "einspieler") !== (label(t) === "einspieler")) continue;
+    // Spricht in einer Verbindung mehr als eine Stimme nennenswert, darf nicht alles bei derselben Person landen:
+    // sonst wird ein Gespräch zu einem Monolog. Deepgram teilt eine Person manchmal auf, daher reicht eine andere Person.
+    const words = (id: string) =>
+      current.segments.filter((x) => (x.sourceSpeakerId ?? x.speakerId) === id).reduce((n, x) => n + x.text.split(/\s+/).filter(Boolean).length, 0);
+    const others = [...current.speakers, ...(current.mergedSpeakers ?? [])].filter(
+      (x) => x.id !== sp.id && speakerRun(sid, x.id) === speakerRun(sid, sp.id) && words(x.id) >= 30,
+    );
+    if (words(sp.id) >= 30 && others.length && others.every((x) => resolveSpeaker(current, x.id) === target)) continue;
     if (label(sp) && label(t) && label(sp) !== label(t) && !["werbung", "disclaimer", "einspieler"].includes(label(sp))) {
       emit(sid, { type: "speaker_guess", id: sp.id, guess: t.id });
       continue;
@@ -427,11 +468,13 @@ async function finish(r: Runner) {
     }
   }
   if (r.controller.signal.aborted) return;
+  releaseChecks(r.sessionId);
   meta(r.sessionId, { status: "done", progress: "" });
   if (runners.get(r.sessionId) === r) runners.delete(r.sessionId);
 }
 
 function fail(sid: string, e: unknown) {
+  releaseChecks(sid);
   const msg = friendlyError(e);
   console.error("[pipeline]", sid, e);
   const r = runners.get(sid);
@@ -592,7 +635,7 @@ export function stopLive(sid: string) {
 
 interface CheckQueue {
   /** auto = von der Prüfstufe ausgelöst (nicht per Klick) */
-  waiting: { sid: string; claimId: string; auto?: boolean }[];
+  waiting: { sid: string; claimId: string; auto?: boolean; group?: string; until?: number; topicId?: string }[];
   running: number;
   active: Set<string>;
 }
@@ -604,10 +647,64 @@ const PARALLEL = 3;
 const prevChecks: Map<string, Extract<Op, { type: "set_check" }>> = (g.__prevChecks ??= new Map());
 
 export function enqueueCheck(sid: string, claimId: string, markPending = true, auto = false) {
+  queueCheck(sid, claimId, markPending, auto);
+  const waiting = q.waiting.find(job => job.sid === sid && job.claimId === claimId);
+  if (waiting) {
+    waiting.until = undefined;
+    if (!auto) {
+      waiting.group = undefined;
+      waiting.auto = false;
+    }
+  }
+  drain();
+}
+
+function releaseChecks(sid: string) {
+  for (const job of q.waiting) if (job.sid === sid) job.until = undefined;
+  drain();
+}
+
+export function enqueueGroup(sid: string, claimId: string) {
+  const s = getSnapshot(sid);
+  const anchor = s?.claims.find(c => c.id === claimId);
+  if (!s || !anchor?.researchGroup) return;
+  const group = researchGroupKey(anchor);
+  for (const c of s.claims) {
+    if (researchGroupKey(c) !== group || c.verdict !== "unchecked") continue;
+    queueCheck(sid, c.id, true, false);
+  }
+  for (const job of q.waiting) if (job.sid === sid && job.group === group) {
+    job.until = undefined;
+    job.auto = false;
+  }
+  drain();
+}
+
+/** Ein manueller Themenauftrag bündelt ausschließlich die angeforderten offenen Aussagen. */
+export function enqueueTopic(sid: string, topicId: string, requested: Set<string>) {
+  const snapshot = getSnapshot(sid);
+  if (!snapshot) return 0;
+  const group = JSON.stringify(["topic-check", topicId]);
+  let count = 0;
+  for (const c of claimsOfTopic(snapshot, topicId)) {
+    if (!requested.has(c.id) || c.type === "opinion" || c.type === "forecast") continue;
+    if (c.verdict === "unchecked") queueCheck(sid, c.id, true, false);
+    const job = q.waiting.find(x => x.sid === sid && x.claimId === c.id);
+    if (!job) continue;
+    job.auto = false;
+    job.until = undefined;
+    job.group = group;
+    count++;
+  }
+  drain();
+  return count;
+}
+
+function queueCheck(sid: string, claimId: string, markPending: boolean, auto: boolean) {
   if (busyClaim(claimId)) return;
+  const c = getSnapshot(sid)?.claims.find(x => x.id === claimId);
+  if (!c) return;
   if (markPending) {
-    const c = getSnapshot(sid)?.claims.find((x) => x.id === claimId);
-    if (!c) return;
     if (c.verdict !== "pending" && c.verdict !== "unchecked") {
       prevChecks.set(claimId, { type: "set_check", claimId, verdict: c.verdict, confidence: c.confidence, reasoning: c.reasoning.split("\n\n⚠ Die erneute Prüfung")[0], finding: c.finding, sources: c.sources, checkedAt: c.checkedAt });
     }
@@ -617,8 +714,9 @@ export function enqueueCheck(sid: string, claimId: string, markPending = true, a
       ? { type: "set_check", claimId, verdict: "pending", confidence: c.confidence, reasoning: c.reasoning.split("\n\n⚠ Die erneute Prüfung")[0], finding: c.finding, sources: c.sources, checkedAt: c.checkedAt }
       : { type: "set_check", claimId, verdict: "pending", confidence: null, reasoning: "", finding: "", sources: [], checkedAt: null });
   }
-  q.waiting.push({ sid, claimId, auto });
-  drain();
+  const group = c.researchGroup ? researchGroupKey(c) : undefined;
+  const collecting = group && auto && runners.has(sid);
+  q.waiting.push({ sid, claimId, auto, group, until: collecting ? c.start + 45 : undefined });
 }
 
 export function noteClaim(sid: string, claimId: string, note: string) {
@@ -683,46 +781,132 @@ function ensureUserAspect(sid: string): string {
   return aspectId;
 }
 
+const summaryId = (topicId: string) => "summary:" + topicId;
+
+export function followTopicCheck(sid: string, enabled: boolean) {
+  emit(sid, { type: "session_meta", patch: { followTopicCheck: enabled } });
+  if (enabled) {
+    scheduleSummary(sid, true);
+    drain();
+  } else {
+    q.waiting = q.waiting.filter(job => job.sid !== sid || !job.topicId);
+    for (const [id, job] of checkJobs) if (job.sid === sid && id.startsWith("summary:")) job.controller.abort();
+  }
+}
+
+function scheduleSummary(sid: string, retry = false) {
+  const s = getSnapshot(sid);
+  if (!s?.session.followTopicCheck || s.session.source === "demo") return;
+  const topic = currentTopic(s);
+  q.waiting = q.waiting.filter(job => job.sid !== sid || !job.topicId || job.topicId === topic?.id);
+  if (!topic) return;
+  const statement = topicStatement(s, topic);
+  if (!statement) return;
+  if (topic.review?.statement === statement && !(retry && topic.review.verdict === "unchecked")) return;
+  const claimId = summaryId(topic.id);
+  if (!busyClaim(claimId)) q.waiting.push({ sid, claimId, topicId: topic.id });
+}
+
+async function runSummary(sid: string, topicId: string, signal: AbortSignal) {
+  const s = getSnapshot(sid);
+  if (!s?.session.followTopicCheck || signal.aborted) return;
+  const topic = s.topics.find(t => t.id === topicId);
+  if (!topic) return;
+  const statement = topicStatement(s, topic);
+  if (!statement) return;
+  const facts = claimsOfTopic(s, topicId);
+  const recent = facts.slice(-8);
+  const anchor = recent.at(-1);
+  const id = summaryId(topicId);
+  const claim: Claim = {
+    id, text: statement, quote: recent.map(c => c.quote).join(" … ").slice(0, 2800),
+    userNote: "Prüfe die inhaltliche Gesamtaussage des Themas anhand der Quellen. Unterscheide belegbare Kernaussage, Deutung und offene Punkte.",
+    aspectId: anchor?.aspectId ?? "", start: anchor?.start ?? 0, segmentId: null, speakerId: "",
+    type: "historical", checkworthiness: 1, verdict: "unchecked", confidence: null,
+    reasoning: "", finding: "", sources: [], checkedAt: null, position: 0,
+  };
+  const startedAt = Date.now();
+  try {
+    const { result, cost } = await checkClaim({ ...s, claims: [...s.claims, claim] }, id, effectiveCheck(s.session).forceFast, signal);
+    addClaudeCost(sid, "Faktencheck", cost, { startedAt });
+    if (!signal.aborted) emit(sid, { type: "topic_review", topicId, review: { ...result, statement, checkedAt: new Date().toISOString() } });
+  } catch (error) {
+    addClaudeCost(sid, "Faktencheck", (error as { cost?: Spend[] }).cost, { startedAt, error });
+    if (!signal.aborted) emit(sid, { type: "topic_review", topicId, review: {
+      statement, verdict: "unchecked", finding: "", reasoning: friendlyError(error), sources: [], checkedAt: null,
+    } });
+  }
+}
+
 function drain() {
   while (q.running < PARALLEL && q.waiting.length) {
-    const job = q.waiting.shift()!;
+    const activeJobs = [...checkJobs.values()];
+    const index = q.waiting.findIndex(job => job.until === undefined && !q.active.has(job.claimId) &&
+      !activeJobs.some(active => job.group && active.sid === job.sid && active.group === job.group));
+    if (index < 0) break;
+    const [job] = q.waiting.splice(index, 1);
+    const siblings = job.group ? q.waiting.filter(x => x.sid === job.sid && x.group === job.group).slice(0, 7) : [];
+    q.waiting = q.waiting.filter(x => !siblings.includes(x));
+    const ids = [job, ...siblings].map(x => x.claimId);
     q.running++;
-    q.active.add(job.claimId);
     const controller = new AbortController();
-    checkJobs.set(job.claimId, { sid: job.sid, startedAt: Date.now(), controller });
-    void runCheck(job.sid, job.claimId, controller.signal).finally(() => {
+    for (const id of ids) {
+      q.active.add(id);
+      checkJobs.set(id, { sid: job.sid, startedAt: Date.now(), controller, group: job.group });
+    }
+    const work = job.topicId ? runSummary(job.sid, job.topicId, controller.signal) : runCheck(job.sid, ids, controller.signal);
+    void work.finally(() => {
       q.running--;
-      q.active.delete(job.claimId);
-      checkJobs.delete(job.claimId);
+      for (const id of ids) {
+        q.active.delete(id);
+        checkJobs.delete(id);
+      }
+      if (job.topicId && !controller.signal.aborted) scheduleSummary(job.sid);
       drain();
     });
   }
 }
 
-async function runCheck(sid: string, claimId: string, signal: AbortSignal) {
+async function runCheck(sid: string, ids: string[], signal: AbortSignal) {
   const s = getSnapshot(sid);
-  if (!s?.claims.some((c) => c.id === claimId)) return;
+  if (!s) return;
   const t0 = Date.now();
+  const fast = effectiveCheck(s.session).forceFast;
   try {
-    const { result, cost } = await checkClaim(s, claimId, effectiveCheck(s.session).forceFast, signal);
+    const { results, cost } = ids.length > 1 ? await checkClaims(s, ids, fast, signal)
+      : await checkClaim(s, ids[0], fast, signal).then(({ result, cost }) => ({ results: new Map([[ids[0], result]]), cost }));
     addClaudeCost(sid, "Faktencheck", cost, { startedAt: t0 });
     if (signal.aborted) return;
-    prevChecks.delete(claimId);
-    emit(sid, { type: "set_check", claimId, ...result, checkedAt: new Date().toISOString() });
+    for (const [claimId, result] of results) {
+      const original = s.claims.find(c => c.id === claimId)!;
+      const latest = getSnapshot(sid)?.claims.find(c => c.id === claimId);
+      if (!latest) continue;
+      if (original.text !== latest.text || original.quote !== latest.quote || original.userNote !== latest.userNote) {
+        // Die nächste Runde startet nach Freigabe der aktiven Gruppe im finally des Jobs.
+        q.waiting.push({ sid, claimId, group: latest.researchGroup ? researchGroupKey(latest) : undefined });
+        continue;
+      }
+      prevChecks.delete(claimId);
+      emit(sid, { type: "set_check", claimId, ...result, checkedAt: new Date().toISOString() });
+    }
   } catch (e) {
     addClaudeCost(sid, "Faktencheck", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e });
     if (signal.aborted) return;
     const msg = friendlyError(e);
-    console.error("[check]", claimId, e);
-    const prev = prevChecks.get(claimId);
-    prevChecks.delete(claimId);
-    if (prev) {
-      // Bisherigen Befund samt Quellen behalten und nur den Fehler daneben vermerken
-      emit(sid, { ...prev, reasoning: `${prev.reasoning}\n\n⚠ Die erneute Prüfung ist fehlgeschlagen (${msg}). Oben steht der Stand der letzten erfolgreichen Prüfung.`.trim() });
-      return;
-    }
-    emit(sid, { type: "set_check", claimId, verdict: "unchecked", confidence: null, reasoning: `Prüfung fehlgeschlagen: ${msg}`, finding: "", sources: [], checkedAt: null });
+    console.error("[check]", ids, e);
+    for (const id of ids) restoreCheck(sid, id, msg);
   }
+}
+
+function restoreCheck(sid: string, claimId: string, msg: string) {
+  const prev = prevChecks.get(claimId);
+  prevChecks.delete(claimId);
+  if (prev) {
+    // Bisherigen Befund samt Quellen behalten und nur den Fehler daneben vermerken
+    emit(sid, { ...prev, reasoning: `${prev.reasoning}\n\n⚠ Die erneute Prüfung ist fehlgeschlagen (${msg}). Oben steht der Stand der letzten erfolgreichen Prüfung.`.trim() });
+    return;
+  }
+  emit(sid, { type: "set_check", claimId, verdict: "unchecked", confidence: null, reasoning: `Prüfung fehlgeschlagen: ${msg}`, finding: "", sources: [], checkedAt: null });
 }
 
 /** Nach einem Server-Neustart hängen gebliebene Zustände aufräumen. */
@@ -731,7 +915,9 @@ export function recoverStale(sid: string) {
   const s = getSnapshot(sid);
   if (!s || s.session.source === "demo") return;
   if (s.session.status === "running") meta(sid, { status: "error", progress: "Unterbrochen (Server wurde neu gestartet)." });
-  for (const c of s.claims) if (c.verdict === "pending" && !busyClaim(c.id)) enqueueCheck(sid, c.id, false, true);
+  for (const c of s.claims) if (c.verdict === "pending" && !busyClaim(c.id)) queueCheck(sid, c.id, false, true);
+  scheduleSummary(sid);
+  releaseChecks(sid);
 }
 
 /** Live-Session abschließen – mit laufender Aufnahme wie „Stopp“, sonst sofort. */
@@ -779,9 +965,10 @@ function backlogFor(sid: string, threshold: number): number {
     if (c.verdict !== "unchecked" || c.checkworthiness < threshold) continue;
     if (c.type === "opinion" || c.type === "forecast") continue;
     if (busyClaim(c.id)) continue;
-    enqueueCheck(sid, c.id, true, true);
+    queueCheck(sid, c.id, true, true);
     n++;
   }
+  drain();
   return n;
 }
 

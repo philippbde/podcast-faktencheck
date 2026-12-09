@@ -19,7 +19,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     applyAndPublish(id, { type: "session_meta", patch: { contextNotes: notes } });
     return Response.json({ ok: true });
   }
-  if (!claudeReady()) return Response.json({ error: "Claude ist nicht erreichbar: Abo in den Einstellungen einschalten oder einen API-Key hinterlegen." }, { status: 400 });
+  if (!claudeReady(undefined, "aux")) return Response.json({ error: "Claude ist nicht erreichbar: Abo in den Einstellungen einschalten oder einen API-Key hinterlegen." }, { status: 400 });
   if (s.session.contextStatus === "running") return Response.json({ error: "Die Recherche läuft bereits." }, { status: 409 });
   startResearch(id, notes);
   return Response.json({ ok: true });

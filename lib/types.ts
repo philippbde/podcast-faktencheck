@@ -24,6 +24,8 @@ export interface Source {
 }
 
 export interface Session {
+  currentTopicId?: string;
+  followTopicCheck?: boolean;
   id: string;
   title: string;
   source: "demo" | "live" | "episode";
@@ -78,7 +80,18 @@ export interface Segment {
   text: string;
 }
 
+export interface TopicReview {
+  statement: string;
+  verdict: Verdict;
+  finding: string;
+  reasoning: string;
+  sources: Source[];
+  checkedAt: string | null;
+}
+
 export interface Topic {
+  thesis?: string;
+  review?: TopicReview;
   id: string;
   title: string;
   summary: string;
@@ -94,6 +107,8 @@ export interface Aspect {
 }
 
 export interface Claim {
+  /** Gemeinsamer Quellengegenstand innerhalb dieses Aspekts. */
+  researchGroup?: string;
   id: string;
   aspectId: string;
   text: string;
@@ -136,7 +151,10 @@ export interface Snapshot {
 }
 
 export type Op =
+  | { type: "topic_thesis"; topicId: string; thesis: string }
+  | { type: "topic_review"; topicId: string; review: TopicReview }
   | { type: "claim_note"; claimId: string; note: string }
+  | { type: "update_claim"; claimId: string; text: string; quote: string; checkworthiness: number }
   | { type: "add_segment"; segment: Segment }
   | { type: "segment_kind"; id: string; kind: SegmentKind; quoted?: string }
   | { type: "add_topic"; topic: Topic }
@@ -165,7 +183,7 @@ export type Op =
   | { type: "add_speaker"; speaker: Speaker }
   | { type: "speaker_guess"; id: string; guess: string | null }
   | { type: "interim"; text: string; speakerId: string | null }
-  | { type: "session_meta"; patch: Partial<Pick<Session, "status" | "progress" | "costUsd" | "analyzedUntil" | "title" | "summary" | "contextNotes" | "contextDossier" | "contextStatus" | "throttle">>; error?: string };
+  | { type: "session_meta"; patch: Partial<Pick<Session, "status" | "progress" | "costUsd" | "analyzedUntil" | "title" | "summary" | "contextNotes" | "contextDossier" | "contextStatus" | "throttle" | "followTopicCheck" | "currentTopicId">>; error?: string };
 
 export interface SessionListItem {
   session: Session;

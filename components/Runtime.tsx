@@ -307,11 +307,11 @@ function useNoTabAudio() {
 }
 
 /** Fakt prüfen lassen (Button „Prüfen“ / „Erneut prüfen“). */
-export async function requestCheck(sessionId: string, claimId: string, notify: (t: string) => void, note?: string) {
+export async function requestCheck(sessionId: string, claimId: string, notify: (t: string) => void, note?: string, group = false) {
   const res = await fetch(`/api/sessions/${sessionId}/claims/${claimId}/check`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(note === undefined ? {} : { note }),
+    body: JSON.stringify({ note, group }),
   });
   if (!res.ok) notify((await res.json().catch(() => ({}))).error ?? "Prüfung konnte nicht gestartet werden.");
 }

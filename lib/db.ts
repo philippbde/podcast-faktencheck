@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
 import type { Claim, Op, Session, SessionListItem, Snapshot, Verdict } from "./types";
-import { applyOp, resolveSpeaker, voiceOf } from "./tree";
+import { legacyReportTitle, applyOp, resolveSpeaker, voiceOf } from "./tree";
 import { publish } from "./bus";
 import { seedDemo } from "./seed";
 
@@ -86,6 +86,11 @@ function migrate(d: DatabaseSync) {
       d.exec(`ALTER TABLE sessions ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`);
     } catch {}
   }
+  try { d.exec("ALTER TABLE sessions ADD COLUMN current_topic_id TEXT"); } catch {}
+  try { d.exec("ALTER TABLE sessions ADD COLUMN follow_topic_check INTEGER NOT NULL DEFAULT 0"); } catch {}
+  try { d.exec("ALTER TABLE topics ADD COLUMN thesis TEXT"); } catch {}
+  try { d.exec("ALTER TABLE topics ADD COLUMN review TEXT"); } catch {}
+  try { d.exec("ALTER TABLE claims ADD COLUMN research_group TEXT"); } catch {}
   try { d.exec("ALTER TABLE claims ADD COLUMN by_user INTEGER NOT NULL DEFAULT 0"); } catch {}
   try { d.exec("ALTER TABLE claims ADD COLUMN user_note TEXT NOT NULL DEFAULT ''"); } catch {}
   try {
@@ -97,6 +102,8 @@ type Row = Record<string, unknown>;
 
 function toSession(r: Row): Session {
   return {
+    followTopicCheck: !!r.follow_topic_check,
+    currentTopicId: (r.current_topic_id as string) || undefined,
     id: r.id as string,
     title: r.title as string,
     source: r.source as Session["source"],
@@ -120,6 +127,7 @@ function toClaim(r: Row): Claim {
   return {
     id: r.id as string,
     aspectId: r.aspect_id as string,
+    researchGroup: ((r.research_group as string | null) ?? legacyReportTitle(r.text as string, r.type as Claim["type"])) || undefined,
     text: r.text as string,
     quote: r.quote as string,
     speakerId: r.speaker_id as string,
@@ -172,6 +180,8 @@ export function getSnapshot(id: string): Snapshot | null {
       quoted: (r.quoted as string) || undefined,
     })),
     topics: (d.prepare("SELECT * FROM topics WHERE session_id = ? ORDER BY position").all(id) as Row[]).map((r) => ({
+      thesis: (r.thesis as string) || undefined,
+      review: r.review ? JSON.parse(r.review as string) : undefined,
       id: r.id as string,
       title: r.title as string,
       summary: r.summary as string,
@@ -241,13 +251,19 @@ export function persistOp(sessionId: string, op: Op) {
     case "add_claim": {
       const c = op.claim;
       d.prepare(
-        `INSERT INTO claims (id,session_id,aspect_id,text,quote,speaker_id,start,segment_id,type,checkworthiness,verdict,confidence,reasoning,sources,checked_at,position,finding,source_speaker_id,by_user,manual_speaker_id)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      ).run(c.id, sessionId, c.aspectId, c.text, c.quote, resolveSpeaker(getSnapshot(sessionId)!, voiceOf(c)), c.start, c.segmentId, c.type, c.checkworthiness, c.verdict, c.confidence, c.reasoning, JSON.stringify(c.sources), c.checkedAt, c.position, c.finding, c.sourceSpeakerId ?? c.speakerId, c.byUser ? 1 : 0, c.manualSpeakerId ?? null);
+        `INSERT INTO claims (id,session_id,aspect_id,text,quote,speaker_id,start,segment_id,type,checkworthiness,verdict,confidence,reasoning,sources,checked_at,position,finding,source_speaker_id,by_user,manual_speaker_id,research_group)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      ).run(c.id, sessionId, c.aspectId, c.text, c.quote, resolveSpeaker(getSnapshot(sessionId)!, voiceOf(c)), c.start, c.segmentId, c.type, c.checkworthiness, c.verdict, c.confidence, c.reasoning, JSON.stringify(c.sources), c.checkedAt, c.position, c.finding, c.sourceSpeakerId ?? c.speakerId, c.byUser ? 1 : 0, c.manualSpeakerId ?? null, c.researchGroup ?? "");
       break;
     }
     case "rename":
       d.prepare(`UPDATE ${op.kind === "topic" ? "topics" : "aspects"} SET title = ? WHERE id = ?`).run(op.title, op.id);
+      break;
+    case "topic_thesis":
+      d.prepare("UPDATE topics SET thesis=? WHERE session_id=? AND id=?").run(op.thesis, sessionId, op.topicId);
+      break;
+    case "topic_review":
+      d.prepare("UPDATE topics SET review=? WHERE session_id=? AND id=?").run(JSON.stringify(op.review),sessionId,op.topicId);
       break;
     case "update_summary":
       d.prepare(`UPDATE ${op.kind === "session" ? "sessions" : op.kind === "topic" ? "topics" : "aspects"} SET summary = ? WHERE id = ?`).run(op.summary, op.id);
@@ -258,6 +274,9 @@ export function persistOp(sessionId: string, op: Op) {
       break;
     case "move_aspect":
       d.prepare("UPDATE aspects SET topic_id = ? WHERE id = ?").run(op.topicId, op.aspectId);
+      break;
+    case "update_claim":
+      d.prepare("UPDATE claims SET text = ?, quote = ?, checkworthiness = ? WHERE session_id = ? AND id = ?").run(op.text, op.quote, op.checkworthiness, sessionId, op.claimId);
       break;
     case "claim_note":
       d.prepare("UPDATE claims SET user_note = ? WHERE session_id = ? AND id = ?").run(op.note, sessionId, op.claimId);
@@ -295,8 +314,8 @@ export function persistOp(sessionId: string, op: Op) {
       d.prepare("INSERT OR IGNORE INTO speakers (id,session_id,label,name,color) VALUES (?,?,?,?,?)").run(op.speaker.id, sessionId, op.speaker.label, op.speaker.name, op.speaker.color);
       break;
     case "session_meta": {
-      const cols: Record<string, string> = { status: "status", progress: "progress", costUsd: "cost_usd", analyzedUntil: "analyzed_until", title: "title", summary: "summary", contextNotes: "context_notes", contextDossier: "context_dossier", contextStatus: "context_status", throttle: "throttle" };
-      for (const [k, v] of Object.entries(op.patch)) if (cols[k] && v !== undefined) d.prepare(`UPDATE sessions SET ${cols[k]} = ? WHERE id = ?`).run(v as string | number, sessionId);
+      const cols: Record<string, string> = { status: "status", progress: "progress", costUsd: "cost_usd", analyzedUntil: "analyzed_until", title: "title", summary: "summary", contextNotes: "context_notes", contextDossier: "context_dossier", contextStatus: "context_status", throttle: "throttle", followTopicCheck: "follow_topic_check", currentTopicId: "current_topic_id" };
+      for (const [k, v] of Object.entries(op.patch)) if (cols[k] && v !== undefined) d.prepare(`UPDATE sessions SET ${cols[k]} = ? WHERE id = ?`).run(typeof v === "boolean" ? Number(v) : v as string | number, sessionId);
       break;
     }
   }

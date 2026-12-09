@@ -113,7 +113,8 @@ export function runClaudeCli(opts: {
     };
     const onAbort = () => finish(opts.signal!.reason instanceof Error ? opts.signal!.reason : new Error("Abgebrochen"));
     opts.signal?.addEventListener("abort", onAbort, { once: true });
-    const timer = setTimeout(() => finish(new CliError("Claude-Abo: keine Antwort nach 5 Minuten.")), opts.timeoutMs ?? 5 * 60_000);
+    const limit = opts.timeoutMs ?? 5 * 60_000;
+    const timer = setTimeout(() => finish(new CliError(`Claude-Abo: keine Antwort nach ${Math.round(limit / 60_000)} Minuten.`)), limit);
 
     const handle = (line: string) => {
       if (!line.trim()) return;
