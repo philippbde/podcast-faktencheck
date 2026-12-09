@@ -862,3 +862,17 @@ test('a correction during group research rechecks only the corrected ID and keep
   assert.equal(snap.claims.find(c => c.id === ids[1]).finding, verdict.input.finding);
   assert.equal(snap.claims.find(c => c.id === ids[0]).finding, 'Korrigierter Befund');
 });
+
+test('conversation topics use one representation in detail and ticker with exact membership', () => {
+  const s = snapshot();
+  ergoEpisode(s);
+  s.contexts = [{ ...group, at: 7460, text: 'Ergo im Vergleich', centralClaimId: null, current: true }];
+  const topic = tree.conversationTopic(s, group, s.claims);
+  const ticker = tree.tickerAt(s, all, false, 'time').current;
+  assert.equal(topic.title, ticker.title);
+  assert.equal(topic.context, ticker.context);
+  assert.deepEqual(Array.from(topic.members,c => c.id).sort(), Array.from(ticker.members,c => c.id).sort());
+  assert.equal(topic.members.length, 7);
+  assert.equal(tree.subjectTopicId(s, topic), 'ai');
+  assert.equal(tree.conversationTopic(s, { ownerId: 'missing', researchGroup: null }, s.claims), undefined);
+});

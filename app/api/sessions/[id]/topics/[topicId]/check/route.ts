@@ -1,4 +1,4 @@
-import { centralClaim, contextAt } from "@/lib/tree";
+import { centralClaim, contextAt, subjectTopicId } from "@/lib/tree";
 import { applyAndPublish, getSnapshot } from "@/lib/db";
 import { enqueueTopic } from "@/lib/pipeline";
 import { claudeReady } from "@/lib/settings";
@@ -19,7 +19,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return Response.json({ error: "Ungültiger Gesprächsgegenstand." }, { status: 400 });
   }
   if (typeof body.centralClaimId === "string") {
-    const ownerTopicId = subject?.researchGroup ? s.aspects.find(a => a.id === subject.ownerId)?.topicId : subject?.ownerId;
+    const ownerTopicId = subject && subjectTopicId(s, subject);
     const claim = body.centralClaimId && subject ? centralClaim(s, subject, body.centralClaimId) : undefined;
     if (!subject || ownerTopicId !== topicId || (body.centralClaimId && (!claim || claim.start > (body.through ?? Infinity)))) {
       return Response.json({ error: "Die Themenaussage muss aus diesem Gesprächsgegenstand stammen." }, { status: 400 });

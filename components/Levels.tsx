@@ -2,7 +2,7 @@
 import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FileText, List, Play, Quote, RefreshCw, Search, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
-import type { Claim, ConversationSubject, Snapshot, TopicReview } from "@/lib/types";
+import type { Claim, ConversationTopic, ConversationSubject, Snapshot, TopicReview } from "@/lib/types";
 import {
   aspectsOf,
   claimsOfAspect,
@@ -11,7 +11,8 @@ import {
   contextAt,
   isOpenClaim,
   tickerAt,
-  type TickerCard,
+  conversationTopic,
+  subjectKey,
   findingOf,
   firstStart,
   hasResult,
@@ -256,7 +257,7 @@ function AspectTiles({ s, topicId }: { s: Snapshot; topicId: string }) {
   else aspects.sort((x, y) => firstStart(x.claims) - firstStart(y.claims));
   return (
     <>
-      <SectionTitle count={aspects.length}>Aspekte</SectionTitle>
+      <SectionTitle count={aspects.length}>Unterthemen</SectionTitle>
       <div className={grid}>
         {aspects.map(({ a, claims }) => {
           const n = claims.filter((c) => matches(c, filter)).length;
@@ -293,7 +294,7 @@ export function SessionLevel({ s }: { s: Snapshot }) {
       <LevelHeader kicker="Folge" title={s.session.title} summary={s.session.summary} claims={s.claims} />
       {singleTopic(s) && <HistoricalReviews reviews={singleTopic(s)?.historicalReviews} />}
       {singleTopic(s) && <AspectTiles s={s} topicId={singleTopic(s)!.id} />}
-      {!singleTopic(s) && <SectionTitle count={topics.length}>Themen</SectionTitle>}
+      {!singleTopic(s) && <SectionTitle count={topics.length}>Themenbereiche</SectionTitle>}
       {!singleTopic(s) && <div className={grid}>
         {topics.map(({ t, claims }) => {
           const n = claims.filter((c) => matches(c, filter)).length;
@@ -304,7 +305,7 @@ export function SessionLevel({ s }: { s: Snapshot }) {
               href={paths.topic(sid, t.id)}
               title={t.title}
               summary={t.summary}
-              meta={`${aspectsOf(s, t.id).length} Aspekte · ${filter.mode === "all" && !filter.speakerId ? claims.length : `${n}/${claims.length}`} Fakten`}
+              meta={`${aspectsOf(s, t.id).length} Unterthemen · ${filter.mode === "all" && !filter.speakerId ? claims.length : `${n}/${claims.length}`} Fakten`}
               claims={claims}
               aspectName={(aid) => s.aspects.find((a) => a.id === aid)?.title ?? ""}
             />
@@ -340,10 +341,10 @@ export function TopicLevel({ s }: { s: Snapshot }) {
   else aspects.sort((x, y) => firstStart(x.claims) - firstStart(y.claims));
   return (
     <>
-      <LevelHeader id={topic.id} kicker="Thema" title={topic.title} summary={context?.text || topic.summary} claims={claimsOfTopic(s, topic.id)} />
+      <LevelHeader id={topic.id} kicker="Themenbereich" title={topic.title} summary={context?.text || topic.summary} claims={claimsOfTopic(s, topic.id)} />
       <TopicCheck s={s} topicId={topic.id} members={claimsOfTopic(s, topic.id).filter(c => matches(c, filter))} />
       <HistoricalReviews reviews={topic.historicalReviews} />
-      <SectionTitle count={aspects.length}>Aspekte</SectionTitle>
+      <SectionTitle count={aspects.length}>Unterthemen</SectionTitle>
       <div className={grid}>
         {aspects.map(({ a, claims }) => {
           const n = claims.filter((c) => matches(c, filter)).length;
@@ -381,14 +382,14 @@ export function AspectLevel({ s }: { s: Snapshot }) {
   }
   return (
     <>
-      <LevelHeader id={aspect.id} kicker={`Aspekt · ${topic?.title ?? ""}`} title={aspect.title} summary={aspect.summary} claims={claims} />
-      <SectionTitle count={shown.length}>Überprüfbare Fakten</SectionTitle>
+      <LevelHeader id={aspect.id} kicker={`Unterthema · ${topic?.title ?? ""}`} title={aspect.title} summary={aspect.summary} claims={claims} />
+      <SectionTitle count={shown.length}>Aussagen</SectionTitle>
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         {Array.from(groups, ([key, members]) => members[0].researchGroup
-          ? <div key={key} className="rounded-2xl border border-line bg-surface"><AspectGroup s={s} members={members} /></div>
+          ? <div key={key} className="rounded-2xl border border-line bg-surface"><ConversationTopicFromClaims s={s} members={members} /></div>
           : <ClaimCard key={key} s={s} c={members[0]} dim={!matches(members[0], filter)} />)}
       </div>
-      {claims.length === 0 && <Empty text="Zu diesem Aspekt wurden noch keine überprüfbaren Fakten genannt." />}
+      {claims.length === 0 && <Empty text="Zu diesem Unterthema wurden noch keine überprüfbaren Fakten genannt." />}
       <SiblingPager />
     </>
   );
@@ -426,23 +427,14 @@ function TopicCheck({ s, topicId, members, subject, through }: {
     } finally { setBusy(false); }
   }
   return <button type="button" disabled={busy || open.length === 0} onClick={() => void check()} className="shrink-0 rounded-full border border-accent/40 bg-surface px-3 py-1 text-xs font-medium text-accent disabled:opacity-50">
-    {busy ? "Wird vorgemerkt …" : `${subject?.researchGroup ? "Gruppe prüfen" : "Thema prüfen"} (${open.length})`}
+    {busy ? "Wird vorgemerkt …" : `Thema prüfen (${open.length})`}
   </button>;
 }
 
-function AspectGroup({ s, members }: { s: Snapshot; members: Claim[] }) {
+function ConversationTopicFromClaims({ s, members }: { s: Snapshot; members: Claim[] }) {
   const first = members[0];
-  const subject = { ownerId: first.aspectId, researchGroup: first.researchGroup! };
-  const entry = contextAt(s, subject);
-  const topicId = s.aspects.find(a => a.id === first.aspectId)!.topicId;
-  return <div className="p-3">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <h4 className="text-sm font-semibold">{subject.researchGroup}</h4>
-      <TopicCheck s={s} topicId={topicId} subject={subject} members={members} />
-    </div>
-    {entry?.text && <p className="my-2 text-sm text-ink-2">Kontext aus dem Gespräch · {entry.text}</p>}
-    <ClaimRows s={s} members={members} centralId={centralClaim(s, subject, entry?.centralClaimId)?.id} />
-  </div>;
+  const topic = conversationTopic(s, { ownerId: first.aspectId, researchGroup: first.researchGroup! }, members);
+  return topic && <ConversationTopicCard s={s} card={topic} />;
 }
 
 function ClaimRows({ s, members, centralId, through }: { s: Snapshot; members: Claim[]; centralId?: string | null; through?: number }) {
@@ -473,9 +465,9 @@ function ClaimRows({ s, members, centralId, through }: { s: Snapshot; members: C
   );
 }
 
-const tickerAnchor = (card: TickerCard) => "ticker-" + encodeURIComponent(JSON.stringify([card.ownerId, card.researchGroup]));
+const tickerAnchor = (card: ConversationTopic) => "ticker-" + encodeURIComponent(subjectKey(card));
 
-function SubjectCard({ s, card, through, pinned = false }: { s: Snapshot; card: TickerCard; through?: number; pinned?: boolean }) {
+function ConversationTopicCard({ s, card, through, pinned = false }: { s: Snapshot; card: ConversationTopic; through?: number; pinned?: boolean }) {
   const notify = useStore(x => x.notify);
   const done = card.members.filter(hasResult).length;
   const pending = card.members.filter(c => c.verdict === "pending").length;
@@ -790,8 +782,8 @@ function FactNavigator({ s, current }: { s: Snapshot; current: Claim }) {
   const backLabel = (() => {
     const m = back.match(/\/(t|a)\/([^/]+)$/);
     if (!m) return "Übersicht";
-    if (m[1] === "t") return s.topics.find((t) => t.id === m[2])?.title ?? "Thema";
-    return s.aspects.find((a) => a.id === m[2])?.title ?? "Aspekt";
+    if (m[1] === "t") return s.topics.find((t) => t.id === m[2])?.title ?? "Themenbereich";
+    return s.aspects.find((a) => a.id === m[2])?.title ?? "Unterthema";
   })();
 
   useEffect(() => {
@@ -887,7 +879,7 @@ export function SiblingPager() {
   const href = (id: string) => (sib.kind === "topic" ? paths.topic(sid, id) : sib.kind === "aspect" ? paths.aspect(sid, id) : paths.claim(sid, id));
   const prev = sib.ids[i - 1];
   const next = sib.ids[i + 1];
-  const noun = { topic: "Thema", aspect: "Aspekt", claim: "Fakt" }[sib.kind];
+  const noun = { topic: "Themenbereich", aspect: "Unterthema", claim: "Fakt" }[sib.kind];
   const cell = "group flex min-w-0 flex-1 flex-col rounded-xl border border-line bg-surface px-4 py-3 hover:border-ink-3/50";
   return (
     <nav className="mt-8 flex items-stretch gap-3" aria-label={`Weitere ${noun}`}>
@@ -966,8 +958,8 @@ function ConversationTicker({ s, playback = false }: { s: Snapshot; playback?: b
         </select>
       </label>
     </div>
-    {current && <SubjectCard key={JSON.stringify([current.ownerId, current.researchGroup])} s={s} card={current} through={playback ? time : undefined} pinned />}
-    {history.slice(0, limit).map(card => <SubjectCard key={JSON.stringify([card.ownerId, card.researchGroup])} s={s} card={card} through={playback ? time : undefined} />)}
+    {current && <ConversationTopicCard key={subjectKey(current)} s={s} card={current} through={playback ? time : undefined} pinned />}
+    {history.slice(0, limit).map(card => <ConversationTopicCard key={subjectKey(card)} s={s} card={card} through={playback ? time : undefined} />)}
     {history.length > limit && <button className="text-sm text-accent" onClick={() => setLimit(n => n + 8)}>Weitere Einträge anzeigen</button>}
     {!current && !history.length && <Empty text="Sobald zu dieser Stelle Themen oder Aussagen vorliegen, erscheinen sie hier." />}
     {lastText && <blockquote className="text-sm italic text-ink-3">„{lastText.slice(-220)}“</blockquote>}
@@ -998,7 +990,7 @@ function TopicTimeline({ s, currentId }: { s: Snapshot; currentId?: string }) {
   return (
     <div className="mt-4 border-t border-line pt-3">
       <div className="mb-1 flex items-baseline justify-between text-[11px] text-ink-3">
-        <span className="font-semibold tracking-wider uppercase">Bisherige Themen</span>
+        <span className="font-semibold tracking-wider uppercase">Themenbereiche der Folge</span>
         <span>Zeitpunkt in der Folge</span>
       </div>
       <ol ref={listRef} className="max-h-72 overflow-y-auto pr-1">

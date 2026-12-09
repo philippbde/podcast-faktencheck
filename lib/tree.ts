@@ -1,4 +1,4 @@
-import type { Claim, ConversationContext, ConversationSubject, Op, Snapshot, Verdict } from "./types";
+import type { Claim, ConversationContext, ConversationSubject, ConversationTopic, Op, Snapshot, Verdict } from "./types";
 
 export function researchGroupKey(c: Claim) {
   return c.researchGroup ? JSON.stringify([c.aspectId, c.researchGroup]) : c.id;
@@ -259,27 +259,40 @@ export function centralClaim(s: Snapshot, subject: ConversationSubject, ref: str
 
 export const isOpenClaim = (c: Claim) => c.verdict === "unchecked" && c.type !== "forecast" && c.type !== "opinion";
 
-export interface TickerCard extends ConversationSubject {
-  topicId: string;
-  title: string;
-  context: string;
-  central?: Claim;
-  members: Claim[];
+export function subjectKey(subject: ConversationSubject) {
+  return JSON.stringify([subject.ownerId, subject.researchGroup]);
+}
+
+export function subjectTopicId(s: Snapshot, subject: ConversationSubject) {
+  return subject.researchGroup ? s.aspects.find(a => a.id === subject.ownerId)?.topicId : subject.ownerId;
+}
+
+/** Ein Gesprächsthema hat in allen Ansichten denselben Titel, Kontext und Geltungsbereich. */
+export function conversationTopic(s: Snapshot, subject: ConversationSubject, members: Claim[], through = Infinity): ConversationTopic | undefined {
+  const topic = s.topics.find(t => t.id === subjectTopicId(s, subject));
+  if (!topic) return;
+  const entry = contextAt(s, subject, through);
+  const claims = members.filter(c => {
+    const owner = subjectOf(s, c);
+    return c.start <= through && owner && sameSubject(subject, owner);
+  });
+  const central = centralClaim(s, subject, entry?.centralClaimId);
+  return {
+    ...subject, topicId: topic.id, title: subject.researchGroup || topic.title,
+    context: entry?.text || (!subject.researchGroup && through === Infinity ? topic.summary : "") || "",
+    central: central && claims.includes(central) ? central : undefined, members: claims,
+  };
 }
 
 /** Build scope once, before pagination. Filters constrain the rows, reference, counts and action together. */
 export function tickerAt(s: Snapshot, filter: Filter, essential: boolean, sort: SortMode, through = Infinity) {
-  const cards = new Map<string, TickerCard>();
+  const cards = new Map<string, ConversationTopic>();
   const cardFor = (subject: ConversationSubject) => {
-    const key = JSON.stringify([subject.ownerId, subject.researchGroup]);
+    const key = subjectKey(subject);
     const existing = cards.get(key);
     if (existing) return existing;
-    const topicId = subject.researchGroup ? s.aspects.find(a => a.id === subject.ownerId)?.topicId : subject.ownerId;
-    const topic = s.topics.find(t => t.id === topicId);
-    if (!topic) return;
-    const entry = contextAt(s, subject, through);
-    const card: TickerCard = { ...subject, topicId: topic.id, title: subject.researchGroup || topic.title,
-      context: entry?.text || (!subject.researchGroup && through === Infinity ? topic.summary : "") || "", members: [] };
+    const card = conversationTopic(s, subject, [], through);
+    if (!card) return;
     cards.set(key, card);
     return card;
   };
@@ -304,7 +317,7 @@ export function tickerAt(s: Snapshot, filter: Filter, essential: boolean, sort: 
   }
   let current = subject && cardFor(subject);
   if (current && !current.members.length && (essential || filter.speakerId || filter.mode !== "all")) {
-    cards.delete(JSON.stringify([current.ownerId, current.researchGroup]));
+    cards.delete(subjectKey(current));
     current = undefined;
   }
   for (const card of cards.values()) {
@@ -314,7 +327,7 @@ export function tickerAt(s: Snapshot, filter: Filter, essential: boolean, sort: 
   }
   const history = [...cards.values()].filter(card => card !== current);
   if (sort === "critical") {
-    const score = (card: TickerCard) => Math.max(0, ...card.members.map(c => severity(c.verdict)));
+    const score = (card: ConversationTopic) => Math.max(0, ...card.members.map(c => severity(c.verdict)));
     history.sort((a, b) => score(b) - score(a));
   }
   return { current, history };

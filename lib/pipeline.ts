@@ -5,7 +5,7 @@ import { bootedAt, statsOf, traceAnalysis, traceAudio, traceCall } from "./debug
 import { DEEPGRAM_USD_PER_MIN, DeepgramLive, transcribeUrl, type RawSegment } from "./deepgram";
 import { stricter } from "./checklevels";
 import { getSettings } from "./settings";
-import { centralClaim, isOpenClaim, sameSubject, subjectOf, claimsOfTopic, newId, researchGroupKey, speakerRun, resolveSpeaker } from "./tree";
+import { centralClaim, isOpenClaim, sameSubject, subjectOf, subjectTopicId, claimsOfTopic, newId, researchGroupKey, speakerRun, resolveSpeaker } from "./tree";
 import type { Claim, ConversationSubject, Op, Segment, Session } from "./types";
 
 /**
@@ -374,7 +374,7 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[]) {
     const ownerId = group ? resolveAspect(item.owner) : resolveTopic(item.owner);
     if (!ownerId) continue;
     const subject = { ownerId, researchGroup: group };
-    const topicId = group ? fresh.aspects.find(a => a.id === ownerId)?.topicId : ownerId;
+    const topicId = subjectTopicId(fresh, subject);
     if (!fresh.topics.some(t => t.id === topicId)) continue;
     if (group && !fresh.claims.some(c => c.aspectId === ownerId && c.researchGroup === group)) continue;
     const ref = item.central_claim;

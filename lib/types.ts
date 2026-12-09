@@ -88,6 +88,7 @@ export interface TopicReview {
   checkedAt: string | null;
 }
 
+/** Breiter Themenbereich der Folge, z. B. KI oder Finanzen. */
 export interface Topic {
   historicalReviews?: TopicReview[];
   id: string;
@@ -96,6 +97,7 @@ export interface Topic {
   position: number;
 }
 
+/** Unterthema zur Navigation innerhalb eines Themenbereichs. */
 export interface Aspect {
   id: string;
   topicId: string;
@@ -105,7 +107,7 @@ export interface Aspect {
 }
 
 export interface Claim {
-  /** Gemeinsamer Quellengegenstand innerhalb dieses Aspekts. */
+  /** Optionaler Titel eines konkreten Gesprächsthemas im Unterthema. Kein zusätzlicher Faktentyp. */
   researchGroup?: string;
   id: string;
   aspectId: string;
@@ -138,6 +140,17 @@ export interface Claim {
 export interface ConversationSubject {
   ownerId: string;
   researchGroup: string | null;
+}
+
+/** Einheitliches Lesemodell eines Gesprächsthemas für Ticker und Detailansichten.
+ * Identität aus der bestehenden Gliederung, Kontext und Kernaussage sind Eigenschaften.
+ */
+export interface ConversationTopic extends ConversationSubject {
+  topicId: string;
+  title: string;
+  context: string;
+  central?: Claim;
+  members: Claim[];
 }
 
 export interface ConversationContext extends ConversationSubject {

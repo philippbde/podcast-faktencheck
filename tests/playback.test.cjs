@@ -87,10 +87,10 @@ test('both ticker views render the same scoped card and link the marked original
     const html = currentCard(playback);
     assert.ok(html.includes(central.researchGroup));
     assert.match(html, /Kontext aus dem Gespräch/);
-    assert.match(html, /Gruppe prüfen \(3\)/);
+    assert.match(html, /Thema prüfen \(3\)/);
     assert.match(html, /4 von 7 Aussagen geprüft/);
     assert.equal((html.match(/data-claim-id=/g) || []).length, 7);
-    assert.doesNotMatch(html, /DeepSeek|Thema prüfen/);
+    assert.doesNotMatch(html, /DeepSeek|Gruppe prüfen/);
     const row = html.match(/<li[^>]*data-claim-id="c_owclkaav"[^>]*>([\s\S]*?)<\/li>/)[1];
     for (const text of ['Kernaussage', '/c/' + central.id, central.quote, tree.fmtTime(central.start), central.finding]) {
       assert.ok(row.includes(text), text);
@@ -100,5 +100,5 @@ test('both ticker views render the same scoped card and link the marked original
   const past = currentCard(true);
   assert.match(past, /2 von 2 Aussagen geprüft/);
   assert.doesNotMatch(past, /c_531ipkan/);
-  assert.match(past, /<button[^>]*disabled[^>]*>Gruppe prüfen \(0\)<\/button>/);
+  assert.match(past, /<button[^>]*disabled[^>]*>Thema prüfen \(0\)<\/button>/);
 });

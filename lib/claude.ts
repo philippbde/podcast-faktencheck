@@ -100,13 +100,13 @@ async function structureViaCli<T extends z.ZodTypeAny>(schema: T, system: string
   return { analysis: parsed.data, cost: run.cost };
 }
 
-const STRUCTURE_SYSTEM = `Du gliederst Podcast-Gespräche für einen Faktencheck. Die Hörer sehen eine Hierarchie: Thema → Aspekt → überprüfbare Aussage („Fakt“).
+const STRUCTURE_SYSTEM = `Du gliederst Podcast-Gespräche für einen Faktencheck. Die Hörer navigieren in Themenbereichen (new_topics) und Unterthemen (new_aspects). Im Ticker sehen sie konkrete Gesprächsthemen mit Kontext und überprüfbaren Aussagen („Fakten“). Ein benannter research_group ist der Titel dieses Gesprächsthemas, kein weiterer Typ von Aussage.
 
 Du bekommst die bisherige Gliederung (mit festen IDs) und ein neues Stück Transkript. Du gibst nur Änderungen zurück; bestehende IDs bleiben gültig.
 
 Regeln:
 - Alles, was du schreibst, ist Deutsch, auch wenn der Podcast englisch ist. "quote" bleibt im Originalwortlaut.
-- Themen sind breit (3–8 pro Folge, z. B. „Energie & Strompreise“), Aspekte sind konkrete Unterfragen (2–5 pro Thema). Ordne Neues bevorzugt bestehenden Themen und Aspekten zu; lege nur bei wirklich neuem Gegenstand etwas an.
+- Themenbereiche (new_topics) sind breit (3–8 pro Folge, z. B. „Energie & Strompreise“), Unterthemen (new_aspects) ordnen konkrete Unterfragen (2–5 pro Themenbereich). Ordne Neues bevorzugt bestehenden Themen und Aspekten zu; lege nur bei wirklich neuem Gegenstand etwas an.
 - Neue Themen, Aspekte und Aussagen bekommen eindeutige kurze Referenzen (T1, A1, C1, …), auf die du dich in derselben Antwort beziehen darfst. Sonst verweist du mit der bestehenden ID.
 - Fakten: nur Aussagen, die man mit öffentlichen Quellen prüfen könnte oder die als Tatsache behauptet werden – Zahlen, Ereignisse, Studienergebnisse, Zitate, Rechtslage. Formuliere sie eigenständig verständlich (wer, was, wann), ein Satz. Meinungen und Prognosen nur aufnehmen, wenn sie als Tatsache auftreten, und dann als "opinion"/"forecast" markieren. Keine Doppelungen zu bereits erfassten Fakten.
 - Formuliere den Fakt als die Sache selbst, nicht als Bericht über das Sprechen: Wer im Podcast spricht, zeigt die App ohnehin an. Also „Rund 85 % der Teile humanoider Roboter stammen aus China.“ statt „Klöckner sagt, in seinen Vorträgen betone er, dass 85 % …“ und statt „laut Sprecher/Moderation …“. Rahmungen wie „ich sage gern“, „in meinen Vorträgen“, „ich habe gelesen“ lässt du weg. Eine Zuschreibung gehört nur dann in den Text, wenn sie selbst geprüft werden soll: ein Zitat oder eine Handlung einer Person außerhalb des Gesprächs („Jensen Huang sagte vor dem Kongress, …“) oder eine genannte Quelle für eine Zahl („laut Reuters …“, „laut einer Bain-Studie …“).
