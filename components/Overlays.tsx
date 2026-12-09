@@ -267,85 +267,54 @@ function UsageView() {
     return () => clearInterval(t);
   }, []);
   if (!r) return <Loader2 size={16} className="animate-spin text-ink-3" />;
-  const max = Math.max(...r.byService.map((x) => x.usd), 0.0001);
-  const maxSession = Math.max(...r.bySession.map((x) => x.usd), 0.0001);
   return (
-    <>
-      <h2 className="text-xl font-semibold">Verbrauch</h2>
-      <p className="mt-1 text-[13px] text-ink-2">Von der App aus den Listenpreisen berechnet – kann leicht von der Abrechnung abweichen.</p>
-
-      <div className="mt-5 rounded-xl border border-line bg-surface p-4">
-        <div className="text-[12px] text-ink-3">Gesamt</div>
-        <div className="mt-0.5 text-3xl font-semibold tabular-nums">{usd(r.totalUsd)}</div>
-        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-ink-3">
-          {r.byPurpose.map((p) => (
-            <span key={p.purpose}>
-              {p.purpose}: <span className="font-medium text-ink-2 tabular-nums">{usd(p.usd)}</span>
-            </span>
-          ))}
-        </div>
+    <div className="text-[12px] leading-snug">
+      <div className="flex items-baseline gap-2 pr-6">
+        <h2 className="text-sm font-semibold">Verbrauch</h2>
+        <span className="ml-auto text-base font-semibold tabular-nums">{usd(r.totalUsd)}</span>
       </div>
+      <p className="text-[11px] text-ink-3">Aus Listenpreisen berechnet, kann von der Abrechnung abweichen.</p>
 
-      <h3 className={H2}>Nach Dienst</h3>
-      <div className="space-y-2">
-        {r.byService.map((s) => (
-          <div key={s.service + s.model} className="rounded-xl border border-line bg-surface px-4 py-2.5">
-            <div className="flex items-baseline gap-2">
-              <span className="font-medium">{s.service === "Claude" ? (MODEL_LABEL[s.model] ?? s.model) : s.service}</span>
-              <span className="text-[12px] text-ink-3">{s.service === "Deepgram" ? s.model : s.service === "Websuche" ? "über Claude" : s.service === "Claude" ? "Anthropic" : s.model}</span>
-              <span className="ml-auto font-semibold tabular-nums">{usd(s.usd)}</span>
-            </div>
-            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface-2">
-              <div className="h-full rounded-full" style={{ width: `${(s.usd / max) * 100}%`, background: COLOR[s.service] ?? "var(--ink-3)" }} />
-            </div>
-            {s.unit && <div className="mt-1 text-[12px] text-ink-3">{qty(s.quantity, s.unit)}</div>}
-          </div>
-        ))}
-        {!r.byService.length && <div className="text-sm text-ink-3">Noch kein Verbrauch.</div>}
-      </div>
-
-      <h3 className={H2}>Nach Folge</h3>
-      <div className="divide-y divide-line rounded-xl border border-line bg-surface">
+      <div className="mt-2 divide-y divide-line">
         {r.bySession.map((s) => (
-          <div key={s.id} className="px-4 py-2.5">
-            <div className="flex items-baseline gap-3">
+          <div key={s.id} className="py-1.5">
+            <div className="flex items-baseline gap-2">
               <span className={`truncate ${s.exists ? "font-medium" : "text-ink-3"}`}>
                 {s.title}
                 {s.exists ? "" : " (gelöscht)"}
               </span>
               <span className="ml-auto shrink-0 font-semibold tabular-nums">{usd(s.usd)}</span>
             </div>
-            <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-surface-2">
-              <div className="h-full rounded-full bg-ink-3" style={{ width: `${(s.usd / maxSession) * 100}%` }} />
-            </div>
+            {(s.parts.length > 0 || s.untracked > 0.0001) && (
+              <div className="mt-0.5 grid grid-cols-[1fr_auto] gap-x-3 pl-2 text-[11px] text-ink-3">
+                {s.parts.map((p) => (
+                  <Fragment key={p.purpose}>
+                    <span className="truncate">{p.purpose}</span>
+                    <span className="tabular-nums">{usd(p.usd)}</span>
+                  </Fragment>
+                ))}
+                {s.untracked > 0.0001 && (
+                  <Fragment>
+                    <span className="truncate">ohne Aufschlüsselung</span>
+                    <span className="tabular-nums">{usd(s.untracked)}</span>
+                  </Fragment>
+                )}
+              </div>
+            )}
           </div>
         ))}
+        {!r.bySession.length && <div className="py-2 text-ink-3">Noch kein Verbrauch.</div>}
       </div>
 
-      {r.byDay.length > 0 && (
-        <>
-          <h3 className={H2}>Nach Tag</h3>
-          <div className="divide-y divide-line rounded-xl border border-line bg-surface text-[13px]">
-            {r.byDay.map((d) => (
-              <div key={d.day} className="flex px-4 py-2">
-                <span>{new Date(d.day).toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "long" })}</span>
-                <span className="ml-auto tabular-nums">{usd(d.usd)}</span>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
-
-      <div className="mt-6 space-y-1 text-[12px] text-ink-3">
-        <p>Das tatsächliche Guthaben siehst du bei den Anbietern:</p>
+      <div className="mt-2 flex gap-3 border-t border-line pt-2 text-[11px] text-ink-3">
         <a href="https://console.anthropic.com/settings/billing" target="_blank" rel="noreferrer" className="flex items-center gap-1 hover:text-ink">
-          Anthropic – Plans & Billing <ExternalLink size={11} />
+          Anthropic-Guthaben <ExternalLink size={10} />
         </a>
         <a href="https://console.deepgram.com" target="_blank" rel="noreferrer" className="flex items-center gap-1 hover:text-ink">
-          Deepgram – Usage <ExternalLink size={11} />
+          Deepgram <ExternalLink size={10} />
         </a>
       </div>
-    </>
+    </div>
   );
 }
 

@@ -304,7 +304,7 @@ export interface UsageReport {
   byService: { service: string; model: string; unit: string; quantity: number; usd: number }[];
   byPurpose: { purpose: string; usd: number; calls: number }[];
   byDay: { day: string; usd: number }[];
-  bySession: { id: string; title: string; usd: number; untracked: number; exists: boolean }[];
+  bySession: { id: string; title: string; usd: number; untracked: number; exists: boolean; parts: { purpose: string; usd: number }[] }[];
 }
 
 export function usageReport(): UsageReport {
@@ -318,13 +318,18 @@ export function usageReport(): UsageReport {
   const tracked = new Map(
     (d.prepare("SELECT session_id id, MAX(session_title) title, SUM(usd) usd FROM usage GROUP BY session_id").all() as { id: string; title: string; usd: number }[]).map((r) => [r.id, r]),
   );
+  const parts = new Map<string, { purpose: string; usd: number }[]>();
+  for (const r of d.prepare("SELECT session_id id, purpose, SUM(usd) usd FROM usage GROUP BY session_id, purpose ORDER BY usd DESC").all() as { id: string; purpose: string; usd: number }[]) {
+    if (!parts.has(r.id)) parts.set(r.id, []);
+    parts.get(r.id)!.push({ purpose: r.purpose, usd: r.usd });
+  }
   const sessions = d.prepare("SELECT id, title, cost_usd FROM sessions WHERE source != 'demo'").all() as { id: string; title: string; cost_usd: number }[];
   const bySession: UsageReport["bySession"] = sessions.map((s) => {
     const t = tracked.get(s.id)?.usd ?? 0;
     tracked.delete(s.id);
-    return { id: s.id, title: s.title, usd: Math.max(t, s.cost_usd), untracked: Math.max(0, s.cost_usd - t), exists: true };
+    return { id: s.id, title: s.title, usd: Math.max(t, s.cost_usd), untracked: Math.max(0, s.cost_usd - t), exists: true, parts: parts.get(s.id) ?? [] };
   });
-  for (const t of tracked.values()) bySession.push({ id: t.id, title: t.title, usd: t.usd, untracked: 0, exists: false });
+  for (const t of tracked.values()) bySession.push({ id: t.id, title: t.title, usd: t.usd, untracked: 0, exists: false, parts: parts.get(t.id) ?? [] });
   bySession.sort((a, b) => b.usd - a.usd);
   const untracked = bySession.reduce((n, s) => n + s.untracked, 0);
   if (untracked > 0.0001) byService.push({ service: "Ohne Aufschlüsselung", model: "vor Einführung der Verbrauchsansicht", unit: "", quantity: 0, usd: untracked });
