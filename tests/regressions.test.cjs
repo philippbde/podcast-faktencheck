@@ -818,7 +818,7 @@ test('legacy follow requests cannot start work; the individual endpoint enforces
   } });
   ergoEpisode(snap);
   snap.contexts = [{ ...group, at: 7460, text: 'Einführung' }, { ...group, at: 7550, text: 'Spätere Erläuterung' }];
-  const mocks = { '@/lib/db': { getSnapshot: () => snap }, '@/lib/pipeline': api, '@/lib/settings': { claudeReady: () => true } };
+  const mocks = { '@/lib/tree': tree, '@/lib/db': { getSnapshot: () => snap, applyAndPublish: (_sid, op) => Object.assign(snap, tree.applyOp(snap, op)) }, '@/lib/pipeline': api, '@/lib/settings': { claudeReady: () => true } };
   const topicRoute = load('app/api/sessions/[id]/topics/[topicId]/check/route.ts', mocks, { Response });
   const claimRoute = load('app/api/sessions/[id]/claims/[claimId]/check/route.ts', mocks, { Response });
   const post = (route, params, body) => route.POST(new Request('https://app.test/', { method: 'POST', body: JSON.stringify(body) }),
@@ -826,6 +826,13 @@ test('legacy follow requests cannot start work; the individual endpoint enforces
   assert.equal((await post(topicRoute, { topicId: 'ai' }, { follow: true })).status, 400);
   const target = { claimId: 'c_k4j2jnd2' };
   assert.equal((await post(claimRoute, target, { through: 7500 })).status, 400);
+  assert.deepEqual(calls, []);
+  const central = snap.claims.find(c => c.id === 'c_owclkaav');
+  central.segmentId = 'opening';
+  snap.segments.push({ id: 'opening', text: central.quote });
+  assert.equal((await post(topicRoute, { topicId: 'ai' }, { centralClaimId: central.id, subject: group, through: 7460 })).status, 200);
+  assert.equal(snap.contexts.at(-1).centralClaimId, central.id);
+  assert.equal((await post(topicRoute, { topicId: 'ai' }, { centralClaimId: 'same-name', subject: group })).status, 400);
   assert.deepEqual(calls, []);
   assert.equal((await post(claimRoute, target, { openOnly: true, through: 7530 })).status, 200);
   await flush();

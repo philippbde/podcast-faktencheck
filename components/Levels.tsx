@@ -473,25 +473,52 @@ function ClaimRows({ s, members, centralId, through }: { s: Snapshot; members: C
   );
 }
 
+const tickerAnchor = (card: TickerCard) => "ticker-" + encodeURIComponent(JSON.stringify([card.ownerId, card.researchGroup]));
+
 function SubjectCard({ s, card, through, pinned = false }: { s: Snapshot; card: TickerCard; through?: number; pinned?: boolean }) {
+  const notify = useStore(x => x.notify);
   const done = card.members.filter(hasResult).length;
   const pending = card.members.filter(c => c.verdict === "pending").length;
-  const rows = card.central ? [card.central, ...card.members.filter(c => c !== card.central)] : card.members;
   const link = card.researchGroup ? paths.aspect(s.session.id, card.ownerId) : paths.topic(s.session.id, card.topicId);
-  return <article className={pinned
-    ? "sticky top-[var(--hdr,110px)] z-20 max-h-[50dvh] overflow-y-auto rounded-xl border border-accent/35 bg-surface p-4 shadow-sm"
-    : "rounded-xl border border-line bg-surface p-4"}>
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div>
-        {pinned && <p className="text-xs text-ink-3">Aktuell im Gespräch</p>}
-        <Link href={link} className="text-base font-semibold hover:underline">{card.title}</Link>
+  async function chooseClaim(centralClaimId: string) {
+    const response = await fetch(`/api/sessions/${s.session.id}/topics/${card.topicId}/check`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ centralClaimId, subject: { ownerId: card.ownerId, researchGroup: card.researchGroup }, through }),
+    });
+    if (!response.ok) notify((await response.json()).error || "Themenaussage konnte nicht gewählt werden.");
+  }
+  return <article id={tickerAnchor(card)} className="scroll-mt-[calc(var(--hdr,110px)+180px)] rounded-xl border border-line bg-surface">
+    <div className={pinned ? "sticky top-[var(--hdr,110px)] z-20 max-h-[45dvh] overflow-y-auto rounded-t-xl border-b border-line bg-surface p-4 shadow-sm" : "border-b border-line p-4"}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          {pinned && <p className="text-xs text-ink-3">Aktuell im Gespräch</p>}
+          <Link href={link} className="text-base font-semibold hover:underline">{card.title}</Link>
+        </div>
+        <TopicCheck s={s} topicId={card.topicId} subject={card} members={card.members} through={through} />
       </div>
-      <TopicCheck s={s} topicId={card.topicId} subject={card} members={card.members} through={through} />
+      <h3 className="mt-2 text-xs font-semibold text-ink-2">Kontext aus dem Gespräch</h3>
+      <p className="text-sm text-ink-2">{card.context || "Für diesen Gesprächsgegenstand liegt noch keine Beschreibung vor."}</p>
+      {card.central ? <div className="mt-2 border-l-2 border-accent pl-3">
+        <h3 className="text-xs font-semibold">Themenaussage</h3>
+        <p className="text-sm">{card.central.text}</p>
+        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+          <VerdictBadge v={card.central.verdict} /><TimeButton t={card.central.start} />
+          {s.session.source !== "demo" && card.central.verdict !== "pending" && <button className="rounded-full border border-line px-2 py-1" onClick={() => void requestCheck(s.session.id, card.central!.id, notify, { through })}>
+            {hasResult(card.central) ? "Themenaussage erneut prüfen" : "Themenaussage prüfen"}
+          </button>}
+        </div>
+        {findingOf(card.central) && <p className="mt-1 text-xs text-ink-2">{findingOf(card.central)}</p>}
+      </div> : <p className="mt-2 text-xs text-ink-3">Noch keine ausdrückliche Themenaussage zugeordnet.</p>}
+      {s.session.source !== "demo" && <label className="mt-2 block text-xs text-ink-3">
+        Themenaussage auswählen
+        <select aria-label={`Themenaussage für ${card.title}`} value={card.central?.id || ""} onChange={event => void chooseClaim(event.target.value)} className="ml-2 max-w-full rounded border border-line bg-surface px-2 py-1 text-ink">
+          <option value="">Keine Zuordnung</option>
+          {card.members.filter(c => centralClaim(s, card, c.id)).map(c => <option key={c.id} value={c.id}>{c.text}</option>)}
+        </select>
+      </label>}
+      <p className="mt-2 text-xs text-ink-3">{done} von {card.members.length} Aussagen geprüft · {pending} in Prüfung · {card.members.filter(isOpenClaim).length} offen</p>
     </div>
-    <h3 className="mt-2 text-xs font-semibold text-ink-2">Kontext aus dem Gespräch</h3>
-    <p className="text-sm text-ink-2">{card.context || "Für diesen Gesprächsgegenstand liegt noch keine Beschreibung vor."}</p>
-    <p className="my-2 border-t border-line pt-2 text-xs text-ink-3">{done} von {card.members.length} Aussagen geprüft · {pending} in Prüfung · {card.members.filter(isOpenClaim).length} offen</p>
-    <ClaimRows s={s} members={rows} centralId={card.central?.id} through={through} />
+    <div className="p-4"><ClaimRows s={s} members={card.members} centralId={card.central?.id} through={through} /></div>
   </article>;
 }
 
@@ -916,6 +943,11 @@ function ConversationTicker({ s, playback = false }: { s: Snapshot; playback?: b
   const essential = useStore(x => x.essentialFactsOnly);
   const notify = useStore(x => x.notify);
   const { current, history } = tickerAt(s, filter, essential, sort, playback ? time : Infinity);
+  const allCards = [...(current ? [current] : []), ...history];
+  const jumpTo = (key: string) => {
+    setLimit(history.length);
+    requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById(key)?.scrollIntoView({ behavior: "smooth", block: "start" })));
+  };
   const lastText = !playback && [s.segments.at(-1)?.text, s.interim?.text].filter(Boolean).join(" ");
   return <section className="mb-6 space-y-3" aria-label={playback ? "Live zur Wiedergabe" : "Live-Ticker"}>
     <div className="flex flex-wrap items-center gap-3">
@@ -924,6 +956,15 @@ function ConversationTicker({ s, playback = false }: { s: Snapshot; playback?: b
       {s.session.source !== "demo" && <span className="ml-auto flex items-center gap-2 text-xs text-ink-3">
         Automatisch prüfen <CheckLevelPicker compact onSaved={notify} throttledSessionId={s.session.throttle === "on" ? s.session.id : undefined} />
       </span>}
+    </div>
+    <div className="flex flex-wrap items-center gap-2">
+      {current && <button className="rounded-full border border-line px-3 py-1 text-xs" onClick={() => jumpTo(tickerAnchor(current))}>Zum aktuellen Thema</button>}
+      <label className="text-xs text-ink-3">Zu Thema springen
+        <select aria-label="Zu Thema im Ticker springen" value="" onChange={event => jumpTo(event.target.value)} className="ml-2 max-w-full rounded border border-line bg-surface px-2 py-1 text-ink">
+          <option value="">Thema wählen …</option>
+          {allCards.map(card => <option key={tickerAnchor(card)} value={tickerAnchor(card)}>{card.title}</option>)}
+        </select>
+      </label>
     </div>
     {current && <SubjectCard key={JSON.stringify([current.ownerId, current.researchGroup])} s={s} card={current} through={playback ? time : undefined} pinned />}
     {history.slice(0, limit).map(card => <SubjectCard key={JSON.stringify([card.ownerId, card.researchGroup])} s={s} card={card} through={playback ? time : undefined} />)}
