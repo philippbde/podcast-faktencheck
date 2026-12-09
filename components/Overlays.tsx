@@ -1,44 +1,55 @@
 "use client";
 import { Activity as ActivityIcon, BookOpen, Check, Ear, ExternalLink, ListTree, Loader2, Merge, Receipt, Search, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useStore } from "@/lib/store";
 import type { Activity } from "@/lib/pipeline";
 import type { UsageReport } from "@/lib/db";
 
+type Tab = "usage" | "activity" | "speakers" | "context";
+const TAB_LABEL: Record<Tab, string> = { activity: "Aktivität", usage: "Verbrauch", context: "Kontext", speakers: "Sprecher" };
+
 /**
- * Overlays statt eigener Seiten: Die Folge (und damit eine laufende Aufnahme) bleibt darunter
- * geöffnet. Esc oder Klick daneben schließt.
+ * Kleines Fenster direkt am jeweiligen Knopf (wie ein Einstellungs-Popover). Muss in einem
+ * `relative`-Container neben dem Knopf stehen. Nichts wird abgedunkelt oder blockiert; Esc, das X
+ * oder ein Klick außerhalb klappt es zu.
  */
-export function Overlays() {
-  const overlay = useStore((x) => x.overlay);
+export function Overlays({ id, align = "right" }: { id: Tab; align?: "left" | "right" }) {
+  const open = useStore((x) => x.overlay === id);
   const setOverlay = useStore((x) => x.setOverlay);
+  const ref = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (!overlay) return;
+    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       // vor allen anderen Esc-Handlern (Ebene hoch, Transkript) abfangen
       e.stopImmediatePropagation();
       setOverlay(null);
     };
+    const onDown = (e: MouseEvent) => {
+      // Klicks im Fenster oder auf den zugehörigen Knopf (gleicher Container) nicht abfangen
+      if (ref.current?.parentElement?.contains(e.target as Node)) return;
+      setOverlay(null);
+    };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [overlay, setOverlay]);
-  if (!overlay) return null;
+    window.addEventListener("mousedown", onDown);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("mousedown", onDown);
+    };
+  }, [open, setOverlay]);
+  if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-4 backdrop-blur-[2px] sm:p-10" onClick={() => setOverlay(null)}>
-      <div
-        role="dialog"
-        aria-modal="true"
-        className="relative w-full max-w-xl rounded-2xl border border-line bg-bg p-5 shadow-2xl sm:p-7"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <button onClick={() => setOverlay(null)} className="absolute top-4 right-4 rounded-full p-1.5 text-ink-3 hover:bg-surface-2 hover:text-ink" title="Schließen (Esc)">
-          <X size={16} />
-        </button>
-        {overlay === "usage" ? <UsageView /> : overlay === "speakers" ? <SpeakersView /> : overlay === "context" ? <ContextView /> : <ActivityView />}
-      </div>
-    </div>
+    <section
+      ref={ref}
+      aria-label={TAB_LABEL[id]}
+      className={`absolute top-full z-50 mt-2 max-h-[70vh] w-[min(26rem,calc(100vw-2rem))] cursor-auto overflow-y-auto rounded-2xl border border-line bg-bg p-4 text-left text-ink shadow-xl ${align === "right" ? "right-0" : "left-0"}`}
+    >
+      <button onClick={() => setOverlay(null)} className="absolute top-2.5 right-2.5 rounded-full p-1.5 text-ink-3 hover:bg-surface-2 hover:text-ink" title="Schließen (Esc)">
+        <X size={14} />
+      </button>
+      {id === "usage" ? <UsageView /> : id === "speakers" ? <SpeakersView /> : id === "context" ? <ContextView /> : <ActivityView />}
+    </section>
   );
 }
 
@@ -48,10 +59,12 @@ export function HomeButtons() {
   return (
     <>
       <ActivityButton />
-      <button onClick={() => setOverlay("usage")} className="rounded-full p-2.5 text-ink-3 hover:bg-surface-2 hover:text-ink" title="Verbrauch">
-        <Receipt size={18} />
-      </button>
-      <Overlays />
+      <div className="relative">
+        <button onClick={() => setOverlay("usage")} className="rounded-full p-2.5 text-ink-3 hover:bg-surface-2 hover:text-ink" title="Verbrauch">
+          <Receipt size={18} />
+        </button>
+        <Overlays id="usage" />
+      </div>
     </>
   );
 }
@@ -87,6 +100,7 @@ export function ActivityButton() {
   const idle = !listening && !analyzing && !researching;
   const parts = [listening && "hört zu", analyzing && "gliedert", researching && `recherchiert (${researching})`].filter(Boolean).join(", ");
   return (
+    <div className="relative">
     <button
       onClick={() => setOverlay("activity")}
       className="flex items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1.5 text-xs text-ink-3 hover:border-ink-3 hover:text-ink"
@@ -108,6 +122,8 @@ export function ActivityButton() {
       )}
       <span className="hidden xl:inline">{idle ? "Aktivität" : parts}</span>
     </button>
+    <Overlays id="activity" />
+    </div>
   );
 }
 

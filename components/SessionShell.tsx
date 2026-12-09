@@ -263,7 +263,6 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
 
       <CommandPalette s={snap} />
       <Notices />
-      <Overlays />
     </div>
   );
 }
@@ -362,6 +361,7 @@ function ContextButton({ s }: { s: Snapshot }) {
   const st = s.session.contextStatus;
   const has = !!s.session.contextDossier || !!s.session.contextNotes;
   return (
+    <div className="relative">
     <button
       onClick={() => setOverlay("context")}
       className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs ${has ? "border-accent/40 text-accent" : "border-line text-ink-3"} bg-surface hover:border-ink-3 hover:text-ink`}
@@ -370,5 +370,7 @@ function ContextButton({ s }: { s: Snapshot }) {
       {st === "running" ? <Loader2 size={14} className="animate-spin" /> : <BookOpen size={14} />}
       <span className="hidden xl:inline">{st === "running" ? "Recherchiere …" : has ? "Kontext" : "Kontext hinzufügen"}</span>
     </button>
+    <Overlays id="context" />
+    </div>
   );
 }

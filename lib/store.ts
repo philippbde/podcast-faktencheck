@@ -29,7 +29,7 @@ interface State {
   /** Ansicht der Folgenseite; null = automatisch (live, solange die Folge läuft) */
   view: "live" | "browse" | null;
   setView(v: "live" | "browse"): void;
-  /** Offenes Overlay */
+  /** Offener Aufklapp-Tab unter der Kopfleiste (erneuter Aufruf mit demselben Wert klappt ihn zu) */
   overlay: "usage" | "activity" | "speakers" | "context" | null;
   setOverlay(o: "usage" | "activity" | "speakers" | "context" | null): void;
 
@@ -69,7 +69,7 @@ export const useStore = create<State>((set, get) => ({
   view: null,
   setView: (view) => set({ view }),
   overlay: null,
-  setOverlay: (overlay) => set({ overlay }),
+  setOverlay: (overlay) => set((st) => ({ overlay: st.overlay === overlay ? null : overlay })),
 
   setSnapshot: (snap) => {
     // Vorhandenes in zeitlicher Reihenfolge als Ausgangsstand übernehmen (ältere Einträge zuerst)

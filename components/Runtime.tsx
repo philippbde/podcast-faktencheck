@@ -1,4 +1,5 @@
 "use client";
+import { Overlays } from "./Overlays";
 import { AlertTriangle, Gauge, Loader2, Mic, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "@/lib/store";
@@ -15,9 +16,12 @@ export function SessionRuntime({ s }: { s: Snapshot }) {
       {session.source === "live" && <LiveCapture s={s} />}
       <Status s={s} />
       {session.throttle === "on" && <ThrottleNotice id={session.id} />}
-      <button onClick={() => useStore.getState().setOverlay("usage")} className="ml-auto text-[11px] text-ink-3 tabular-nums hover:text-ink hover:underline" title="Geschätzte API-Kosten dieser Folge – Klick für die Aufschlüsselung">
+      <div className="relative ml-auto">
+      <button onClick={() => useStore.getState().setOverlay("usage")} className=" text-[11px] text-ink-3 tabular-nums hover:text-ink hover:underline" title="Geschätzte API-Kosten dieser Folge – Klick für die Aufschlüsselung">
         ≈ {session.costUsd.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} $
       </button>
+      <Overlays id="usage" />
+      </div>
     </div>
   );
 }
