@@ -8,6 +8,7 @@ interface Pub {
   deepgram: string | null;
   autoCheckThreshold: number;
   checkQuality: "fast" | "thorough";
+  useSubscription: boolean;
   errors?: Record<string, string>;
 }
 
@@ -17,6 +18,7 @@ export default function SettingsPage() {
   const [deepgramKey, setD] = useState("");
   const [levelMsg, setLevelMsg] = useState("");
   const [quality, setQ] = useState<"fast" | "thorough">("fast");
+  const [sub, setSub] = useState(true);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
 
@@ -26,6 +28,7 @@ export default function SettingsPage() {
       .then((p: Pub) => {
         setPub(p);
         setQ(p.checkQuality);
+        setSub(p.useSubscription);
       });
   }, []);
 
@@ -36,10 +39,11 @@ export default function SettingsPage() {
     const res = await fetch("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ anthropicKey, deepgramKey, checkQuality: quality }),
+      body: JSON.stringify({ anthropicKey, deepgramKey, checkQuality: quality, useSubscription: sub }),
     });
     const p: Pub = await res.json();
     setPub(p);
+    setSub(p.useSubscription);
     setBusy(false);
     if (!p.errors?.anthropic) setA("");
     if (!p.errors?.deepgram) setD("");
@@ -52,11 +56,11 @@ export default function SettingsPage() {
         <ArrowLeft size={14} /> Zurück
       </a>
       <h1 className="text-2xl font-semibold">Einstellungen</h1>
-      <p className="mt-1 text-sm text-ink-2">Die Schlüssel bleiben auf diesem Mac (Datei data/settings.json) und werden nur an Anthropic bzw. Deepgram gesendet.</p>
+      <p className="mt-1 text-sm text-ink-2">Die Schlüssel bleiben auf diesem Mac (Datei data/settings.json) und werden nur an Anthropic bzw. Deepgram gesendet. Claude läuft standardmäßig über dein Abo, dafür braucht es keinen Anthropic-Key.</p>
 
       <form onSubmit={save} className="mt-8 space-y-6">
         <KeyField
-          label="Anthropic (Claude) – Gliederung & Faktencheck"
+          label="Anthropic-API-Key (optional) – nur als Ausweichweg"
           status={pub?.anthropic}
           error={pub?.errors?.anthropic}
           value={anthropicKey}
@@ -65,7 +69,7 @@ export default function SettingsPage() {
           help={
             <>
               Unter <Ext href="https://console.anthropic.com/settings/keys">console.anthropic.com → API Keys</Ext> einen Schlüssel erstellen. Das ist ein eigenes Konto, getrennt vom
-              Claude-Abo, und braucht etwas Guthaben (Billing).
+              Claude-Abo, und braucht etwas Guthaben (Billing). Nur nötig, wenn das Abo aus ist oder sein Limit erreicht hat.
             </>
           }
         />
@@ -111,7 +115,21 @@ export default function SettingsPage() {
               </button>
             ))}
           </div>
-          <p className="mt-1.5 text-xs text-ink-3">Transkription (Deepgram) und Gliederung (Claude Haiku) kosten zusammen unter 1 Cent pro Podcast-Minute – die Prüfungen machen den Großteil aus.</p>
+          <p className="mt-1.5 text-xs text-ink-3">Über das Abo kostet das nichts extra. Die Preise gelten nur, wenn über den API-Key abgerechnet wird. Transkription (Deepgram) kostet unter 1 Cent pro Podcast-Minute.</p>
+        </div>
+
+        <div>
+          <label className="flex cursor-pointer items-start gap-3">
+            <input type="checkbox" checked={sub} onChange={(e) => setSub(e.target.checked)} className="mt-0.5 size-4 accent-accent" />
+            <span>
+              <span className="block text-[13px] font-semibold">Alles über das Claude-Abo (empfohlen)</span>
+              <span className="block text-xs text-ink-3">
+                Gliederung, Faktenchecks und Recherche laufen über Claude Code auf diesem Mac und zählen gegen die Limits deines Abos statt gegen das API-Guthaben. Ist
+                ein API-Key hinterlegt, springt die App bei erreichtem Abo-Limit automatisch auf die API um.
+              </span>
+            </span>
+          </label>
+          {pub?.errors?.subscription && <p className="mt-1.5 text-xs text-bad">{pub.errors.subscription}</p>}
         </div>
 
         <button disabled={busy} className="inline-flex items-center gap-2 rounded-full bg-ink px-5 py-2.5 text-[13px] font-medium text-bg disabled:opacity-50">

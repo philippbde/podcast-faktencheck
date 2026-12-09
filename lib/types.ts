@@ -60,9 +60,19 @@ export interface Speaker {
   guess?: string | null;
 }
 
+/** clip = eingespielter O-Ton (Ausschnitt aus Anhörung, Interview, Rede …), nicht von den Gesprächspartnern gesprochen */
+export type SegmentKind = "conversation" | "advertisement" | "disclaimer" | "clip";
+
 export interface Segment {
+  kind?: SegmentKind;
+  /** Bei Einspielern: wer zu hören ist (z. B. „Jensen Huang“), sonst leer */
+  quoted?: string;
   id: string;
   speakerId: string;
+  /** Ursprüngliche erkannte Stimme; bleibt beim Zusammenlegen erhalten. */
+  sourceSpeakerId?: string;
+  /** Vom Nutzer für diesen Absatz festgelegte Person; hat Vorrang vor der Erkennung. */
+  manualSpeakerId?: string;
   start: number;
   end: number;
   text: string;
@@ -89,6 +99,10 @@ export interface Claim {
   text: string;
   quote: string;
   speakerId: string;
+  /** Ursprüngliche erkannte Stimme; bleibt beim Zusammenlegen erhalten. */
+  sourceSpeakerId?: string;
+  /** Folgt der Nutzer-Zuordnung des Absatzes, aus dem der Fakt stammt. */
+  manualSpeakerId?: string;
   start: number;
   segmentId: string | null;
   type: ClaimType;
@@ -100,12 +114,17 @@ export interface Claim {
   finding: string;
   sources: Source[];
   checkedAt: string | null;
+  /** Einwand oder Gegenquelle des Nutzers; fließt in die nächste Prüfung ein. */
+  userNote?: string;
+  /** Vom Nutzer im Transkript markiert statt automatisch erkannt. */
+  byUser?: boolean;
   position: number;
 }
 
 export interface Snapshot {
   session: Session;
   speakers: Speaker[];
+  mergedSpeakers?: Speaker[];
   segments: Segment[];
   topics: Topic[];
   aspects: Aspect[];
@@ -117,7 +136,9 @@ export interface Snapshot {
 }
 
 export type Op =
+  | { type: "claim_note"; claimId: string; note: string }
   | { type: "add_segment"; segment: Segment }
+  | { type: "segment_kind"; id: string; kind: SegmentKind; quoted?: string }
   | { type: "add_topic"; topic: Topic }
   | { type: "add_aspect"; aspect: Aspect }
   | { type: "add_claim"; claim: Claim }
@@ -138,6 +159,9 @@ export type Op =
   | { type: "rename_speaker"; id: string; name: string }
   /** Mehrere erkannte Stimmen sind dieselbe Person */
   | { type: "merge_speakers"; from: string[]; into: string }
+  | { type: "unmerge_speaker"; id: string }
+  /** Einen einzelnen Absatz (samt seiner Fakten) einer Person zuordnen; null = wieder der Erkennung folgen */
+  | { type: "set_segment_speaker"; segmentId: string; speakerId: string | null }
   | { type: "add_speaker"; speaker: Speaker }
   | { type: "speaker_guess"; id: string; guess: string | null }
   | { type: "interim"; text: string; speakerId: string | null }

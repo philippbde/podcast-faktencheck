@@ -1,6 +1,6 @@
 "use client";
 import { Overlays } from "./Overlays";
-import { ChevronDown, ChevronRight, Command, Filter as FilterIcon, Pencil, Search } from "lucide-react";
+import { ChevronDown, ChevronRight, Command, Filter as FilterIcon, RefreshCw, Pencil, Search } from "lucide-react";
 import { useParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Snapshot } from "@/lib/types";
@@ -148,7 +148,7 @@ export function FilterBar({ s }: { s: Snapshot }) {
     ["open", "Offen"],
   ];
   const st = stats(s.claims.map((c) => c.verdict));
-  const count = { all: st.total, problems: st.bad + st.warn, open: s.claims.filter((c) => ["unchecked", "pending", "unsupported"].includes(c.verdict)).length };
+  const count = { all: st.total, problems: st.bad + st.warn, open: s.claims.filter((c) => ["unchecked", "pending"].includes(c.verdict)).length };
   return (
     <div className="flex flex-wrap items-center gap-2">
       <FilterIcon size={14} className="text-ink-3" />
@@ -165,7 +165,7 @@ export function FilterBar({ s }: { s: Snapshot }) {
           </button>
         ))}
       </div>
-      <div className="flex rounded-full border border-line bg-surface p-0.5" role="radiogroup" aria-label="Sprecher">
+      <div className="flex max-w-full flex-wrap items-center rounded-2xl border border-line bg-surface p-0.5" role="radiogroup" aria-label="Sprecher">
         <button
           role="radio"
           aria-checked={!filter.speakerId}
@@ -186,6 +186,7 @@ export function FilterBar({ s }: { s: Snapshot }) {
             {speakerName(s, sp.id)}
           </button>
         ))}
+        <ReassignSpeakersButton s={s} />
         <span className="relative">
         <button
           onClick={() => useStore.getState().setOverlay("speakers")}
@@ -286,7 +287,7 @@ export function CommandPalette({ s }: { s: Snapshot }) {
               if (e.key === "Escape") setPalette(false);
             }}
             placeholder="Thema, Aspekt oder Fakt suchen …"
-            className="h-12 flex-1 bg-transparent text-[15px] outline-none placeholder:text-ink-3"
+            className="h-12 min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-ink-3"
           />
           <kbd className="rounded border border-line px-1.5 py-0.5 text-[10px] text-ink-3">Esc</kbd>
         </div>
@@ -319,10 +320,11 @@ export function PaletteHint() {
   return (
     <button
       onClick={() => setPalette(true)}
-      className="hidden items-center gap-2 rounded-full border border-line bg-surface px-3 py-1.5 text-xs text-ink-3 hover:text-ink sm:flex"
+      aria-label="Suchen"
+      className="flex shrink-0 items-center gap-2 rounded-full border border-line bg-surface px-3 py-1.5 text-xs text-ink-3 hover:text-ink"
     >
-      <Search size={13} /> Suchen
-      <kbd className="inline-flex items-center rounded border border-line px-1 text-[10px]">
+      <Search size={13} /> <span className="hidden sm:inline">Suchen</span>
+      <kbd className="hidden items-center rounded border border-line px-1 text-[10px] sm:inline-flex">
         <Command size={10} />K
       </kbd>
     </button>
@@ -346,4 +348,29 @@ export function Notices() {
       ))}
     </div>
   );
+}
+
+
+function ReassignSpeakersButton({ s }: { s: Snapshot }) {
+  const [busy, setBusy] = useState(false);
+  const notify = useStore((x) => x.notify);
+  return <button
+    type="button"
+    disabled={busy || !s.segments.length}
+    title={busy ? "Sprecher werden neu zugeordnet …" : "Sprecher anhand des bisherigen Gesprächs neu zuordnen"}
+    aria-label="Sprecher neu zuordnen"
+    aria-busy={busy}
+    className="rounded-full px-2 py-1 text-ink-3 hover:bg-surface-2 hover:text-ink disabled:opacity-50"
+    onClick={async () => {
+      setBusy(true);
+      try {
+        const response = await fetch(`/api/sessions/${s.session.id}/speakers`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "reassign" }),
+        });
+        if (!response.ok) throw new Error(await response.text());
+        notify("Sprecherzuordnung geprüft. Zuordnungen lassen sich unter Sprecher bearbeiten lösen.");
+      } catch (e) { notify(e instanceof Error ? e.message : "Zuordnung fehlgeschlagen."); }
+      finally { setBusy(false); }
+    }}
+  ><RefreshCw size={12} className={busy ? "animate-spin" : ""} /></button>;
 }

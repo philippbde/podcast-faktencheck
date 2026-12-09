@@ -1,0 +1,531 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const ts = require('typescript');
+
+// Load the real TypeScript with isolated dependencies; never touch local data or APIs.
+function load(file, mocks, extra = {}) {
+  const context = {
+    exports: {}, Error, AbortController, URLSearchParams, console,
+    setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
+    require: (name) => Object.hasOwn(mocks, name) ? mocks[name] : require(name),
+    ...extra,
+  };
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+  }).outputText, context, { filename: file });
+  return context.exports;
+}
+const flush = () => new Promise(setImmediate);
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((a, b) => { resolve = a; reject = b; });
+  return { promise, resolve, reject };
+}
+const snapshot = () => ({
+  session: { id: 's', source: 'episode', audioUrl: 'https://example.test/a.mp3', mode: 'complete',
+    status: 'idle', throttle: '', costUsd: 0, title: 'Test', createdAt: '2026-01-01' },
+  segments: [], speakers: [], topics: [{ id: 't', title: 'Test' }], aspects: [],
+  claims: [{ id: 'c', text: 'Test', quote: 'Test', start: 0, verdict: 'unchecked', checkworthiness: .8, type: 'statistic' }],
+});
+const emptyAnalysis = { new_topics: [], new_aspects: [], claims: [], renames: [], summaries: [],
+  move_aspects: [], merge_topics: [], speaker_names: [], speaker_matches: [] };
+function claude(create) {
+  class SDK { constructor() { this.beta = { messages: { create } }; } }
+  return load('lib/claude.ts', {
+    '@anthropic-ai/sdk': SDK,
+    '@anthropic-ai/sdk/helpers/beta/zod': { betaZodOutputFormat: () => ({}) },
+    './settings': { getSettings: () => ({ anthropicKey: 'mock', checkQuality: 'fast' }) },
+    './tree': { fmtTime: String, speakerRun: () => '' },
+    './limits': { recordingFetch: undefined },
+    './claude-cli': { runClaudeCli: () => { throw new Error('CLI im Test nicht erwartet'); }, CliError: Error },
+  });
+}
+const verdict = { type: 'tool_use', name: 'submit_verdict', id: 'v',
+  input: { verdict: 'true', confidence: .9, finding: 'Test', reasoning: 'Test', sources: [] } };
+function response(content, searches = 0, stop_reason = 'tool_use') {
+  return { content, stop_reason, model: 'claude-sonnet-5-5',
+    usage: { input_tokens: 100, output_tokens: 50, server_tool_use: { web_search_requests: searches } } };
+}
+
+test('rejects a second verdict without research and retains both rounds of costs', async () => {
+  let calls = 0;
+  const api = claude(async () => { calls++; return response([verdict]); });
+  await assert.rejects(api.checkClaim(snapshot(), 'c'), (e) => {
+    assert.match(e.message, /ohne Webrecherche/);
+    assert.equal(e.cost.length, 2);
+    return true;
+  });
+  assert.equal(calls, 2);
+});
+
+test('accepts a verdict after research following the reminder', async () => {
+  let calls = 0;
+  const api = claude(async () => response([verdict], calls++ ? 1 : 0));
+  const result = await api.checkClaim(snapshot(), 'c');
+  assert.equal(result.result.verdict, 'true');
+  assert.equal(result.cost.length, 2);
+});
+
+for (const kind of ['check', 'research']) {
+  test(`${kind} preserves prior usage and error identity when a later request fails`, async () => {
+    let calls = 0;
+    const failure = new Error('API unavailable');
+    const api = claude(async () => {
+      if (calls++) throw failure;
+      return response([], 1, 'pause_turn');
+    });
+    await assert.rejects(kind === 'check' ? api.checkClaim(snapshot(), 'c') : api.researchContext(snapshot(), 'notes'), (e) => {
+      assert.equal(e, failure);
+      assert.equal(e.cost.length, 1);
+      assert.ok(e.cost[0].tokensUsd > 0);
+      assert.equal(e.cost[0].searchUsd, .01);
+      return true;
+    });
+  });
+}
+
+test('aborting between research rounds prevents another request and retains usage', async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const api = claude(async (_body, options) => {
+    assert.equal(options.signal, controller.signal);
+    calls++;
+    controller.abort();
+    return response([], 1, 'pause_turn');
+  });
+  await assert.rejects(api.researchContext(snapshot(), 'notes', controller.signal), (e) => {
+    assert.equal(e.cost.length, 1);
+    return true;
+  });
+  assert.equal(calls, 1);
+});
+
+function pipeline(overrides = {}) {
+  const snap = snapshot();
+  let nextId = 0;
+  const ops = [], usage = [];
+  const api = load('lib/pipeline.ts', {
+    './claude': { friendlyError: String, analyzeChunk: async () => ({ analysis: emptyAnalysis, cost: [] }), ...overrides.claude },
+    './db': {
+      getSnapshot: () => snap,
+      applyAndPublish: (_sid, op) => {
+        ops.push(op);
+        if (op.type === 'session_meta') Object.assign(snap.session, op.patch);
+        if (op.type === 'set_check') Object.assign(snap.claims.find(c => c.id === op.claimId), op);
+        if (op.type === 'add_speaker') snap.speakers.push(op.speaker);
+        if (op.type === 'add_segment') snap.segments.push(op.segment);
+        if (op.type === 'add_claim') snap.claims.push(op.claim);
+        if (op.type === 'add_topic') snap.topics.push(op.topic);
+        if (op.type === 'add_aspect') snap.aspects.push(op.aspect);
+      },
+      recordUsage: (_sid, rows) => usage.push(...rows), claudeCostOf: () => 0,
+    },
+    './bus': { publish: () => {}, listenerCount: () => 0 },
+    './debugstats': { bootedAt: 0, statsOf: () => ({ audioChunks: 0, audioBytes: 0, calls: [], analyses: [], ops: 0, opTypes: {}, interims: 0 }), traceAnalysis() {}, traceAudio() {}, traceCall() {} },
+    './settings': { getSettings: () => ({ autoCheckThreshold: .75, checkQuality: 'fast' }) },
+    './tree': { ...load('lib/tree.ts', {}), newId: () => `seg${++nextId}` },
+    './checklevels': { stricter: t => t >= .75 ? t : t >= .6 ? .75 : .6 },
+    './deepgram': { DEEPGRAM_USD_PER_MIN: { prerecorded: 0 },
+      transcribeUrl: async () => ({ segments: [{ speaker: 0, start: 0, end: 240, text: 'Test' }], duration: 240 }),
+      ...overrides.deepgram },
+  });
+  return { api, snap, ops, usage };
+}
+
+test('reconnecting during final analysis keeps the session running until completion', async () => {
+  const final = deferred();
+  const { api, snap } = pipeline({ claude: { analyzeChunk: async (_s, _segs, _before, isFinal) =>
+    isFinal ? final.promise : { analysis: emptyAnalysis, cost: [] } } });
+  await api.startEpisode('s');
+  await flush();
+  assert.equal(snap.session.progress, 'Abschluss-Durchlauf …');
+  assert.ok(api.runnerOf('s'));
+  api.recoverStale('s');
+  assert.equal(snap.session.status, 'running');
+  final.resolve({ analysis: emptyAnalysis, cost: [] });
+  await flush();
+  assert.equal(snap.session.status, 'done');
+  assert.equal(api.runnerOf('s'), undefined);
+});
+
+test('cancelling transcription aborts its request and ignores a late response', async () => {
+  const pending = deferred();
+  let signal;
+  const { api, ops } = pipeline({ deepgram: { transcribeUrl: (_url, s) => { signal = s; return pending.promise; } } });
+  const work = api.startEpisode('s');
+  api.cancelSession('s');
+  const count = ops.length;
+  assert.equal(signal.aborted, true);
+  pending.resolve({ segments: [{ speaker: 0, start: 0, end: 240, text: 'late' }], duration: 240 });
+  await work;
+  assert.equal(ops.length, count);
+  assert.equal(api.runnerOf('s'), undefined);
+});
+
+test('cancellation aborts checks and research, drops queued checks, and suppresses late results', async () => {
+  const checks = [], research = deferred();
+  let researchSignal;
+  const { api, snap, ops } = pipeline({ claude: {
+    checkClaim: (_s, _id, _fast, signal) => { const d = deferred(); checks.push({ ...d, signal }); return d.promise; },
+    researchContext: (_s, _notes, signal) => { researchSignal = signal; return research.promise; },
+  } });
+  snap.claims = Array.from({ length: 4 }, (_, i) => ({ ...snap.claims[0], id: `c${i}` }));
+  snap.claims.forEach(c => api.enqueueCheck('s', c.id));
+  api.startResearch('s', 'notes');
+  assert.equal(checks.length, 3);
+  api.cancelSession('s');
+  const count = ops.length;
+  assert.equal(researchSignal.aborted, true);
+  checks.forEach(c => { assert.equal(c.signal.aborted, true); c.resolve({ result: { verdict: 'true' }, cost: [] }); });
+  research.resolve({ dossier: 'late', cost: [] });
+  await flush();
+  assert.equal(checks.length, 3);
+  assert.equal(ops.length, count);
+  assert.equal(api.getActivity().checks.length, 0);
+  assert.equal(api.getActivity().research.length, 0);
+});
+
+test('cancelling final analysis aborts the request and ignores its late tree changes', async () => {
+  const final = deferred();
+  let signal;
+  const { api, ops } = pipeline({ claude: { analyzeChunk: async (_s, _segs, _before, isFinal, s) => {
+    if (!isFinal) return { analysis: emptyAnalysis, cost: [] };
+    signal = s;
+    return final.promise;
+  } } });
+  await api.startEpisode('s');
+  await flush();
+  api.cancelSession('s');
+  const count = ops.length;
+  assert.equal(signal.aborted, true);
+  final.resolve({ analysis: { ...emptyAnalysis, new_topics: [{ ref: 'new', title: 'late', summary: '' }] }, cost: [] });
+  await flush();
+  assert.equal(ops.length, count);
+});
+
+test('live cancellation discards buffered audio and detaches result callbacks', () => {
+  let socket;
+  class Socket {
+    constructor() { socket = this; }
+    close() { this.didClose = true; }
+  }
+  const { DeepgramLive } = load('lib/deepgram.ts', {
+    './settings': { getSettings: () => ({ deepgramKey: 'mock' }) },
+  }, { WebSocket: Socket });
+  const live = new DeepgramLive(() => assert.fail('Unexpected result'), () => assert.fail('Unexpected error'));
+  live.send(new ArrayBuffer(4));
+  live.cancel();
+  assert.equal(live.closed, true);
+  assert.equal(socket.didClose, true);
+  assert.equal(socket.onmessage, null);
+  assert.equal(socket.onopen, null);
+  assert.equal(socket.onclose, null);
+});
+
+test('a live connection failure aborts concurrent analysis before removing its runner', async () => {
+  const analysis = deferred();
+  let failLive, signal;
+  class Live {
+    constructor(onSegments, onError) {
+      failLive = onError;
+      this.closed = false;
+      this.emit = onSegments;
+    }
+    cancel() { this.closed = true; }
+  }
+  const { api, snap } = pipeline({
+    deepgram: { DeepgramLive: Live },
+    claude: { analyzeChunk: (_s, _segs, _before, _final, s) => { signal = s; return analysis.promise; } },
+  });
+  snap.session.source = 'live';
+  snap.session.mode = 'live';
+  const runner = api.startLive('s');
+  runner.live.emit([{ speaker: 0, start: 0, end: 40, text: 'Test' }]);
+  const originalError = console.error;
+  try {
+    console.error = () => {};
+    failLive('Connection lost');
+  } finally {
+    console.error = originalError;
+  }
+  assert.equal(signal.aborted, true);
+  assert.equal(runner.live.closed, true);
+  assert.equal(api.runnerOf('s'), undefined);
+  analysis.resolve({ analysis: emptyAnalysis, cost: [] });
+  await flush();
+  assert.equal(snap.session.status, 'error');
+});
+
+
+test('resumed live voices are merged automatically and dismissed voices stay separate', async () => {
+  class Live {
+    constructor(onSegments) { this.emit = onSegments; this.closed = false; }
+    cancel() { this.closed = true; }
+  }
+  for (const dismissed of [false, true]) {
+    const { api, snap, ops } = pipeline({
+      deepgram: { DeepgramLive: Live },
+      claude: { analyzeChunk: async (s) => {
+        const voice = s.speakers.find(x => x.id !== 's_sp0');
+        if (dismissed) voice.guess = ''; // user correction while analysis is running
+        return { analysis: { ...emptyAnalysis, speaker_matches: [{ speaker_id: voice.id, same_as: 's_sp0' }] }, cost: [] };
+      } },
+    });
+    snap.session.source = 'live';
+    snap.session.mode = 'live';
+    snap.speakers.push({ id: 's_sp0', label: 'Host', color: 0 });
+    snap.segments.push({ id: 'old', speakerId: 's_sp0', start: 0, end: 5, text: 'Eine Frage' });
+    api.startLive('s').live.emit([{ speaker: 0, start: 0, end: 40, text: 'Noch eine Frage' }]);
+    await flush();
+    assert.equal(ops.some(x => x.type === 'merge_speakers'), !dismissed);
+    api.cancelSession('s');
+  }
+});
+
+
+test('explicit speaker repair rechecks existing transcript without changing topics or claims', async () => {
+  const pending = deferred();
+  const { api, snap, ops } = pipeline({ claude: { analyzeSpeakers: () => pending.promise } });
+  snap.speakers.push({ id: 's_sp0', name: 'Paul Ronzheimer' }, { id: 's_pause_sp0' });
+  snap.segments.push({ id: 'old', speakerId: 's_sp0', start: 0, end: 5, text: 'Frage' },
+    { id: 'new', speakerId: 's_pause_sp0', start: 10, end: 15, text: 'Weitere Frage' });
+  const repair = api.reassignSpeakers('s');
+  await assert.rejects(api.reassignSpeakers('s'), /bereits/);
+  pending.resolve({ analysis: { speaker_names: [], speaker_matches: [{ speaker_id: 's_pause_sp0', same_as: 's_sp0' }], segment_kinds: [{ segment_id: 'new', kind: 'disclaimer' }] }, cost: [] });
+  await repair;
+  assert.ok(ops.some(x => x.type === 'merge_speakers' && x.into === 's_sp0'));
+  assert.ok(ops.some(x => x.type === 'segment_kind' && x.kind === 'disclaimer'));
+  assert.ok(!ops.some(x => ['add_claim','add_topic','merge_topics'].includes(x.type)));
+});
+
+test('transcript segmentation splits at pauses and speaker turns, bounds monologues, keeps every word', () => {
+  const { wordsToSegments } = load('lib/deepgram.ts', { './settings': {} });
+  const words = Array.from({ length: 80 }, (_, i) => ({ word: `Wort${i}`, start: i, end: i + .8, speaker: i < 40 ? 0 : 1 }));
+  const segments = wordsToSegments(words);
+  assert.ok(segments.length >= 4);
+  assert.ok(segments.every(s => s.end - s.start <= 30));
+  assert.equal(segments.map(s => s.text).join(' '), words.map(w => w.word).join(' '));
+  assert.ok(segments.filter(s => s.start < 40).every(s => s.speaker === 0));
+  assert.ok(segments.filter(s => s.start >= 40).every(s => s.speaker === 1));
+  assert.equal(wordsToSegments([{ word: 'Unklar', start: 0, end: 1 }])[0].speaker, -1);
+  // Mehrere Sätze ohne Pause bleiben eine Aussage, eine Sprechpause trennt.
+  const flowing = [
+    { word: 'Erstens.', start: 0, end: .5, speaker: 0 }, { word: 'Zweitens.', start: .6, end: 1.1, speaker: 0 },
+    { word: 'Drittens.', start: 1.2, end: 1.7, speaker: 0 }, { word: 'Neu.', start: 3, end: 3.5, speaker: 0 },
+  ];
+  assert.equal(wordsToSegments(flowing).map(s => s.text).join('|'), 'Erstens. Zweitens. Drittens.|Neu.');
+});
+
+test('live results keep the running statement open and release it at a pause or speaker turn', () => {
+  let socket;
+  class Socket { constructor() { socket = this; } close() {} }
+  const { DeepgramLive } = load('lib/deepgram.ts', {
+    './settings': { getSettings: () => ({ deepgramKey: 'mock' }) },
+  }, { WebSocket: Socket });
+  const segments = [], interim = [];
+  const live = new DeepgramLive(s => segments.push(...s), assert.fail, (text, speaker) => interim.push({ text, speaker }));
+  const emit = msg => socket.onmessage({ data: JSON.stringify(msg) });
+  emit({ type: 'Results', is_final: true, channel: { alternatives: [{ words: [{ word: 'Ich', start: 0, end: .3, speaker: 0 }] }] } });
+  emit({ type: 'Results', is_final: true, channel: { alternatives: [{ words: [{ word: 'meine', start: .4, end: .7, speaker: 0 }] }] } });
+  assert.equal(segments.length, 0);
+  assert.equal(interim.at(-1).text, 'Ich meine');
+  emit({ type: 'Results', is_final: false, channel: { alternatives: [{ words: [{ word: 'das', start: .8, end: 1, speaker: 0 }] }] } });
+  assert.equal(interim.at(-1).text, 'Ich meine das');
+  assert.equal(interim.at(-1).speaker, 0);
+  emit({ type: 'Results', is_final: true, channel: { alternatives: [{ words: [{ word: 'Antwort', start: 1.1, end: 1.5, speaker: 1 }] }] } });
+  assert.equal(segments.map(s => s.text).join('|'), 'Ich meine');
+  emit({ type: 'UtteranceEnd' });
+  assert.equal(segments.map(s => s.text + ':' + s.speaker).join('|'), 'Ich meine:0|Antwort:1');
+  assert.equal(interim.at(-1).text, '');
+  live.cancel();
+});
+
+test('live analysis starts early and continues during uninterrupted speech', async () => {
+  let calls = 0;
+  class Live { constructor(emit) { this.emit = emit; } cancel() {} }
+  const { api, snap } = pipeline({
+    deepgram: { DeepgramLive: Live },
+    claude: { analyzeChunk: async () => { calls++; return { analysis: emptyAnalysis, cost: [] }; } },
+  });
+  snap.session.mode = 'live';
+  snap.session.source = 'live';
+  snap.topics = [];
+  const runner = api.startLive('s');
+  runner.live.emit([{ speaker: 0, start: 0, end: 12, text: 'Erster Gedanke.' }]);
+  await flush();
+  assert.equal(calls, 1);
+  snap.topics.push({ id: 't', title: 'Thema' });
+  runner.live.emit([{ speaker: 0, start: 12, end: 24, text: 'Fortsetzung.' }]);
+  await flush();
+  assert.equal(calls, 1);
+  runner.live.emit([{ speaker: 0, start: 24, end: 37, text: 'Weiter ohne Pause.' }]);
+  await flush();
+  assert.equal(calls, 2);
+  api.cancelSession('s');
+});
+
+test('follow transcript advances during a pending analysis without duplicate segments', async () => {
+  const pending = deferred();
+  const { api, snap } = pipeline({
+    deepgram: { transcribeUrl: async () => ({ duration: 300, segments: Array.from({ length: 30 }, (_, i) => ({ speaker: i % 2, start: i * 10, end: (i + 1) * 10, text: `Abschnitt ${i}` })) }) },
+    claude: { analyzeChunk: () => pending.promise },
+  });
+  snap.session.mode = 'follow';
+  await api.startEpisode('s');
+  api.setPlayhead('s', 0);
+  assert.equal(snap.segments.length, 12);
+  api.setPlayhead('s', 60);
+  assert.equal(snap.segments.length, 18);
+  api.setPlayhead('s', 60);
+  assert.equal(snap.segments.length, 18);
+  assert.equal(new Set(snap.segments.map(s => s.id)).size, 18);
+  api.cancelSession('s');
+  pending.resolve({ analysis: emptyAnalysis, cost: [] });
+  await flush();
+});
+
+test('provisional live speaker IDs do not create lasting speakers', () => {
+  let interim;
+  class Live { constructor(_emit, _error, onInterim) { interim = onInterim; } cancel() {} }
+  const { api, snap } = pipeline({ deepgram: { DeepgramLive: Live } });
+  snap.session.mode = 'live';
+  snap.session.source = 'live';
+  api.startLive('s');
+  interim('Noch vorläufig', 7);
+  assert.equal(snap.speakers.length, 0);
+  api.cancelSession('s');
+});
+
+test('retry after analysis failure keeps the failed window and remaining transcript without retranscribing', async () => {
+  let transcriptions = 0, fail = true;
+  const analyzed = [];
+  const { api, snap } = pipeline({
+    deepgram: { transcribeUrl: async () => {
+      transcriptions++;
+      return { duration: 720, segments: [0, 240, 480].map(start => ({ speaker: 0, start, end: start + 240, text: `Abschnitt ${start}` })) };
+    } },
+    claude: { analyzeChunk: async (_s, segs, _before, final) => {
+      if (!final && fail) throw new Error('credit balance');
+      if (!final) analyzed.push(...segs.map(s => s.start));
+      return { analysis: emptyAnalysis, cost: [] };
+    } },
+  });
+  snap.session.analyzedUntil = 0;
+  snap.claims = [];
+  const originalError = console.error;
+  try {
+    console.error = () => {};
+    await api.startEpisode('s');
+    await flush();
+  } finally { console.error = originalError; }
+  assert.equal(snap.session.status, 'error');
+  fail = false;
+  api.retrySession('s');
+  await flush();
+  assert.equal(transcriptions, 1);
+  assert.deepEqual(analyzed, [0, 240, 480]);
+  assert.equal(snap.session.status, 'done');
+  assert.equal(snap.segments.length, 3);
+  assert.equal(new Set(snap.segments.map(s => s.id)).size, 3);
+});
+
+test('retry after a server restart skips analyzed audio and reuses persisted segments', async () => {
+  const analyzed = [];
+  const { api, snap } = pipeline({
+    deepgram: { transcribeUrl: async () => ({ duration: 480, segments: [0, 240].map(start => ({ speaker: 0, start, end: start + 240, text: `Abschnitt ${start}` })) }) },
+    claude: { analyzeChunk: async (_s, segs) => { analyzed.push(...segs.map(s => s.start)); return { analysis: emptyAnalysis, cost: [] }; } },
+  });
+  snap.session.status = 'error';
+  snap.session.analyzedUntil = 240;
+  snap.claims = [];
+  snap.segments = [{ id: 'existing', speakerId: 's_sp0', start: 240, end: 480, text: 'Abschnitt 240' }];
+  api.retrySession('s');
+  await flush();
+  assert.deepEqual(analyzed, [240]);
+  assert.equal(snap.segments.length, 1);
+  assert.equal(snap.segments[0].id, 'existing');
+  assert.equal(snap.session.status, 'done');
+});
+
+test('retry only requeues failed checks and does not duplicate active requests', async () => {
+  const pending = deferred();
+  const checked = [];
+  const { api, snap } = pipeline({ claude: { checkClaim: (_s, id) => { checked.push(id); return pending.promise; } } });
+  snap.claims = [
+    { id: 'failed', verdict: 'unchecked', reasoning: 'Prüfung fehlgeschlagen: credit balance' },
+    { id: 'neverChecked', verdict: 'unchecked', reasoning: '' },
+    { id: 'success', verdict: 'true', reasoning: 'Belegt' },
+  ];
+  assert.equal(api.retrySession('s'), 1);
+  assert.equal(api.retrySession('s'), 0);
+  assert.deepEqual(checked, ['failed']);
+  api.cancelSession('s');
+  pending.resolve({ result: { verdict: 'true' }, cost: [] });
+  await flush();
+});
+
+test('a failed re-check keeps the last successful finding and its sources', async () => {
+  const { api, snap } = pipeline({ claude: { checkClaim: async () => { throw new Error('credit balance'); } } });
+  const src = [{ title: 'Quelle', url: 'https://quelle.test' }];
+  Object.assign(snap.claims[0], { verdict: 'false', confidence: .9, finding: 'Stimmt nicht', reasoning: 'Belegt durch Quelle', sources: src, checkedAt: '2026-01-02' });
+  api.enqueueCheck('s', 'c');
+  await flush();
+  const c = snap.claims[0];
+  assert.equal(c.verdict, 'false');
+  assert.equal(c.finding, 'Stimmt nicht');
+  assert.deepEqual(c.sources, src);
+  assert.match(c.reasoning, /Belegt durch Quelle/);
+  assert.match(c.reasoning, /erneute Prüfung ist fehlgeschlagen/);
+  // zweiter Fehlversuch hängt den Hinweis nicht doppelt an
+  api.enqueueCheck('s', 'c');
+  await flush();
+  assert.equal(c.reasoning.split('erneute Prüfung ist fehlgeschlagen').length, 2);
+});
+
+test('marking a transcript passage creates one claim under "Von dir hinzugefügt" and ignores repeats', async () => {
+  const checked = [];
+  const { api, snap, ops } = pipeline({ claude: { checkClaim: async (_s, id) => { checked.push(id); return new Promise(() => {}); } } });
+  snap.segments.push({ id: 'seg', speakerId: 'sp', start: 12, text: 'Die Zahl lag 2020 bei 5 Millionen.' });
+  snap.claims = [];
+  const a = api.addUserClaim('s', 'seg', 'Die Zahl lag 2020 bei 5 Millionen.');
+  assert.equal(a.existing, false);
+  const b = api.addUserClaim('s', 'seg');
+  assert.equal(b.existing, true);
+  assert.equal(b.claimId, a.claimId);
+  assert.equal(ops.filter(o => o.type === 'add_claim').length, 1);
+  assert.equal(ops.find(o => o.type === 'add_topic').topic.title, 'Von dir hinzugefügt');
+  await flush();
+  assert.deepEqual(checked, [a.claimId]);
+  assert.equal(api.addUserClaim('s', 'missing'), null);
+});
+
+test('a marked passage joins the aspect of the nearest detected claim and is flagged as user-added', () => {
+  const { api, snap, ops } = pipeline({ claude: { checkClaim: () => new Promise(() => {}) } });
+  snap.segments.push({ id: 'seg', speakerId: 'sp', start: 100, text: '2015 kamen 890.000 Menschen.' });
+  snap.claims = [
+    { id: 'far', aspectId: 'aFar', start: 400, verdict: 'true' },
+    { id: 'near', aspectId: 'aNear', start: 130, verdict: 'true' },
+  ];
+  api.addUserClaim('s', 'seg');
+  const claim = ops.find(o => o.type === 'add_claim').claim;
+  assert.equal(claim.aspectId, 'aNear');
+  assert.equal(claim.byUser, true);
+  assert.equal(claim.type, 'statistic');
+  assert.equal(ops.some(o => o.type === 'add_topic'), false);
+});
+
+test('a running re-check keeps the previous finding and sources visible', () => {
+  const { api, snap } = pipeline({ claude: { checkClaim: () => new Promise(() => {}) } });
+  const src = [{ title: 'Quelle', url: 'https://quelle.test' }];
+  Object.assign(snap.claims[0], { verdict: 'false', confidence: .9, finding: 'Stimmt nicht', reasoning: 'Belegt\n\n⚠ Die erneute Prüfung ist fehlgeschlagen (x).', sources: src, checkedAt: '2026-01-02' });
+  api.enqueueCheck('s', 'c');
+  const c = snap.claims[0];
+  assert.equal(c.verdict, 'pending');
+  assert.equal(c.finding, 'Stimmt nicht');
+  assert.deepEqual(c.sources, src);
+  assert.equal(c.reasoning, 'Belegt');
+  api.cancelSession('s');
+});

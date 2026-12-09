@@ -1,5 +1,5 @@
 "use client";
-import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, List, Play, Quote, RefreshCw, Search, Sparkles, X } from "lucide-react";
+import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FileText, List, Play, Quote, RefreshCw, Search, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import type { Claim, Snapshot } from "@/lib/types";
@@ -13,6 +13,7 @@ import {
   fmtTime,
   matches,
   severity,
+  segmentSpeakerLabel,
   speakerName,
   stats,
   statsSeverity,
@@ -23,6 +24,7 @@ import {
 import { effectiveView, isFresh, useStore } from "@/lib/store";
 import { factSequence, paths, resolvePath, siblingsOf, useGo, useLevel, type Dir } from "@/lib/nav";
 import { Relevance, StatCounts, VerdictBadge, VerdictBar, verdictColor } from "./Verdict";
+import { playbackAt } from "@/lib/playback";
 import { requestCheck } from "./Runtime";
 import { CheckLevelPicker } from "./CheckLevel";
 
@@ -48,18 +50,22 @@ function Link({ href, dir = "in", className, children, ...rest }: { href: string
   );
 }
 
-export function SpeakerTag({ s, id }: { s: Snapshot; id: string }) {
+export function SpeakerTag({ s, id, segmentId }: { s: Snapshot; id: string; segmentId?: string | null }) {
   const sp = s.speakers.find((x) => x.id === id);
+  const seg = segmentId ? s.segments.find((x) => x.id === segmentId) : undefined;
+  const clip = seg?.kind === "clip";
   return (
-    <span className="inline-flex items-center gap-1.5 font-medium" style={{ color: `var(--sp${(sp?.color ?? 0) % 4})` }}>
+    <span className="inline-flex items-center gap-1.5 font-medium" style={{ color: clip ? "var(--ink-2)" : `var(--sp${(sp?.color ?? 0) % 4})` }}>
       <span className="size-1.5 rounded-full" style={{ background: "currentColor" }} />
-      {speakerName(s, id)}
+      {seg ? segmentSpeakerLabel(s, seg) : speakerName(s, id)}
     </span>
   );
 }
 
 export function TimeButton({ t }: { t: number }) {
   const seekTo = useStore((s) => s.seekTo);
+  // Live gibt es kein Audio zum Abspielen: der Klick springt nur im Transkript
+  const live = useStore((s) => s.snap?.session.mode === "live");
   return (
     <button
       type="button"
@@ -69,9 +75,9 @@ export function TimeButton({ t }: { t: number }) {
         seekTo(t);
       }}
       className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] text-ink-2 tabular-nums hover:bg-surface-2 hover:text-ink"
-      title="Zu dieser Stelle springen"
+      title={live ? "Zur Textstelle im Transkript" : "Zu dieser Stelle springen"}
     >
-      <Play size={10} fill="currentColor" />
+      {live ? <FileText size={10} /> : <Play size={10} fill="currentColor" />}
       {fmtTime(t)}
     </button>
   );
@@ -157,14 +163,61 @@ function Tile({
   );
 }
 
+const HEADER_KEY = "faktencheck.headerCollapsed";
+
+function useHeaderCollapsed(): [boolean, (v: boolean) => void] {
+  const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => {
+    try {
+      setCollapsed(localStorage.getItem(HEADER_KEY) === "1");
+    } catch {}
+  }, []);
+  const set = (v: boolean) => {
+    setCollapsed(v);
+    try {
+      localStorage.setItem(HEADER_KEY, v ? "1" : "0");
+    } catch {}
+  };
+  return [collapsed, set];
+}
+
 function LevelHeader({ id, kicker, title, summary, claims, children }: { id?: string; kicker: string; title: string; summary: string; claims: Claim[]; children?: React.ReactNode }) {
   const st = stats(claims.map((c) => c.verdict));
-  return (
-    <header
-      className="mb-6 rounded-2xl border border-line bg-surface p-5 sm:p-6"
-      style={id ? ({ viewTransitionName: `vt-${id}` } as React.CSSProperties) : undefined}
+  const [collapsed, setCollapsed] = useHeaderCollapsed();
+  const style = id ? ({ viewTransitionName: `vt-${id}` } as React.CSSProperties) : undefined;
+  const toggle = (
+    <button
+      type="button"
+      onClick={() => setCollapsed(!collapsed)}
+      title={collapsed ? "Details anzeigen" : "Einklappen"}
+      aria-label={collapsed ? "Details anzeigen" : "Einklappen"}
+      aria-expanded={!collapsed}
+      className="-m-1.5 shrink-0 rounded-full p-1.5 text-ink-3 hover:bg-line/60 hover:text-ink"
     >
-      <div className="mb-1 text-[11px] font-semibold tracking-wider text-ink-3 uppercase">{kicker}</div>
+      <ChevronDown className={`size-4 transition-transform ${collapsed ? "" : "rotate-180"}`} />
+    </button>
+  );
+  if (collapsed) {
+    return (
+      <header className="mb-4 flex items-center gap-3 rounded-2xl border border-line bg-surface px-4 py-2.5 sm:px-5" style={style}>
+        <span className="max-w-[30%] shrink-0 truncate text-[11px] font-semibold tracking-wider text-ink-3 uppercase">{kicker}</span>
+        <button type="button" onClick={() => setCollapsed(false)} className="min-w-0 flex-1 truncate text-left text-[15px] font-semibold">
+          {title}
+        </button>
+        <div className="hidden w-32 shrink-0 md:block">
+          <VerdictBar st={st} />
+        </div>
+        <StatCounts st={st} />
+        {toggle}
+      </header>
+    );
+  }
+  return (
+    <header className="mb-6 rounded-2xl border border-line bg-surface p-5 sm:p-6" style={style}>
+      <div className="mb-1 flex items-start justify-between gap-3">
+        <div className="text-[11px] font-semibold tracking-wider text-ink-3 uppercase">{kicker}</div>
+        {toggle}
+      </div>
       <h1 className="text-xl leading-tight font-semibold text-balance sm:text-2xl">{title}</h1>
       {summary && <p className="mt-2 max-w-3xl text-[14px] leading-relaxed text-ink-2">{summary}</p>}
       <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -226,6 +279,9 @@ export function SessionLevel({ s }: { s: Snapshot }) {
   const topics = topicsSorted(s).map((t) => ({ t, claims: claimsOfTopic(s, t.id) }));
   if (sort === "critical") topics.sort((a, b) => statsSeverity(stats(b.claims.map((c) => c.verdict))) - statsSeverity(stats(a.claims.map((c) => c.verdict))));
   else topics.sort((a, b) => firstStart(a.claims) - firstStart(b.claims));
+  if (s.session.source === "episode" && effectiveView(s, view) === "live") {
+    return <PlaybackPanel s={s} />;
+  }
   return (
     <>
       <LevelHeader kicker="Folge" title={s.session.title} summary={s.session.summary} claims={s.claims} />
@@ -351,7 +407,7 @@ function ClaimCard({ s, c, dim }: { s: Snapshot; c: Claim; dim: boolean }) {
       )}
       <div className="mt-auto flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3">
         <Relevance value={c.checkworthiness} showLabel={false} />
-        <SpeakerTag s={s} id={c.speakerId} />
+        <SpeakerTag s={s} id={c.speakerId} segmentId={c.segmentId} />
         <TimeButton t={c.start} />
         {c.sources.length > 0 && <span>{c.sources.length} {c.sources.length === 1 ? "Quelle" : "Quellen"}</span>}
         {c.verdict === "unchecked" && (
@@ -369,6 +425,58 @@ function ClaimCard({ s, c, dim }: { s: Snapshot; c: Claim; dim: boolean }) {
         )}
       </div>
     </Link>
+  );
+}
+
+/** Einwand oder Gegenquelle des Nutzers; die nächste Prüfung berücksichtigt ihn. */
+function ObjectionBox({ s, c }: { s: Snapshot; c: Claim }) {
+  const notify = useStore((x) => x.notify);
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState(c.userNote ?? "");
+  const busy = c.verdict === "pending";
+  if (!open) {
+    return (
+      <div className="mt-6 text-[13px]">
+        {c.userNote && (
+          <p className="mb-2 rounded-xl border border-line bg-surface-2/60 px-3 py-2 text-ink-2">
+            <span className="font-medium text-ink">Dein Einwand:</span> {c.userNote}
+          </p>
+        )}
+        <button type="button" onClick={() => setOpen(true)} className="text-ink-3 underline hover:text-accent">
+          {c.userNote ? "Einwand ändern" : "Anderer Meinung? Einwand oder Quelle einreichen"}
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="mt-6 space-y-2">
+      <label className="block text-[13px] font-medium" htmlFor={`objection-${c.id}`}>Dein Einwand oder deine Quelle</label>
+      <textarea
+        id={`objection-${c.id}`}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        rows={3}
+        placeholder="z. B. „Die Zahl stammt aus dem Bericht 2024, siehe https://…“"
+        className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-[13px] outline-none focus:border-accent"
+      />
+      <p className="text-xs text-ink-3">Die Prüfung läuft danach neu und berücksichtigt deinen Hinweis. Der bisherige Befund bleibt erhalten, falls sie fehlschlägt.</p>
+      <div className="flex gap-2">
+        <button
+          type="button"
+          disabled={busy || !text.trim()}
+          onClick={() => {
+            void requestCheck(s.session.id, c.id, notify, text);
+            setOpen(false);
+          }}
+          className="rounded-full bg-ink px-3.5 py-1.5 text-[13px] font-medium text-bg disabled:opacity-40"
+        >
+          Mit Einwand erneut prüfen
+        </button>
+        <button type="button" onClick={() => setOpen(false)} className="rounded-full px-3 py-1.5 text-[13px] text-ink-3 hover:text-ink">
+          Abbrechen
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -398,7 +506,13 @@ export function ClaimLevel({ s }: { s: Snapshot }) {
             )}
             <Relevance value={c.checkworthiness} />
             <span className="text-xs text-ink-3">· {aspect?.title}</span>
+            {c.byUser && <span className="rounded-full border border-line px-2 py-0.5 text-[11px] text-ink-3">Von dir markiert</span>}
           </div>
+          {c.verdict === "pending" && c.finding && (
+            <p className="mb-3 inline-flex items-center gap-1.5 rounded-full bg-pending/10 px-2.5 py-1 text-xs text-ink-2">
+              <RefreshCw size={12} className="animate-spin" /> Wird aktualisiert – darunter steht der bisherige Befund.
+            </p>
+          )}
           {findingOf(c) ? (
             <>
               <h1 className="text-xl leading-snug font-semibold text-pretty sm:text-2xl">{findingOf(c)}</h1>
@@ -415,7 +529,7 @@ export function ClaimLevel({ s }: { s: Snapshot }) {
             <Quote size={16} className="mb-1 text-ink-3" />
             <blockquote className="text-[15px] leading-relaxed italic">„{c.quote}“</blockquote>
             <figcaption className="mt-2 flex items-center gap-3 text-xs">
-              <SpeakerTag s={s} id={c.speakerId} />
+              <SpeakerTag s={s} id={c.speakerId} segmentId={c.segmentId} />
               <TimeButton t={c.start} />
             </figcaption>
           </figure>
@@ -449,6 +563,8 @@ export function ClaimLevel({ s }: { s: Snapshot }) {
             </section>
           )}
 
+          {s.session.source !== "demo" && c.verdict !== "not_checkable" && <ObjectionBox s={s} c={c} />}
+
           <div className="mt-6 flex flex-wrap gap-2">
             <button
               type="button"
@@ -469,7 +585,7 @@ export function ClaimLevel({ s }: { s: Snapshot }) {
             <div key={x.id} className={`flex gap-3 rounded-lg px-2 py-1.5 text-[14px] leading-relaxed ${x.id === c.segmentId ? "bg-accent/10" : "text-ink-2"}`}>
               <span className="w-12 shrink-0 pt-0.5 font-mono text-[11px] text-ink-3 tabular-nums">{fmtTime(x.start)}</span>
               <span className="w-16 shrink-0 truncate pt-px text-xs">
-                <SpeakerTag s={s} id={x.speakerId} />
+                <SpeakerTag s={s} id={x.speakerId} segmentId={x.id} />
               </span>
               <span>{x.text}</span>
             </div>
@@ -482,6 +598,35 @@ export function ClaimLevel({ s }: { s: Snapshot }) {
 }
 
 // ---------------------------------------------------------------------------
+
+function TickerFilter() {
+  const essential = useStore((x) => x.essentialFactsOnly);
+  const setEssential = useStore((x) => x.setEssentialFactsOnly);
+  return (
+    <div className="flex items-center gap-2 text-[11px] text-ink-3">
+      Anzeigen
+      <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Fakten im Ticker anzeigen">
+        {([false, true] as const).map((value) => (
+          <button
+            key={String(value)}
+            type="button"
+            role="radio"
+            aria-checked={essential === value}
+            onClick={() => setEssential(value)}
+            title={value ? "Zentrale Zahlen und Tatsachen mit hoher Relevanz anzeigen" : "Alle erkannten Fakten anzeigen"}
+            className={`rounded-full border px-2.5 py-1 font-medium transition ${essential === value ? "border-accent bg-accent/10 text-accent" : "border-line text-ink-2 hover:border-ink-3"}`}
+          >
+            {value ? "Wesentliche Fakten" : "Alle Fakten"}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function isEssentialFact(c: Claim) {
+  return c.checkworthiness >= 0.75 && c.type !== "opinion" && c.type !== "forecast" && c.verdict !== "not_checkable";
+}
 
 /**
  * Leiste über der Faktansicht: Schließen (zurück zum Ausgangspunkt),
@@ -659,6 +804,11 @@ function LivePanel({ s }: { s: Snapshot }) {
   const feed = useStore((x) => x.feed);
   const fresh = useStore((x) => x.fresh);
   const notify = useStore((x) => x.notify);
+  const filter = useStore((x) => x.filter);
+  const sort = useStore((x) => x.sort);
+  const essential = useStore((x) => x.essentialFactsOnly);
+  const filtering = filter.mode !== "all" || !!filter.speakerId || essential;
+  const visible = (c: Claim) => matches(c, filter) && (!essential || isEssentialFact(c));
 
   // Aktuelles Thema: Aspekt des zuletzt gesagten Fakts – es sei denn, ein Thema ist danach neu dazugekommen
   const lastClaim = s.claims.reduce<Claim | null>((m, c) => (!m || c.start > m.start ? c : m), null);
@@ -671,12 +821,25 @@ function LivePanel({ s }: { s: Snapshot }) {
     topic = s.topics.find((t) => t.id === newestTopicId[0]);
     aspect = undefined;
   }
-  const lastText = s.interim?.text || s.segments.at(-1)?.text || "";
+  // Letzter Satz plus das, was gerade läuft – so bleibt das Zitat nicht bei einem Wort hängen
+  const lastText = [s.segments.at(-1)?.text, s.interim?.text].filter(Boolean).join(" ");
 
   const items = Object.entries(feed)
     .map(([id, e]) => ({ id, ...e }))
-    .filter((e) => (e.kind === "topic" ? s.topics.some((t) => t.id === e.id) : s.claims.some((c) => c.id === e.id && c.verdict !== "not_checkable")))
-    .sort((a, b) => b.at - a.at)
+    .filter((e) => (e.kind === "topic"
+      ? s.topics.some((t) => t.id === e.id) && (!filtering || claimsOfTopic(s, e.id).some(visible))
+      : s.claims.some((c) => c.id === e.id && c.verdict !== "not_checkable" && visible(c))))
+    .sort((a, b) => {
+      const score = (e: typeof a) => e.kind === "claim"
+        ? severity(s.claims.find((c) => c.id === e.id)!.verdict)
+        : Math.max(0, ...claimsOfTopic(s, e.id).filter(visible).map((c) => severity(c.verdict)));
+      // Zeitpunkt im Gespräch: Ein später geprüfter Fakt rückt nicht vor jüngere Aussagen.
+      // Ein Thema steht direkt über seinem ersten Fakt; ohne Fakten (gerade neu) ganz oben.
+      const spoken = (e: typeof a) => e.kind === "claim"
+        ? s.claims.find((c) => c.id === e.id)!.start
+        : firstStart(claimsOfTopic(s, e.id)) - 0.001;
+      return (sort === "critical" ? score(b) - score(a) : 0) || spoken(b) - spoken(a) || b.at - a.at;
+    })
     .slice(0, 8);
 
   const running = s.session.status === "running";
@@ -699,15 +862,18 @@ function LivePanel({ s }: { s: Snapshot }) {
         {topic ? (
           <Link href={paths.topic(sid, topic.id)} className={`group block rounded-xl ${isFresh(fresh, topic.id) ? "is-fresh" : ""}`}>
             <h2 className="text-lg leading-snug font-semibold text-balance group-hover:underline">{topic.title}</h2>
-            {aspect && <div className="mt-0.5 text-[13px] text-ink-2">› {aspect.title}</div>}
-            {(aspect?.summary || topic.summary) && <p className="mt-2 line-clamp-3 text-[13px] leading-relaxed text-ink-2">{aspect?.summary || topic.summary}</p>}
+            <div className="mt-0.5 truncate text-[13px] text-ink-2">{aspect ? `› ${aspect.title}` : "\u00a0"}</div>
+            <p className="mt-2 line-clamp-3 min-h-[4.875em] text-[13px] leading-relaxed text-ink-2">{aspect?.summary || topic.summary}</p>
           </Link>
         ) : (
           <p className="text-[14px] text-ink-2">Das erste Thema erscheint nach etwa einer halben Minute Gespräch.</p>
         )}
         {lastText && (
-          <p className="mt-4 line-clamp-2 border-t border-line pt-3 text-[13px] leading-relaxed text-ink-3 italic">„{lastText.slice(-220)}“</p>
+          <div className="mt-4 border-t border-line pt-3">
+            <p className="line-clamp-2 min-h-[3.25em] text-[13px] leading-relaxed text-ink-3 italic">„{lastText.slice(-220)}“</p>
+          </div>
         )}
+        <TopicTimeline s={s} currentId={topic?.id} />
         <div className="mt-auto flex flex-wrap gap-x-4 gap-y-1 pt-4 text-xs text-ink-3 tabular-nums">
           <span>{s.topics.length} Themen</span>
           <span>{detected} Fakten erkannt</span>
@@ -723,13 +889,14 @@ function LivePanel({ s }: { s: Snapshot }) {
       <div className="rounded-2xl border border-line bg-surface p-2">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 pt-2 pb-1">
           <span className="text-[11px] font-semibold tracking-wider text-ink-3 uppercase">{running ? "Live-Ticker" : "Verlauf"}</span>
+          <TickerFilter />
           {s.session.source !== "demo" && (
             <span className="ml-auto flex items-center gap-2 text-[11px] text-ink-3">
-              Automatisch prüfen <CheckLevelPicker compact onSaved={notify} />
+              Automatisch prüfen <CheckLevelPicker compact onSaved={notify} throttledSessionId={s.session.throttle === "on" ? s.session.id : undefined} />
             </span>
           )}
         </div>
-        {items.length === 0 && <p className="px-3 py-4 text-[13px] text-ink-3">Hier erscheinen neue Themen und Fakten, sobald sie erkannt werden.</p>}
+        {items.length === 0 && <p className="px-3 py-4 text-[13px] text-ink-3">{filtering ? "Keine Themen oder Fakten im aktuellen Filter." : "Hier erscheinen neue Themen und Fakten, sobald sie erkannt werden."}</p>}
         <ul>
           {items.map((e) => {
             if (e.kind === "topic") {
@@ -762,6 +929,7 @@ function LivePanel({ s }: { s: Snapshot }) {
                       {c.verdict === "pending" ? "Wird geprüft …" : c.verdict === "unchecked" ? "Fakt erkannt" : VERDICT_LABEL[c.verdict]}
                     </span>
                       <Relevance value={c.checkworthiness} showLabel={false} />
+                      {c.byUser && <span className="text-[11px] text-ink-3">· von dir</span>}
                     </span>
                     {f ? (
                       <>
@@ -790,6 +958,117 @@ function LivePanel({ s }: { s: Snapshot }) {
             );
           })}
         </ul>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * Bisherige Themen der Folge in zeitlicher Reihenfolge: wann darüber gesprochen wurde
+ * (erste bis letzte Aussage), wie viele Fakten dazu fielen und wie sie ausgingen.
+ */
+function TopicTimeline({ s, currentId }: { s: Snapshot; currentId?: string }) {
+  const sid = useSessionId();
+  const listRef = useRef<HTMLOListElement>(null);
+  const rows = topicsSorted(s)
+    .map((t) => {
+      const claims = claimsOfTopic(s, t.id);
+      const starts = claims.map((c) => c.start);
+      return { t, claims, from: starts.length ? Math.min(...starts) : Infinity, to: starts.length ? Math.max(...starts) : Infinity };
+    })
+    .sort((a, b) => a.from - b.from || a.t.position - b.t.position);
+  // Neuestes Thema im Blick behalten
+  useEffect(() => {
+    const el = listRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [rows.length]);
+  if (rows.length < 2) return null;
+  return (
+    <div className="mt-4 border-t border-line pt-3">
+      <div className="mb-1 flex items-baseline justify-between text-[11px] text-ink-3">
+        <span className="font-semibold tracking-wider uppercase">Bisherige Themen</span>
+        <span>Zeitpunkt in der Folge</span>
+      </div>
+      <ol ref={listRef} className="max-h-72 overflow-y-auto pr-1">
+        {rows.map(({ t, claims, from, to }, i) => {
+          const current = t.id === currentId;
+          const st = stats(claims.map((c) => c.verdict));
+          const when = !Number.isFinite(from) ? "noch ohne Fakten" : to - from >= 30 ? `${fmtTime(from)}–${fmtTime(to)}` : `ab ${fmtTime(from)}`;
+          return (
+            <li key={t.id} className="relative pl-5">
+              {i < rows.length - 1 && <span className="absolute top-4 bottom-0 left-[5px] w-px bg-line" />}
+              <span className={`absolute top-[11px] left-0 size-[11px] rounded-full border-2 ${current ? "border-bad bg-bad" : "border-ink-3/50 bg-surface"}`} />
+              <Link href={paths.topic(sid, t.id)} className="block rounded-lg px-2 py-1.5 hover:bg-line/40">
+                <span className="flex items-baseline gap-2">
+                  <span className={`min-w-0 flex-1 truncate text-[13px] ${current ? "font-semibold text-ink" : "text-ink-2"}`}>{t.title}</span>
+                  {current && <span className="shrink-0 text-[11px] font-medium text-bad">jetzt</span>}
+                </span>
+                <span className="mt-0.5 flex items-center gap-2 text-[11px] text-ink-3 tabular-nums">
+                  <span>{when}</span>
+                  {claims.length > 0 && <span>· {claims.length} {claims.length === 1 ? "Fakt" : "Fakten"}</span>}
+                  <StatCounts st={st} className="ml-auto text-[11px]" />
+                </span>
+              </Link>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}
+
+/** RSS: Die gehörte Stelle bestimmt den Inhalt, unabhängig vom Analysefortschritt. */
+function PlaybackPanel({ s }: { s: Snapshot }) {
+  const sid = useSessionId();
+  const time = useStore((x) => x.playbackTime);
+  const filter = useStore((x) => x.filter);
+  const notify = useStore((x) => x.notify);
+  const essential = useStore((x) => x.essentialFactsOnly);
+  const { claims } = playbackAt(s, time);
+  const shown = claims.filter((c) => matches(c, filter) && (!essential || isEssentialFact(c)));
+  return (
+    <section className="mb-6 space-y-3" aria-label="Live zur Wiedergabe">
+      <div className="overflow-hidden rounded-2xl border border-line bg-surface">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
+          <h2 className="flex items-center gap-2 text-[13px] font-semibold">
+            <span className="size-1.5 rounded-full bg-accent" /> Fakten-Feed
+            <span className="font-mono text-[11px] font-normal text-ink-3 tabular-nums">{fmtTime(time)}</span>
+          </h2>
+          <TickerFilter />
+          <span className="flex items-center gap-2 text-[11px] text-ink-3">
+            Automatisch prüfen <CheckLevelPicker compact onSaved={notify} throttledSessionId={s.session.throttle === "on" ? s.session.id : undefined} />
+          </span>
+        </div>
+        <ol className="divide-y divide-line" aria-label="Fakten zur Wiedergabe, neueste zuerst">
+          {shown.map((c) => (
+            <li key={c.id} className="group flex items-start gap-3 px-4 py-4 transition hover:bg-surface-2/50">
+              <div className="flex w-12 shrink-0 flex-col items-center gap-2 pt-0.5">
+                <span className="font-mono text-[11px] text-ink-3 tabular-nums">{fmtTime(c.start)}</span>
+                {c.verdict === "pending" ? <RefreshCw size={13} className="animate-spin text-pending" /> : <span className="size-2 rounded-full" style={{ background: verdictColor(c.verdict) }} />}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="mb-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                  <SpeakerTag s={s} id={c.speakerId} segmentId={c.segmentId} />
+                  <span style={{ color: verdictColor(c.verdict) }}>{c.verdict === "unchecked" ? "Fakt erkannt" : c.verdict === "pending" ? "Wird geprüft …" : VERDICT_LABEL[c.verdict]}</span>
+                </div>
+                <Link href={paths.claim(sid, c.id)} className="block text-[14px] leading-relaxed font-medium hover:underline">
+                  {findingOf(c) || c.text}
+                </Link>
+                {findingOf(c) && <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-ink-3">Behauptet: {c.text}</p>}
+                <div className="mt-2 flex flex-wrap items-center gap-3">
+                  <TimeButton t={c.start} />
+                  <Link href={paths.claim(sid, c.id)} className="text-xs text-ink-3 hover:text-accent">Details</Link>
+                  {c.verdict === "unchecked" && (
+                    <button type="button" onClick={() => void requestCheck(s.session.id, c.id, notify)} className="ml-auto flex items-center gap-1.5 rounded-full border border-line px-3 py-1 text-xs font-medium text-ink-2 hover:border-accent hover:text-accent">
+                      <Search size={12} /> Prüfen
+                    </button>
+                  )}
+                </div>
+              </div>
+            </li>
+          ))}
+        </ol>
+        {!shown.length && <p className="px-4 py-8 text-center text-sm text-ink-3">{claims.length ? "Keine Fakten im aktuellen Filter." : "Hier laufen neue Fakten ein, während du hörst. Die Analyse kann etwas verzögert sein."}</p>}
       </div>
     </section>
   );

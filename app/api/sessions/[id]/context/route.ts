@@ -1,6 +1,6 @@
 import { applyAndPublish, getSnapshot } from "@/lib/db";
 import { startResearch } from "@/lib/pipeline";
-import { getSettings } from "@/lib/settings";
+import { claudeReady } from "@/lib/settings";
 
 export const dynamic = "force-dynamic";
 
@@ -19,7 +19,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     applyAndPublish(id, { type: "session_meta", patch: { contextNotes: notes } });
     return Response.json({ ok: true });
   }
-  if (!getSettings().anthropicKey) return Response.json({ error: "Kein Anthropic-Key hinterlegt." }, { status: 400 });
+  if (!claudeReady()) return Response.json({ error: "Claude ist nicht erreichbar: Abo in den Einstellungen einschalten oder einen API-Key hinterlegen." }, { status: 400 });
   if (s.session.contextStatus === "running") return Response.json({ error: "Die Recherche läuft bereits." }, { status: 409 });
   startResearch(id, notes);
   return Response.json({ ok: true });
