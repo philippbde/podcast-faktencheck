@@ -472,13 +472,6 @@ function ConversationTopicCard({ s, card, through, pinned = false }: { s: Snapsh
   const done = card.members.filter(hasResult).length;
   const pending = card.members.filter(c => c.verdict === "pending").length;
   const link = card.researchGroup ? paths.aspect(s.session.id, card.ownerId) : paths.topic(s.session.id, card.topicId);
-  async function chooseClaim(centralClaimId: string) {
-    const response = await fetch(`/api/sessions/${s.session.id}/topics/${card.topicId}/check`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ centralClaimId, subject: { ownerId: card.ownerId, researchGroup: card.researchGroup }, through }),
-    });
-    if (!response.ok) notify((await response.json()).error || "Themenaussage konnte nicht gewählt werden.");
-  }
   return <article id={tickerAnchor(card)} className="scroll-mt-[calc(var(--hdr,110px)+180px)] rounded-xl border border-line bg-surface">
     <div className={pinned ? "sticky top-[var(--hdr,110px)] z-20 max-h-[45dvh] overflow-y-auto rounded-t-xl border-b border-line bg-surface p-4 shadow-sm" : "border-b border-line p-4"}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -500,14 +493,7 @@ function ConversationTopicCard({ s, card, through, pinned = false }: { s: Snapsh
           </button>}
         </div>
         {findingOf(card.central) && <p className="mt-1 text-xs text-ink-2">{findingOf(card.central)}</p>}
-      </div> : <p className="mt-2 text-xs text-ink-3">Noch keine ausdrückliche Themenaussage zugeordnet.</p>}
-      {s.session.source !== "demo" && <label className="mt-2 block text-xs text-ink-3">
-        Themenaussage auswählen
-        <select aria-label={`Themenaussage für ${card.title}`} value={card.central?.id || ""} onChange={event => void chooseClaim(event.target.value)} className="ml-2 max-w-full rounded border border-line bg-surface px-2 py-1 text-ink">
-          <option value="">Keine Zuordnung</option>
-          {card.members.filter(c => centralClaim(s, card, c.id)).map(c => <option key={c.id} value={c.id}>{c.text}</option>)}
-        </select>
-      </label>}
+      </div> : null}
       <p className="mt-2 text-xs text-ink-3">{done} von {card.members.length} Aussagen geprüft · {pending} in Prüfung · {card.members.filter(isOpenClaim).length} offen</p>
     </div>
     <div className="p-4"><ClaimRows s={s} members={card.members} centralId={card.central?.id} through={through} /></div>
