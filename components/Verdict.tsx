@@ -2,7 +2,7 @@ import { Check, CircleDashed, CircleHelp, Loader2, MessageSquareQuote, TriangleA
 import type { Verdict } from "@/lib/types";
 import { bucket, VERDICT_LABEL, type Stats } from "@/lib/tree";
 
-const BUCKET_VAR = { ok: "var(--ok)", warn: "var(--warn)", bad: "var(--bad)", unsup: "var(--unsup)", open: "var(--open)" } as const;
+const BUCKET_VAR = { ok: "var(--ok)", warn: "var(--warn)", bad: "var(--bad)", unsup: "var(--unsup)", open: "var(--open)", notCheckable: "var(--ink-3)" } as const;
 
 export function verdictColor(v: Verdict) {
   if (v === "pending") return "var(--pending)";
@@ -17,8 +17,9 @@ export function VerdictBar({ st, className = "" }: { st: Stats; className?: stri
     ["unsup", st.unsup],
     ["ok", st.ok],
     ["open", st.open],
+    ["notCheckable", st.notCheckable],
   ];
-  const label = `${st.ok} stimmen, ${st.warn} teilweise/irreführend, ${st.bad} falsch, ${st.unsup} unbelegt, ${st.open} offen`;
+  const label = `${st.ok} stimmen, ${st.warn} teilweise/irreführend, ${st.bad} falsch, ${st.unsup} unbelegt, ${st.open} offen, ${st.notCheckable} nicht prüfbar`;
   return (
     <div className={`flex h-1.5 w-full gap-[2px] overflow-hidden rounded-full ${className}`} role="img" aria-label={label} title={label}>
       {st.total === 0 ? (
@@ -32,26 +33,23 @@ export function VerdictBar({ st, className = "" }: { st: Stats; className?: stri
 
 /** Kleine Zähler: ✕ 2  ⚠ 3  ✓ 5 */
 export function StatCounts({ st, className = "" }: { st: Stats; className?: string }) {
-  const items: [string, number, string, React.ReactNode][] = [
+  const items: [keyof typeof BUCKET_VAR, number, string, React.ReactNode][] = [
     ["bad", st.bad, "falsch", <X key="x" size={12} strokeWidth={3} />],
     ["warn", st.warn, "teilweise/irreführend", <TriangleAlert key="w" size={12} strokeWidth={2.5} />],
     ["ok", st.ok, "stimmen", <Check key="c" size={12} strokeWidth={3} />],
+    ["unsup", st.unsup, "unbelegt", <CircleHelp key="u" size={12} strokeWidth={2.5} />],
+    ["open", st.open, "offen", <CircleDashed key="o" size={12} strokeWidth={2.5} />],
+    ["notCheckable", st.notCheckable, "nicht prüfbar", <MessageSquareQuote key="n" size={12} strokeWidth={2.5} />],
   ];
   return (
-    <div className={`flex items-center gap-2.5 text-xs font-medium tabular-nums ${className}`}>
+    <div className={`flex items-center gap-2.5 flex-wrap text-xs font-medium tabular-nums ${className}`}>
       {items.map(([k, n, label, icon]) =>
         n > 0 ? (
-          <span key={k} className="inline-flex items-center gap-0.5" style={{ color: BUCKET_VAR[k as "ok"] }} title={`${n} ${label}`}>
+          <span key={k} className="inline-flex items-center gap-0.5" style={{ color: BUCKET_VAR[k] }} title={`${n} ${label}`} aria-label={`${n} ${label}`}>
             {icon}
             {n}
           </span>
         ) : null,
-      )}
-      {st.unsup + st.open > 0 && (
-        <span className="inline-flex items-center gap-0.5 text-ink-3" title={`${st.unsup} unbelegt, ${st.open} offen`}>
-          <CircleDashed size={12} strokeWidth={2.5} />
-          {st.unsup + st.open}
-        </span>
       )}
     </div>
   );

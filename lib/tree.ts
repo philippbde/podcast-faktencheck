@@ -1,4 +1,4 @@
-import type { Claim, Op, Snapshot, Verdict } from "./types";
+import type { Claim, ConversationContext, ConversationSubject, ConversationTopic, Op, Snapshot, Verdict } from "./types";
 
 export function researchGroupKey(c: Claim) {
   return c.researchGroup ? JSON.stringify([c.aspectId, c.researchGroup]) : c.id;
@@ -53,21 +53,35 @@ export function applyOp(s: Snapshot, op: Op): Snapshot {
       return op.kind === "topic"
         ? { ...s, topics: s.topics.map((t) => (t.id === op.id ? { ...t, title: op.title } : t)) }
         : { ...s, aspects: s.aspects.map((a) => (a.id === op.id ? { ...a, title: op.title } : a)) };
-    case "topic_thesis":
-      return { ...s, topics: s.topics.map(t => t.id === op.topicId ? { ...t, thesis: op.thesis } : t) };
-    case "topic_review":
-      return { ...s, topics: s.topics.map(t => t.id === op.topicId ? { ...t, review: op.review } : t) };
+    case "conversation_context": {
+      const entry = op.context;
+      const previous = (s.contexts ?? []).filter(c => c.at !== entry.at || !sameSubject(c, entry));
+      return { ...s, contexts: [...previous, entry] };
+    }
     case "update_summary":
       if (op.kind === "session") return { ...s, session: { ...s.session, summary: op.summary } };
       return op.kind === "topic"
         ? { ...s, topics: s.topics.map((t) => (t.id === op.id ? { ...t, summary: op.summary } : t)) }
         : { ...s, aspects: s.aspects.map((a) => (a.id === op.id ? { ...a, summary: op.summary } : a)) };
-    case "merge_topics":
+    case "merge_topics": {
+      const remaining = (s.contexts ?? []).filter(c => c.ownerId !== op.from || c.researchGroup !== null);
+      const contexts = new Map(remaining.map(c => [JSON.stringify([c.ownerId, c.researchGroup, c.at]), c]));
+      for (const c of s.contexts ?? []) {
+        if (c.ownerId !== op.from || c.researchGroup !== null) continue;
+        const key = JSON.stringify([op.into, null, c.at]);
+        const target = contexts.get(key);
+        contexts.set(key, target ? { ...target, current: target.current || c.current } : { ...c, ownerId: op.into });
+      }
       return {
         ...s,
-        topics: s.topics.filter((t) => t.id !== op.from),
+        topics: s.topics.filter(t => t.id !== op.from).map(t => t.id === op.into ? {
+          ...t, historicalReviews: [...(t.historicalReviews ?? []), ...(s.topics.find(x => x.id === op.from)?.historicalReviews ?? [])],
+        } : t),
+        contexts: [...contexts.values()],
+        session: s.session.currentTopicId === op.from ? { ...s.session, currentTopicId: op.into } : s.session,
         aspects: s.aspects.map((a) => (a.topicId === op.from ? { ...a, topicId: op.into } : a)),
       };
+    }
     case "move_aspect":
       return { ...s, aspects: s.aspects.map((a) => (a.id === op.aspectId ? { ...a, topicId: op.topicId } : a)) };
     case "update_claim":
@@ -135,7 +149,7 @@ export function applyOp(s: Snapshot, op: Op): Snapshot {
 
 // ---------- Urteile ----------
 
-export type Bucket = "ok" | "warn" | "bad" | "unsup" | "open";
+export type Bucket = "ok" | "warn" | "bad" | "unsup" | "open" | "notCheckable";
 
 export function bucket(v: Verdict): Bucket {
   switch (v) {
@@ -148,6 +162,8 @@ export function bucket(v: Verdict): Bucket {
       return "bad";
     case "unsupported":
       return "unsup";
+    case "not_checkable":
+      return "notCheckable";
     default:
       return "open";
   }
@@ -170,11 +186,12 @@ export interface Stats {
   bad: number;
   unsup: number;
   open: number;
+  notCheckable: number;
   total: number;
 }
 
 export function stats(verdicts: Verdict[]): Stats {
-  const st: Stats = { ok: 0, warn: 0, bad: 0, unsup: 0, open: 0, total: verdicts.length };
+  const st: Stats = { ok: 0, warn: 0, bad: 0, unsup: 0, open: 0, notCheckable: 0, total: verdicts.length };
   for (const v of verdicts) st[bucket(v)]++;
   return st;
 }
@@ -198,9 +215,14 @@ export interface Filter {
   speakerId: string | null;
 }
 
+/** Gemeinsame Definition für Übersicht, Filter und Export. */
+export function isProblemVerdict(v: Verdict): boolean {
+  return ["false", "misleading", "partly", "unsupported"].includes(v);
+}
+
 export function matches(c: Claim, f: Filter): boolean {
   if (f.speakerId && c.speakerId !== f.speakerId) return false;
-  if (f.mode === "problems") return ["false", "misleading", "partly"].includes(c.verdict);
+  if (f.mode === "problems") return isProblemVerdict(c.verdict);
   if (f.mode === "open") return ["unchecked", "pending"].includes(c.verdict);
   return true;
 }
@@ -215,19 +237,108 @@ export function claimsOfAspect(s: Snapshot, aspectId: string) {
   return s.claims.filter((c) => c.aspectId === aspectId).sort((a, b) => a.start - b.start);
 }
 
-export function currentTopic(s: Snapshot) {
-  const explicit = s.topics.find(t => t.id === s.session.currentTopicId);
-  if (explicit) return explicit;
-  const last = s.claims.reduce<Claim | undefined>((latest, c) => !latest || c.start >= latest.start ? c : latest, undefined);
-  const aspect = s.aspects.find(a => a.id === last?.aspectId);
-  return s.topics.find(t => t.id === aspect?.topicId) ?? s.topics.at(-1);
+export function subjectOf(s: Snapshot, c: Claim): ConversationSubject | undefined {
+  const aspect = s.aspects.find(a => a.id === c.aspectId);
+  if (aspect) return { ownerId: c.researchGroup ? aspect.id : aspect.topicId, researchGroup: c.researchGroup || null };
 }
 
-export function topicStatement(s: Snapshot, topic: Snapshot["topics"][number]) {
-  if (topic.thesis) return topic.thesis;
-  // Ältere Themen haben nur eine redaktionelle Beschreibung.
-  const claims = claimsOfTopic(s, topic.id).filter(c => c.type !== "opinion" && c.type !== "forecast" && c.verdict !== "not_checkable");
-  return claims.sort((a, b) => b.checkworthiness - a.checkworthiness)[0]?.text ?? "";
+export function sameSubject(a: ConversationSubject, b: ConversationSubject) {
+  return a.ownerId === b.ownerId && a.researchGroup === b.researchGroup;
+}
+
+export function contextAt(s: Snapshot, subject: ConversationSubject, through = Infinity) {
+  return (s.contexts ?? []).reduce<ConversationContext | undefined>((latest, c) =>
+    sameSubject(c, subject) && c.at <= through && (!latest || latest.at <= c.at) ? c : latest, undefined);
+}
+
+/** A highlighted claim must still point to its own words after corrections and tree moves. */
+export function centralClaim(s: Snapshot, subject: ConversationSubject, ref: string | null | undefined) {
+  if (!ref) return;
+  const claim = s.claims.find(c => c.id === ref);
+  if (!claim || claim.type === "opinion" || claim.type === "forecast" || claim.verdict === "not_checkable") return;
+  const aspect = s.aspects.find(a => a.id === claim.aspectId);
+  if (subject.researchGroup
+    ? claim.aspectId !== subject.ownerId || claim.researchGroup !== subject.researchGroup
+    : aspect?.topicId !== subject.ownerId) return;
+  const quote = claim.quote?.trim().replace(/\s+/g, " ");
+  const segment = s.segments.find(seg => seg.id === claim.segmentId);
+  if (quote && segment?.text.replace(/\s+/g, " ").includes(quote)) return claim;
+}
+
+export const isOpenClaim = (c: Claim) => c.verdict === "unchecked" && c.type !== "forecast" && c.type !== "opinion";
+
+export function subjectKey(subject: ConversationSubject) {
+  return JSON.stringify([subject.ownerId, subject.researchGroup]);
+}
+
+export function subjectTopicId(s: Snapshot, subject: ConversationSubject) {
+  return subject.researchGroup ? s.aspects.find(a => a.id === subject.ownerId)?.topicId : subject.ownerId;
+}
+
+/** Ein Gesprächsthema hat in allen Ansichten denselben Titel, Kontext und Geltungsbereich. */
+export function conversationTopic(s: Snapshot, subject: ConversationSubject, members: Claim[], through = Infinity): ConversationTopic | undefined {
+  const topic = s.topics.find(t => t.id === subjectTopicId(s, subject));
+  if (!topic) return;
+  const entry = contextAt(s, subject, through);
+  const claims = members.filter(c => {
+    const owner = subjectOf(s, c);
+    return c.start <= through && owner && sameSubject(subject, owner);
+  });
+  const central = centralClaim(s, subject, entry?.centralClaimId);
+  return {
+    ...subject, topicId: topic.id, title: subject.researchGroup || topic.title,
+    context: entry?.text || (!subject.researchGroup && through === Infinity ? topic.summary : "") || "",
+    central: central && claims.includes(central) ? central : undefined, members: claims,
+  };
+}
+
+/** Build scope once, before pagination. Filters constrain the rows, reference, counts and action together. */
+export function tickerAt(s: Snapshot, filter: Filter, essential: boolean, sort: SortMode, through = Infinity) {
+  const cards = new Map<string, ConversationTopic>();
+  const cardFor = (subject: ConversationSubject) => {
+    const key = subjectKey(subject);
+    const existing = cards.get(key);
+    if (existing) return existing;
+    const card = conversationTopic(s, subject, [], through);
+    if (!card) return;
+    cards.set(key, card);
+    return card;
+  };
+  const heard = s.claims.filter(c => c.start <= through && c.verdict !== "not_checkable")
+    .sort((a, b) => b.start - a.start || b.position - a.position);
+  for (const c of heard) {
+    if (!matches(c, filter) || (essential && ((s.session.profile ? c.aside : c.checkworthiness < 0.75) || c.type === "opinion" || c.type === "forecast"))) continue;
+    const subject = subjectOf(s, c);
+    const card = subject && cardFor(subject);
+    if (card) card.members.push(c);
+  }
+  const last = heard[0];
+  const focus = (s.contexts ?? []).reduce<ConversationContext | undefined>((latest, c) =>
+    c.current && c.at <= through && (!latest || latest.at <= c.at) ? c : latest, undefined);
+  let subject = last && subjectOf(s, last);
+  if (focus && (!last || focus.at >= last.start)) subject = focus;
+  if (!focus && through === Infinity) {
+    const topicId = s.session.currentTopicId ?? (!last ? s.topics.at(-1)?.id : undefined);
+    if (topicId && (!last || s.aspects.find(a => a.id === last.aspectId)?.topicId !== topicId)) {
+      subject = { ownerId: topicId, researchGroup: null };
+    }
+  }
+  let current = subject && cardFor(subject);
+  if (current && !current.members.length && (essential || filter.speakerId || filter.mode !== "all")) {
+    cards.delete(subjectKey(current));
+    current = undefined;
+  }
+  for (const card of cards.values()) {
+    const ref = contextAt(s, card, through)?.centralClaimId;
+    const referenced = centralClaim(s, card, ref);
+    if (referenced && card.members.includes(referenced)) card.central = referenced;
+  }
+  const history = [...cards.values()].filter(card => card !== current);
+  if (sort === "critical") {
+    const score = (card: ConversationTopic) => Math.max(0, ...card.members.map(c => severity(c.verdict)));
+    history.sort((a, b) => score(b) - score(a));
+  }
+  return { current, history };
 }
 
 export function claimsOfTopic(s: Snapshot, topicId: string) {
@@ -287,7 +398,102 @@ export function findingOf(c: Claim): string {
   return c.finding || firstSentence(c.reasoning);
 }
 
+/** Was seit dem Schreiben der Übersicht dazugekommen ist (Beiwerk zählt nicht als neu). */
+export function overviewDrift(s: Snapshot) {
+  const basis = s.session.overview?.basis;
+  if (!basis) return { claims: 0, results: 0 };
+  return {
+    claims: s.claims.filter((c) => !c.aside && !(c.id in basis)).length,
+    results: s.claims.filter((c) => c.id in basis && basis[c.id] !== c.verdict && hasResult(c)).length,
+  };
+}
+
 /** Hat die Folge genau ein Thema, überspringt die Oberfläche die Themenebene und zeigt direkt die Aspekte. */
 export function singleTopic(s: Snapshot) {
   return s.topics.length === 1 ? s.topics[0] : null;
+}
+
+export interface Restructure {
+  moves: { claimId: string; aspectId: string; researchGroup: string | null }[];
+  merges: { from: string; into: string }[];
+  contexts: { aspectId: string; researchGroup: string; text: string }[];
+  weights?: { claimId: string; aside: boolean }[];
+}
+
+const checked = (c: Claim) => c.verdict !== "pending" && c.verdict !== "unchecked";
+const own = (c: Claim) => !!c.byUser || !!c.userNote;
+
+/**
+ * Korrekturen des Kontrolldurchgangs: Fakten umhängen, Dubletten zusammenführen, Leergeräumtes entfernen.
+ * `before` ist der Stand vor dem Durchgang; nur was er selbst geleert hat, verschwindet.
+ */
+export function restructure(s: Snapshot, plan: Restructure, before: Snapshot = s): Snapshot {
+  const claims = new Map(s.claims.map((c) => [c.id, c]));
+  const aspectIds = new Set(s.aspects.map((a) => a.id));
+  const carried = new Map<string, string>();
+  for (const m of plan.moves) {
+    const c = claims.get(m.claimId);
+    if (!c || !aspectIds.has(m.aspectId)) continue;
+    const next = { ...c, aspectId: m.aspectId, researchGroup: m.researchGroup?.trim().slice(0, 120) || undefined };
+    if (c.researchGroup && next.researchGroup) {
+      carried.set(subjectKey({ ownerId: next.aspectId, researchGroup: next.researchGroup }), subjectKey({ ownerId: c.aspectId, researchGroup: c.researchGroup }));
+    }
+    claims.set(c.id, next);
+  }
+  const mergedInto = new Map<string, string>();
+  for (const m of plan.merges) {
+    let from = claims.get(m.from);
+    let into = claims.get(m.into);
+    if (!from || !into || from === into) continue;
+    // Eine fertige Prüfung nie gegen eine offene tauschen, Eigenes des Nutzers nie entfernen.
+    if (checked(from) && !checked(into)) [from, into] = [into, from];
+    if (own(from) || (checked(from) && checked(into) && bucket(from.verdict) !== bucket(into.verdict))) continue;
+    claims.delete(from.id);
+    if (into.aside && !from.aside) claims.set(into.id, { ...into, aside: undefined });
+    mergedInto.set(from.id, into.id);
+  }
+  for (const w of plan.weights ?? []) {
+    const c = claims.get(w.claimId);
+    // Selbst Markiertes ist nie Beiwerk.
+    if (c && !c.byUser) claims.set(c.id, { ...c, aside: w.aside || undefined });
+  }
+  const left = [...claims.values()];
+  const had = new Set(before.claims.map((c) => c.aspectId));
+  const aspects = s.aspects.filter((a) => !had.has(a.id) || left.some((c) => c.aspectId === a.id));
+  const hadAspects = new Set(before.aspects.map((a) => a.topicId));
+  const topics = s.topics.filter((t) => !hadAspects.has(t.id) || !!t.historicalReviews?.length || aspects.some((a) => a.topicId === t.id));
+
+  const groups = new Map<string, Claim[]>();
+  for (const c of left) {
+    if (!c.researchGroup) continue;
+    const key = subjectKey({ ownerId: c.aspectId, researchGroup: c.researchGroup });
+    groups.set(key, [...(groups.get(key) ?? []), c]);
+  }
+  const old = s.contexts ?? [];
+  const contexts = old.filter((c) => c.researchGroup ? groups.has(subjectKey(c)) : topics.some((t) => t.id === c.ownerId));
+  const latestEnd = (members: Claim[]) => Math.max(...members.map((c) => s.segments.find((x) => x.id === c.segmentId)?.end ?? c.start));
+  for (const [key, members] of groups) {
+    const { aspectId: ownerId, researchGroup } = members[0];
+    const group = researchGroup!;
+    if (!contexts.some((c) => subjectKey(c) === key)) {
+      for (const c of old.filter((x) => subjectKey(x) === carried.get(key))) contexts.push({ ...c, ownerId, researchGroup: group });
+    }
+    const given = plan.contexts.find((c) => c.aspectId === ownerId && c.researchGroup.trim() === group);
+    if (!given?.text.trim()) continue;
+    const at = latestEnd(members);
+    const same = contexts.findIndex((c) => subjectKey(c) === key && c.at === at);
+    const entry = { ownerId, researchGroup: group, at, text: given.text.trim(), centralClaimId: contexts[same]?.centralClaimId ?? null, current: contexts[same]?.current ?? false };
+    if (same >= 0) contexts[same] = entry;
+    else contexts.push(entry);
+  }
+
+  const current = s.session.currentTopicId;
+  return {
+    ...s,
+    claims: left,
+    aspects,
+    topics,
+    contexts: contexts.map((c) => c.centralClaimId && mergedInto.has(c.centralClaimId) ? { ...c, centralClaimId: mergedInto.get(c.centralClaimId)! } : c),
+    session: { ...s.session, currentTopicId: topics.some((t) => t.id === current) ? current : undefined },
+  };
 }

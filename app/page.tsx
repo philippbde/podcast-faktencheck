@@ -20,7 +20,7 @@ export default function Home() {
         </span>
         <div>
           <h1 className="text-2xl font-semibold">Podcast-Faktencheck</h1>
-          <p className="text-sm text-ink-2">Mithören, in Themen gliedern, Fakten prüfen.</p>
+          <p className="text-sm text-ink-2">Mithören, in Themen gliedern, Aussagen prüfen.</p>
         </div>
         <div className="ml-auto flex items-center gap-1">
           <HomeButtons />
@@ -29,6 +29,11 @@ export default function Home() {
           <Settings size={18} />
         </a>
       </div>
+
+      <a href="/onboarding" className="mb-6 flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-5 py-4 hover:border-accent">
+        <span><span className="block text-sm font-semibold">Neu hier? In vier Schritten zur ersten Folge.</span><span className="text-[13px] text-ink-2">Zugänge einrichten, Prüfumfang wählen und Ergebnisse verstehen.</span></span>
+        <ArrowUpRight size={18} className="shrink-0 text-accent" />
+      </a>
 
       {!ready && (
         <a href="/settings" className="mb-4 flex items-center gap-3 rounded-2xl border border-warn/40 bg-warn/10 px-4 py-3 text-[13px] hover:border-warn">
@@ -65,7 +70,7 @@ export default function Home() {
               <VerdictBar st={st} className="mt-4" />
               <div className="mt-2 flex items-center justify-between text-xs text-ink-3">
                 <span>
-                  {topicCount} Themen · {claimCount} Fakten · {new Date(session.createdAt).toLocaleDateString("de-DE")}
+                  {topicCount} Themen · {claimCount} Aussagen · {new Date(session.createdAt).toLocaleDateString("de-DE")}
                 </span>
                 <StatCounts st={st} />
               </div>

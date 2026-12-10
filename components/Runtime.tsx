@@ -40,7 +40,7 @@ function ThrottleNotice({ id }: { id: string }) {
     const p = await res.json().catch(() => ({}));
     setBusy(false);
     if (!res.ok) return notify(p.error ?? "Konnte die Kostenbremse nicht aufheben.");
-    notify(p.queued > 0 ? `Kostenbremse aufgehoben. ${p.queued} ausgelassene ${p.queued === 1 ? "Fakt wird" : "Fakten werden"} jetzt nachgeprüft.` : "Kostenbremse aufgehoben. Es wird wieder wie eingestellt geprüft.");
+    notify(p.queued > 0 ? `Kostenbremse aufgehoben. ${p.queued} ausgelassene ${p.queued === 1 ? "Aussage wird" : "Aussagen werden"} jetzt nachgeprüft.` : "Kostenbremse aufgehoben. Es wird wieder wie eingestellt geprüft.");
   }
   return (
     <span className="flex items-center gap-1.5 rounded-full bg-warn/15 px-3 py-1 text-xs text-ink" title="Diese Folge hat über 2 $ Claude-Kosten. Es wird eine Stufe sparsamer und nur mit Sonnet geprüft. Per Klick prüfen geht weiterhin.">
@@ -65,7 +65,7 @@ function Status({ s }: { s: Snapshot }) {
     );
   const failedChecks = s.claims.some((c) => c.verdict === "unchecked" && c.reasoning.startsWith("Prüfung fehlgeschlagen:"));
   const retry = failedChecks || s.session.contextStatus === "error" || progress.startsWith("Gliederung pausiert");
-  const parts = [progress, pending ? `${pending} ${pending === 1 ? "Fakt wird" : "Fakten werden"} geprüft` : "", failedChecks ? "Faktenprüfung fehlgeschlagen" : "", s.session.contextStatus === "error" ? "Kontext-Recherche fehlgeschlagen" : ""].filter(Boolean);
+  const parts = [progress, pending ? `${pending} ${pending === 1 ? "Aussage wird" : "Aussagen werden"} geprüft` : "", failedChecks ? "Faktenprüfung fehlgeschlagen" : "", s.session.contextStatus === "error" ? "Kontext-Recherche fehlgeschlagen" : ""].filter(Boolean);
   if (!parts.length) return null;
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-xs text-ink-2">
@@ -106,7 +106,7 @@ function Player({ s }: { s: Snapshot }) {
   const follow = s.session.mode === "follow";
   const lastSent = useRef(-1);
 
-  // Zeitsprünge aus Fakten/Transkript an den Player geben
+  // Zeitsprünge aus Aussagen/Transkript an den Player geben
   useEffect(() => {
     const a = ref.current;
     if (!a || !seek) return;
@@ -114,19 +114,19 @@ function Player({ s }: { s: Snapshot }) {
     void a.play().catch(() => {});
   }, [seek?.n]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  function report() {
+  function report(force = false) {
     const a = ref.current;
     if (!a) return;
     useStore.getState().setPlaybackTime(a.currentTime);
     if (!follow) return;
-    if (Math.abs(a.currentTime - lastSent.current) < 5) return;
+    if (!force && Math.abs(a.currentTime - lastSent.current) < 5) return;
     lastSent.current = a.currentTime;
     void fetch(`/api/sessions/${s.session.id}/position`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ t: a.currentTime }) });
   }
 
   return (
     <div className="flex min-w-0 flex-1 items-center gap-2 sm:max-w-xl">
-      <audio ref={ref} src={s.session.audioUrl!} controls preload="metadata" className="h-8 min-w-0 flex-1" onTimeUpdate={report} onSeeked={report} onLoadedMetadata={report} />
+      <audio ref={ref} src={s.session.audioUrl!} controls preload="metadata" className="h-8 min-w-0 flex-1" onTimeUpdate={() => report()} onSeeking={() => report(true)} onEnded={() => report(true)} onLoadedMetadata={() => report(true)} />
       {follow && <span className="hidden shrink-0 rounded-full bg-accent/10 px-2 py-0.5 text-[10px] font-semibold text-accent sm:inline">Mitlaufen</span>}
     </div>
   );
@@ -306,12 +306,12 @@ function useNoTabAudio() {
   return v;
 }
 
-/** Fakt prüfen lassen (Button „Prüfen“ / „Erneut prüfen“). */
-export async function requestCheck(sessionId: string, claimId: string, notify: (t: string) => void, note?: string, group = false) {
+/** Aussage prüfen lassen (Button „Prüfen“ / „Erneut prüfen“). */
+export async function requestCheck(sessionId: string, claimId: string, notify: (t: string) => void, options: { note?: string; openOnly?: boolean; through?: number } = {}) {
   const res = await fetch(`/api/sessions/${sessionId}/claims/${claimId}/check`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ note, group }),
+    body: JSON.stringify(options),
   });
   if (!res.ok) notify((await res.json().catch(() => ({}))).error ?? "Prüfung konnte nicht gestartet werden.");
 }

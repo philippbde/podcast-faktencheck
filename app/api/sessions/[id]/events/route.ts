@@ -1,6 +1,6 @@
 import { getSnapshot } from "@/lib/db";
 import { recoverStale } from "@/lib/pipeline";
-import { subscribe } from "@/lib/bus";
+import { subscribe, subscribeResync } from "@/lib/bus";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -24,9 +24,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       };
       send("snapshot", snap);
       const unsub = subscribe(id, (op) => send("op", op));
+      const unsync = subscribeResync(id, () => send("snapshot", getSnapshot(id)));
       const ping = setInterval(() => send("ping", Date.now()), 25000);
       cleanup = () => {
         unsub();
+        unsync();
         clearInterval(ping);
       };
       req.signal.addEventListener("abort", () => {

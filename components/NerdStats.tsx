@@ -197,7 +197,7 @@ function Panel({ s, close }: { s: Snapshot; close: () => void }) {
           }
         />
       )}
-      <Row k="Baum" v={`${s.topics.length} Themen · ${s.aspects.length} Aspekte · ${s.claims.length} Fakten`} />
+      <Row k="Baum" v={`${s.topics.length} Themen · ${s.aspects.length} Unterthemen · ${s.claims.length} Aussagen`} />
       <Row k="Urteile" v={Object.entries(verdicts).map(([k, n]) => `${k} ${n}`).join(" · ") || "–"} />
 
       <Sep />

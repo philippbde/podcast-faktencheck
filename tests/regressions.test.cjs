@@ -18,6 +18,7 @@ function load(file, mocks, extra = {}) {
   }).outputText, context, { filename: file });
   return context.exports;
 }
+const tree = load('lib/tree.ts', {});
 const flush = () => new Promise(setImmediate);
 function deferred() {
   let resolve, reject;
@@ -32,15 +33,18 @@ const snapshot = () => ({
 });
 const emptyAnalysis = { new_topics: [], new_aspects: [], claims: [], renames: [], summaries: [],
   move_aspects: [], merge_topics: [], speaker_names: [], speaker_matches: [] };
-function claude(create) {
-  class SDK { constructor() { this.beta = { messages: { create } }; } }
+function claude(create, parse, options = {}) {
+  class SDK { constructor() { this.beta = { messages: { create, parse: parse ?? (async () => {
+    throw new SDK.BadRequestError('compiled grammar is too large');
+  }) } }; } }
+  SDK.BadRequestError = class extends Error {};
   return load('lib/claude.ts', {
     '@anthropic-ai/sdk': SDK,
     '@anthropic-ai/sdk/helpers/beta/zod': { betaZodOutputFormat: () => ({}) },
-    './settings': { getSettings: () => ({ anthropicKey: 'mock', checkQuality: 'fast' }) },
-    './tree': { fmtTime: String, speakerRun: () => '' },
+    './settings': { getSettings: () => ({ anthropicKey: 'mock', checkQuality: 'fast', ...options.settings }) },
+    './tree': tree,
     './limits': { recordingFetch: undefined },
-    './claude-cli': { runClaudeCli: () => { throw new Error('CLI im Test nicht erwartet'); }, CliError: Error },
+    './claude-cli': { runClaudeCli: options.cli ?? (() => { throw new Error('CLI im Test nicht erwartet'); }), CliError: Error },
   });
 }
 const verdict = { type: 'tool_use', name: 'submit_verdict', id: 'v',
@@ -49,6 +53,98 @@ function response(content, searches = 0, stop_reason = 'tool_use') {
   return { content, stop_reason, model: 'claude-sonnet-5-5',
     usage: { input_tokens: 100, output_tokens: 50, server_tool_use: { web_search_requests: searches } } };
 }
+
+const completeAnalysis = { ...emptyAnalysis, claim_updates: [], conversation_contexts: [], segment_kinds: [],
+  episode_summary: null, episode_title: null };
+const analysisCall = (input) => ({ type: 'tool_use', name: 'submit_analysis', id: 'a', input });
+
+test('subscription failures never use the API unless fallback is explicitly enabled, for checks and auxiliary work', async () => {
+  for (const subscriptionApiFallback of [undefined, false]) {
+    let apiCalls = 0;
+    const failure = Object.assign(new Error('Abo-Limit'), { cost: [{ model: 'Claude (Abo)', tokens: 10 }] });
+    const api = claude(async () => { apiCalls++; }, async () => { apiCalls++; }, {
+      settings: { useSubscription: true, useSubscriptionAux: true, subscriptionApiFallback },
+      cli: async () => { throw failure; },
+    });
+    for (const call of [() => api.checkClaim(snapshot(), 'c'), () => api.analyzeSpeakers(snapshot())]) {
+      await assert.rejects(call, e => e === failure && e.cost.length === 1);
+    }
+    assert.equal(apiCalls, 0);
+  }
+});
+
+test('explicit API fallback retains subscription usage and returns the API result', async () => {
+  let apiCalls = 0;
+  const api = claude(async () => { apiCalls++; return response([verdict], 1); }, undefined, {
+    settings: { useSubscription: true, subscriptionApiFallback: true },
+    cli: async () => { throw Object.assign(new Error('Abo-Limit'), { cost: [{ model: 'Claude (Abo)', tokens: 10 }] }); },
+  });
+  const result = await api.checkClaim(snapshot(), 'c');
+  assert.equal(apiCalls, 1);
+  assert.equal(result.result.verdict, 'true');
+  assert.equal(result.cost.length, 2);
+});
+
+test('subscription mode returns CLI results without touching an available API key', async () => {
+  let cliCalls = 0;
+  const api = claude(async () => { throw new Error('API must not run'); }, undefined, {
+    settings: { useSubscription: true, useSubscriptionAux: true },
+    cli: async () => { cliCalls++; return { structured: verdict.input, toolUses: ['WebSearch'], cost: [] }; },
+  });
+  const result = await api.checkClaim(snapshot(), 'c');
+  assert.equal(result.result.verdict, 'true');
+  assert.equal(cliCalls, 1);
+});
+
+test('outline fallback corrects invalid fields immediately and counts both responses', async () => {
+  const requests = [];
+  const api = claude(async (body) => {
+    requests.push(body);
+    return response([analysisCall(requests.length === 1 ? { ...completeAnalysis, claims: 'invalid' } : completeAnalysis)]);
+  });
+  const result = await api.analyzeChunk(snapshot(), [], [], false);
+  assert.equal(requests.length, 2);
+  assert.match(requests[1].messages[0].content, /claims:/);
+  assert.equal(result.cost.length, 2);
+  assert.equal(result.analysis.claims.length, 0);
+});
+
+test('outline fallback stops after one correction and reports invalid fields with all costs', async () => {
+  let calls = 0;
+  const api = claude(async () => { calls++; return response([analysisCall({ ...completeAnalysis, claims: null })]); });
+  await assert.rejects(api.analyzeChunk(snapshot(), [], [], false), e => {
+    assert.match(e.message, /claims:/);
+    assert.equal(e.cost.length, 2);
+    return true;
+  });
+  assert.equal(calls, 2);
+});
+
+test('outline fallback retains usage if the correction request fails', async () => {
+  const failure = new Error('offline');
+  let calls = 0;
+  const api = claude(async () => { if (calls++) throw failure; return response([]); });
+  await assert.rejects(api.analyzeChunk(snapshot(), [], [], false), e => {
+    assert.equal(e, failure);
+    assert.equal(e.cost.length, 1);
+    return true;
+  });
+});
+
+test('outline fallback rejects truncated output even when its tool input validates', async () => {
+  const api = claude(async () => response([analysisCall(completeAnalysis)], 0, 'max_tokens'));
+  await assert.rejects(api.analyzeChunk(snapshot(), [], [], false), /Tokenlimit erreicht/);
+});
+
+test('outline fallback does not retry refusals or unrelated API errors', async () => {
+  let calls = 0;
+  const api = claude(async () => { calls++; return response([], 0, 'refusal'); });
+  await assert.rejects(api.analyzeChunk(snapshot(), [], [], false), /abgelehnt/);
+  assert.equal(calls, 1);
+  const failure = new Error('offline');
+  const direct = claude(async () => { throw new Error('unexpected fallback'); }, async () => { throw failure; });
+  await assert.rejects(direct.analyzeChunk(snapshot(), [], [], false), e => e === failure);
+});
 
 test('rejects a second verdict without research and retains both rounds of costs', async () => {
   let calls = 0;
@@ -108,8 +204,10 @@ function pipeline(overrides = {}) {
   let nextId = 0;
   const ops = [], usage = [];
   const api = load('lib/pipeline.ts', {
-    './claude': { friendlyError: String, analyzeChunk: async () => ({ analysis: emptyAnalysis, cost: [] }), ...overrides.claude },
+    './claude': { friendlyError: String, analyzeChunk: async () => ({ analysis: emptyAnalysis, cost: [] }),
+      reviewOutline: async () => ({ review: { ...emptyAnalysis, move_claims: [], merge_claims: [], group_contexts: [], weights: [], profile: null }, cost: [] }), ...overrides.claude },
     './db': {
+      saveStructure: (_sid, next) => Object.assign(snap, next),
       getSnapshot: () => snap,
       applyAndPublish: (_sid, op) => {
         ops.push(op);
@@ -118,7 +216,7 @@ function pipeline(overrides = {}) {
         if (op.type === 'add_speaker') snap.speakers.push(op.speaker);
         if (op.type === 'add_segment') snap.segments.push(op.segment);
         if (op.type === 'add_claim') snap.claims.push(op.claim);
-        if (op.type === 'topic_review') snap.topics.find(t => t.id === op.topicId).review = op.review;
+        if (op.type === 'conversation_context') snap.contexts = tree.applyOp(snap, op).contexts;
         if (op.type === 'add_topic') snap.topics.push(op.topic);
         if (op.type === 'add_aspect') snap.aspects.push(op.aspect);
       },
@@ -127,7 +225,7 @@ function pipeline(overrides = {}) {
     './bus': { publish: () => {}, listenerCount: () => 0 },
     './debugstats': { bootedAt: 0, statsOf: () => ({ audioChunks: 0, audioBytes: 0, calls: [], analyses: [], ops: 0, opTypes: {}, interims: 0 }), traceAnalysis() {}, traceAudio() {}, traceCall() {} },
     './settings': { getSettings: () => ({ autoCheckThreshold: .75, checkQuality: 'fast' }) },
-    './tree': { ...load('lib/tree.ts', {}), newId: () => `seg${++nextId}` },
+    './tree': { ...tree, newId: () => `seg${++nextId}` },
     './checklevels': { stricter: t => t >= .75 ? t : t >= .6 ? .75 : .6 },
     './deepgram': { DEEPGRAM_USD_PER_MIN: { prerecorded: 0 },
       transcribeUrl: async () => ({ segments: [{ speaker: 0, start: 0, end: 240, text: 'Test' }], duration: 240 }),
@@ -260,6 +358,116 @@ test('a live connection failure aborts concurrent analysis before removing its r
   assert.equal(snap.session.status, 'error');
 });
 
+
+test('a fresh recording replaces an open stream and an old stop cannot finish the new recording', async () => {
+  const closing = deferred();
+  class Live {
+    constructor(onSegments) { this.emit = onSegments; this.closed = false; this.startedAt = Date.now(); }
+    cancel(preserve) { this.closed = true; this.preserved = preserve; }
+    finish() { return closing.promise; }
+  }
+  const { api, snap } = pipeline({ deepgram: { DeepgramLive: Live } });
+  snap.session.source = 'live';
+  snap.session.mode = 'live';
+  const runner = api.startLive('s');
+  const old = runner.live;
+  api.stopLive('s');
+  api.startLive('s');
+  assert.notEqual(runner.live, old);
+  assert.equal(old.closed, true);
+  assert.equal(old.preserved, true);
+  closing.resolve();
+  await flush();
+  assert.equal(runner.ended, false);
+  assert.equal(snap.session.status, 'running');
+  assert.equal(api.runnerOf('s'), runner);
+  api.cancelSession('s');
+});
+
+test('live restart restores stored transcript that has not been analyzed', () => {
+  class Live { constructor() { this.closed = false; } cancel() { this.closed = true; } }
+  const { api, snap } = pipeline({ deepgram: { DeepgramLive: Live } });
+  snap.session.source = 'live';
+  snap.session.mode = 'live';
+  snap.session.analyzedUntil = 20;
+  snap.segments.push({ id: 'done', start: 0, end: 20 }, { id: 'waiting', start: 21, end: 30 });
+  const runner = api.startLive('s');
+  assert.deepEqual(Array.from(runner.backlog, x => x.id), ['waiting']);
+  assert.equal(runner.shown.size, 2);
+  api.cancelSession('s');
+});
+
+test('historical refinement adds facts serially, prioritizes live audio and preserves current state', async () => {
+  class Live { constructor() { this.closed = false; } cancel() { this.closed = true; } }
+  const pending = deferred();
+  const calls = [];
+  const { api, snap, ops } = pipeline({ deepgram: { DeepgramLive: Live }, claude: {
+    analyzeChunk: async (_s, segs, _before, _final, _signal, refine) => {
+      calls.push({ ids: segs.map(s => s.id), refine });
+      if (calls.length === 1) return pending.promise;
+      return { analysis: completeAnalysis, cost: [] };
+    },
+  } });
+  Object.assign(snap.session, { source: 'live', mode: 'live', analyzedUntil: 250, currentTopicId: 't' });
+  snap.aspects.push({ id: 'a', topicId: 't', title: 'Thema' });
+  snap.segments.push(...[0, 130, 230].map((start, i) => ({ id: `old${i}`, speakerId: 's_sp0', start, end: start + 20, text: 'Ein Detail' })));
+  const runner = api.startLive('s');
+  assert.equal(api.refineSession('s'), 3);
+  assert.equal(api.refineSession('s'), 3); // repeated request shares the same queue
+  runner.backlog.push({ id: 'live', speakerId: 's_sp0', start: 251, end: 290, text: 'Aktuell' });
+  pending.resolve({ analysis: { ...completeAnalysis,
+    claims: [{ ref: 'C1', aspect: 'a', research_group: null, segment_id: 'old0', text: 'Ein Detail', quote: 'Ein Detail', type: 'scientific', checkworthiness: .2 }],
+    summaries: [{ id: 't', summary: 'Veraltete Zusammenfassung' }],
+    episode_summary: 'Alte Folge', episode_title: 'Alter Titel',
+    speaker_names: [{ speaker_id: 's_sp0', name: 'Falsch' }],
+    conversation_contexts: [{ owner: 't', research_group: null, context: 'Früher', central_claim: null, current: true }],
+  }, cost: [] });
+  await flush();
+  assert.deepEqual(calls.map(c => Array.from(c.ids)), [['old0'], ['live'], ['old1', 'old2']]);
+  assert.deepEqual(calls.map(c => c.refine), [true, false, true]);
+  assert.equal(snap.session.analyzedUntil, 290);
+  assert.equal(snap.session.currentTopicId, 't');
+  assert.equal(snap.claims.find(c => c.text === 'Ein Detail').verdict, 'unchecked');
+  assert.equal(snap.claims.find(c => c.id === 'c').text, 'Test');
+  assert.equal(runner.refinement.length, 0);
+  assert.ok(!ops.some(op => op.type === 'update_summary' || op.type === 'rename_speaker'));
+  assert.equal(snap.contexts[0].current, false);
+  api.cancelSession('s');
+});
+
+test('failed historical refinement keeps its queue and leaves the live recording active', async () => {
+  class Live { constructor() { this.closed = false; } cancel() { this.closed = true; } }
+  const { api, snap } = pipeline({ deepgram: { DeepgramLive: Live }, claude: {
+    analyzeChunk: async () => { throw new Error('offline'); },
+  } });
+  Object.assign(snap.session, { source: 'live', mode: 'live', analyzedUntil: 20 });
+  snap.segments.push({ id: 'old', speakerId: 's_sp0', start: 0, end: 20, text: 'Detail' });
+  const runner = api.startLive('s');
+  api.refineSession('s');
+  await flush();
+  assert.equal(runner.refinement.length, 1);
+  assert.ok(runner.refinementRetryAt > Date.now());
+  assert.equal(runner.live.closed, false);
+  assert.equal(snap.session.status, 'running');
+  assert.equal(snap.session.analyzedUntil, 20);
+  api.cancelSession('s');
+});
+
+test('completed recordings can be refined without transcribing audio again', async () => {
+  const calls = [];
+  const { api, snap } = pipeline({ claude: { analyzeChunk: async (_s, segs, _before, final, _signal, refine) => {
+    calls.push({ final, refine, ids: Array.from(segs, s => s.id) });
+    return { analysis: completeAnalysis, cost: [] };
+  } }, deepgram: { transcribeUrl: () => { throw new Error('must not transcribe'); } } });
+  Object.assign(snap.session, { status: 'done', source: 'live', mode: 'live', analyzedUntil: 20 });
+  snap.segments.push({ id: 'old', speakerId: 's_sp0', start: 0, end: 20, text: 'Detail' });
+  assert.equal(api.refineSession('s'), 1);
+  await flush();
+  assert.deepEqual(calls, [{ final: false, refine: true, ids: ['old'] }, { final: true, refine: false, ids: [] }]);
+  assert.equal(snap.session.status, 'done');
+  assert.equal(snap.session.analyzedUntil, 20);
+  assert.equal(api.runnerOf('s'), undefined);
+});
 
 test('resumed live voices are merged automatically and dismissed voices stay separate', async () => {
   class Live {
@@ -595,32 +803,364 @@ test('topic check researches open claims across aspects once and excludes comple
   assert.equal(snap.claims.find(c => c.id === 'outside').verdict, 'unchecked');
 });
 
-test('continuous topic check catches a changed summary once, preserves individual verdicts and stops on disable', async () => {
+const ergoClaims = require('./fixtures/amazon-ergo.json');
+const groupName = 'Amazon Ergo · Veröffentlichung und Benchmarks';
+const group = { ownerId: 'a_nfvegicb', researchGroup: groupName };
+const all = { mode: 'all', speakerId: null };
+function ergoEpisode(s) {
+  s.topics = [{ id: 'ai', title: 'Nvidia & KI-Chip-Exporte', summary: 'Über Chips und offene Modelle.' }];
+  s.aspects = [{ id: group.ownerId, topicId: 'ai' }, { id: 'other-aspect', topicId: 'ai' }];
+  s.claims = ergoClaims.map((c, i) => ({ ...c, position: i, speakerId: 'host', sources: [], finding: '', reasoning: '' }));
+  s.claims.push({ ...s.claims[3], aspectId: 'other-aspect', id: 'same-name', start: 1300, verdict: 'unchecked' });
+}
+
+test('the seven Amazon Ergo claims share one card through filtering, playback and rewind', () => {
+  const s = snapshot();
+  ergoEpisode(s);
+  const first = s.claims.find(c => c.id === 'c_owclkaav');
+  first.segmentId = 'opening';
+  s.segments = [{ id: 'opening', text: first.quote }];
+  const end = 7565;
+  s.contexts = [
+    { ...group, at: 7460, centralClaimId: first.id, text: 'Vorstellung des Modells', current: true },
+    { ...group, at: end, centralClaimId: null, text: 'Diskussion der Benchmarks', current: true },
+  ];
+  const card = (t, filter = all, essential = false) => tree.tickerAt(s, filter, essential, 'time', t).current;
+  assert.equal(card(end).title, groupName);
+  assert.deepEqual(Array.from(card(end).members, c => c.id).sort(), ergoClaims.filter(c => c.researchGroup).map(c => c.id).sort());
+  assert.equal(card(end).members.filter(tree.isOpenClaim).length, 3);
+  assert.equal(card(end).central, undefined);
+  assert.equal(card(end).context, 'Diskussion der Benchmarks');
+  assert.equal(card(7473).context, 'Vorstellung des Modells');
+  assert.equal(card(7473).central, first);
+  assert.equal(card(7473).members.length, 2);
+  assert.equal(card(7448).central, undefined);
+  assert.equal(card(7448).context, '');
+  assert.equal(card(1370).title, s.topics[0].title);
+  assert.equal(card(1200), undefined);
+  assert.deepEqual(Array.from(card(end, { ...all, mode: 'problems' }).members, c => c.id), ['c_ms5x3v92']);
+  assert.equal(card(end, { ...all, mode: 'open' }).members.length, 3);
+  assert.equal(card(end, { ...all, speakerId: 'guest' }), undefined);
+  assert.equal(card(end, all, true), undefined);
+  assert.equal(card(Infinity).members.length, 7);
+  s.contexts.push({ ownerId: 'ai', researchGroup: null, at: end + 1, current: true, text: 'Anderes Thema im Gespräch', centralClaimId: null });
+  assert.equal(card(Infinity).title, s.topics[0].title);
+  assert.equal(card(end).title, groupName);
+});
+
+test('one click checks one Ergo claim; a group click takes only the remaining visible open IDs once', async () => {
+  const single = deferred(), calls = [];
+  const { api, snap } = pipeline({ claude: {
+    checkClaim: (_s, id) => { calls.push([id]); return single.promise; },
+    checkClaims: async (_s, ids) => {
+      calls.push(Array.from(ids));
+      return { results: new Map(ids.map(id => [id, verdict.input])), cost: [] };
+    },
+  } });
+  ergoEpisode(snap);
+  const preserved = snap.claims.filter(c => tree.hasResult(c)).map(c => [c.id, c.verdict]);
+  api.enqueueCheck('s', 'c_k4j2jnd2');
+  const requested = new Set(snap.claims.map(c => c.id));
+  // Even an overbroad or stale client list cannot pull in a different subject or future claim.
+  assert.equal(api.enqueueTopic('s', 'ai', requested, group, 7530), 0);
+  assert.equal(api.enqueueTopic('s', 'ai', requested, group, 7565), 2);
+  assert.equal(api.enqueueTopic('s', 'ai', requested, group, 7565), 0);
+  assert.deepEqual(calls, [['c_k4j2jnd2'], ['c_m4zvnda9', 'c_531ipkan']]);
+  single.resolve({ result: verdict.input, cost: [] });
+  await flush();
+  assert.ok(preserved.every(([id, v]) => snap.claims.find(c => c.id === id).verdict === v));
+  assert.equal(snap.claims.find(c => c.id === 'same-name').verdict, 'unchecked');
+});
+
+test('analysis resolves new and existing claim references and changing context never starts research', async () => {
   const calls = [];
-  const { api, snap } = pipeline({ claude: { checkClaim: (s, id, _fast, signal) => {
-    const d = deferred();
-    calls.push({ text: s.claims.find(c => c.id === id).text, signal, ...d });
-    return d.promise;
+  class Live { constructor(emit) { this.emit = emit; } cancel() {} }
+  let makeAnalysis;
+  const { api, snap } = pipeline({ deepgram: { DeepgramLive: Live }, claude: {
+    analyzeChunk: async (s, segs) => ({ cost: [], analysis: { ...emptyAnalysis, ...makeAnalysis(s, segs[0]) } }),
+    checkClaim: (...args) => { calls.push(args); throw Error('unexpected check'); },
+    checkClaims: (...args) => { calls.push(args); throw Error('unexpected batch'); },
+    researchContext: (...args) => { calls.push(args); throw Error('unexpected research'); },
+  } });
+  snap.session.mode = snap.session.source = 'live';
+  snap.session.followTopicCheck = true;
+  snap.topics[0].thesis = 'Frühere synthetische These';
+  snap.topics[0].historicalReviews = [{ statement: 'Früher geprüfter Wortlaut', verdict: 'true' }];
+  const context = (owner, name, ref, text = 'Gespräch über die Modellvorstellung.') =>
+    ({ owner, research_group: name, central_claim: ref, context: text, current: true });
+  const runner = api.startLive('s');
+  async function emit(start, text, analysis) {
+    makeAnalysis = analysis;
+    runner.live.emit([{ speaker: 0, start, end: start + 26, text }]);
+    await flush();
+  }
+  await emit(0, 'Das Modell heißt Ergo.', (_s, seg) => ({
+    new_topics: [{ ref: 'T1', title: 'KI', summary: '' }],
+    new_aspects: [{ ref: 'A1', topic: 'T1', title: 'Modelle', summary: '' }],
+    claims: [{ ref: 'C1', aspect: 'A1', research_group: groupName, segment_id: seg.id, text: 'Das Modell heißt Ergo.',
+      quote: 'Modell heißt Ergo', type: 'scientific', checkworthiness: .2 }],
+    conversation_contexts: [context('A1', groupName, 'C1')],
+  }));
+  const c = snap.claims.at(-1), topicId = snap.aspects.at(-1).topicId;
+  assert.equal(snap.contexts.at(-1).centralClaimId, c.id);
+  assert.equal(snap.contexts.at(-1).ownerId, c.aspectId);
+  const updated = 'Die Moderation vergleicht die Modellnamen.';
+  await emit(26, 'Weiter zum Namen.', () => ({ conversation_contexts: [context(c.aspectId, groupName, c.id, updated)] }));
+  assert.equal(snap.contexts.at(-1).centralClaimId, c.id);
+  assert.equal(snap.contexts.at(-1).text, updated);
+  await emit(52, 'Anderes Thema.', () => ({ conversation_contexts: [context('t', null, c.id)] }));
+  assert.equal(snap.contexts.at(-1).centralClaimId, null);
+  await emit(78, 'Zurück zu KI.', () => ({ conversation_contexts: [context(topicId, null, c.id)] }));
+  assert.equal(snap.contexts.at(-1).centralClaimId, c.id);
+  await emit(104, 'Noch ein Modell.', () => ({ conversation_contexts: [context(c.aspectId, groupName, 'unknown')] }));
+  assert.equal(snap.contexts.at(-1).centralClaimId, null);
+  c.quote = 'Diese Behauptung steht nicht im Transkript.';
+  await emit(130, 'Mehr dazu.', () => ({ conversation_contexts: [context(c.aspectId, groupName, c.id)] }));
+  assert.equal(snap.contexts.at(-1).centralClaimId, null);
+  api.cancelSession('s');
+  api.recoverStale('s');
+  assert.deepEqual(calls, []);
+  assert.equal(c.verdict, 'unchecked');
+  assert.equal(snap.topics[0].historicalReviews[0].statement, 'Früher geprüfter Wortlaut');
+});
+
+test('claim research receives its original, nearby transcript and neutral group and topic context', async () => {
+  const s = snapshot();
+  ergoEpisode(s);
+  const c = s.claims.find(c => c.id === 'c_k4j2jnd2');
+  s.contexts = [{ ...group, at: 1, text: 'Preisvergleich', centralClaimId: null },
+    { ownerId: 'ai', researchGroup: null, at: 1, text: 'Offene Modelle', centralClaimId: null }];
+  s.segments = [{ start: c.start, text: 'Das sind die geschätzten Preise.' }];
+  const prompts = [];
+  const api = claude(async body => { prompts.push(body.messages[0].content); return response([verdict], 1); });
+  await api.checkClaim(s, c.id);
+  const prompt = JSON.stringify(prompts[0]);
+  for (const text of [c.quote, groupName, 'Preisvergleich', 'Offene Modelle', 'Neutraler Gesprächskontext', 'externen Quellen', s.segments[0].text]) {
+    assert.ok(prompt.includes(text), text);
+  }
+});
+
+test('context revisions and historical reviews survive SQLite migration, reload and a topic merge', () => {
+  const os = require('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'conversation-context-'));
+  const open = () => load('lib/db.ts', { './tree': tree, './bus': { publish() {} }, './seed': { seedDemo() {} } },
+    { process: { cwd: () => dir } });
+  let db = open();
+  try {
+    const d = db.db();
+    d.exec("INSERT INTO sessions (id,title,source,created_at) VALUES ('s','Test','live','2026-12-09')");
+    d.exec('ALTER TABLE sessions ADD COLUMN follow_topic_check INTEGER DEFAULT 1');
+    d.exec('ALTER TABLE topics ADD COLUMN review TEXT');
+    const review = { statement: 'Der damalige Wortlaut.', verdict: 'false', checkedAt: '2026-05-01', finding: 'Alter Befund', sources: [] };
+    d.prepare('INSERT INTO topics(id,session_id,title,position,review) VALUES (?,?,?,?,?)').run('old','s','Früher',0,JSON.stringify(review));
+    d.close();
+    db = open();
+    let snapshot = db.getSnapshot('s');
+    assert.equal(snapshot.session.followTopicCheck, undefined);
+    assert.deepEqual(JSON.parse(JSON.stringify(snapshot.topics[0].historicalReviews)), [review]);
+    const ops = [
+      { type: 'add_topic', topic: { id: 'new', title: 'KI', summary: 'Über Modelle', position: 1 } },
+      { type: 'add_aspect', aspect: { id: group.ownerId, topicId: 'old', title: 'Modelle', summary: '', position: 0 } },
+      ...[11,22].map(at => ({ type: 'conversation_context', context: { ...group, at, text: String(at), centralClaimId: null, current: true } })),
+      { type: 'conversation_context', context: { ownerId: 'old', researchGroup: null, at: 25, text: 'Früherer Kontext', current: true, centralClaimId: null } },
+      { type: 'session_meta', patch: { currentTopicId: 'old' } },
+      { type: 'merge_topics', from: 'old', into: 'new' },
+    ];
+    for (const op of ops) {
+      db.persistOp('s', op);
+      snapshot = tree.applyOp(snapshot, op);
+    }
+    db.db().close();
+    db = open();
+    const stored = db.getSnapshot('s');
+    assert.equal(stored.aspects[0].topicId, 'new');
+    assert.equal(stored.session.currentTopicId, 'new');
+    assert.equal(tree.contextAt(stored, { ownerId: 'new', researchGroup: null }).text, 'Früherer Kontext');
+    assert.deepEqual(JSON.parse(JSON.stringify(stored.contexts)), JSON.parse(JSON.stringify(snapshot.contexts)));
+    assert.equal(tree.contextAt(stored, group, 15).text, '11');
+    assert.equal(tree.contextAt(stored, group).text, '22');
+    assert.deepEqual(JSON.parse(JSON.stringify(stored.topics[0].historicalReviews)), [review]);
+    assert.deepEqual(JSON.parse(JSON.stringify(snapshot.topics[0].historicalReviews)), [review]);
+    db.deleteSession('s');
+    assert.equal(db.db().prepare('SELECT count(*) n FROM historical_reviews').get().n, 0);
+    assert.equal(db.db().prepare('SELECT count(*) n FROM conversation_contexts').get().n, 0);
+  } finally {
+    db.db().close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('automatic follow checks wait for the playhead, including siblings of a due group after rewind', async () => {
+  const calls = [];
+  const { api, snap } = pipeline({ claude: {
+    checkClaim: async (_s, id) => { calls.push(id); return { result: verdict.input, cost: [] }; },
+    checkClaims: () => { throw Error('A future sibling must not join'); },
+  } });
+  snap.session.mode = 'follow';
+  ergoEpisode(snap);
+  const claims = snap.claims.filter(c => c.aspectId === group.ownerId && c.researchGroup === groupName && c.verdict === 'unchecked');
+  // Simulate a restart with persisted automatic checks and a player that has rewound.
+  claims.forEach(c => { c.verdict = 'pending'; });
+  api.setPlayhead('s', 7540);
+  api.setPlayhead('s', 7400);
+  api.recoverStale('s');
+  assert.deepEqual(calls, []);
+  for (const c of claims) {
+    api.setPlayhead('s', c.start);
+    await flush();
+    assert.equal(calls.at(-1), c.id);
+    assert.equal(calls.length, claims.indexOf(c) + 1);
+    api.setPlayhead('s', 7400);
+  }
+  assert.deepEqual(calls, claims.map(c => c.id));
+});
+
+test('legacy follow requests cannot start work; the individual endpoint enforces the playback boundary', async () => {
+  const calls = [];
+  const { api, snap } = pipeline({ claude: {
+    checkClaim: async (s, id) => {
+      calls.push({ id, visible: s.claims.map(c => c.id), context: s.contexts.map(c => c.text) });
+      return { result: verdict.input, cost: [] };
+    },
+  } });
+  ergoEpisode(snap);
+  snap.contexts = [{ ...group, at: 7460, text: 'Einführung' }, { ...group, at: 7550, text: 'Spätere Erläuterung' }];
+  const mocks = { '@/lib/tree': tree, '@/lib/db': { getSnapshot: () => snap, applyAndPublish: (_sid, op) => Object.assign(snap, tree.applyOp(snap, op)) }, '@/lib/pipeline': api, '@/lib/settings': { claudeReady: () => true } };
+  const topicRoute = load('app/api/sessions/[id]/topics/[topicId]/check/route.ts', mocks, { Response });
+  const claimRoute = load('app/api/sessions/[id]/claims/[claimId]/check/route.ts', mocks, { Response });
+  const post = (route, params, body) => route.POST(new Request('https://app.test/', { method: 'POST', body: JSON.stringify(body) }),
+    { params: Promise.resolve({ id: 's', ...params }) });
+  assert.equal((await post(topicRoute, { topicId: 'ai' }, { follow: true })).status, 400);
+  const target = { claimId: 'c_k4j2jnd2' };
+  assert.equal((await post(claimRoute, target, { through: 7500 })).status, 400);
+  assert.deepEqual(calls, []);
+  const central = snap.claims.find(c => c.id === 'c_owclkaav');
+  central.segmentId = 'opening';
+  snap.segments.push({ id: 'opening', text: central.quote });
+  assert.equal((await post(topicRoute, { topicId: 'ai' }, { centralClaimId: central.id, subject: group, through: 7460 })).status, 200);
+  assert.equal(snap.contexts.at(-1).centralClaimId, central.id);
+  assert.equal((await post(topicRoute, { topicId: 'ai' }, { centralClaimId: 'same-name', subject: group })).status, 400);
+  assert.deepEqual(calls, []);
+  assert.equal((await post(claimRoute, target, { openOnly: true, through: 7530 })).status, 200);
+  await flush();
+  assert.equal((await post(claimRoute, target, { openOnly: true, through: 7530 })).status, 200);
+  assert.deepEqual(calls.map(c => c.id), [target.claimId]);
+  assert.deepEqual(Array.from(calls[0].context), ['Einführung']);
+  assert.ok(!calls[0].visible.includes('c_531ipkan'));
+});
+
+test('a correction during group research rechecks only the corrected ID and keeps its sibling result', async () => {
+  const batch = deferred(), singles = [];
+  const { api, snap } = pipeline({ claude: {
+    checkClaims: () => batch.promise,
+    checkClaim: async (s, id) => {
+      singles.push([id, s.claims.find(c => c.id === id).text]);
+      return { result: { ...verdict.input, finding: 'Korrigierter Befund' }, cost: [] };
+    },
+  } });
+  ergoEpisode(snap);
+  const ids = ['c_m4zvnda9', 'c_531ipkan'];
+  assert.equal(api.enqueueTopic('s', 'ai', new Set(ids), group, 7600), 2);
+  // A fresh persisted snapshot has a new object for the edited claim.
+  snap.claims = snap.claims.map(c => c.id === ids[0] ? { ...c, text: 'Präzisierter Wortlaut' } : c);
+  batch.resolve({ results: new Map(ids.map(id => [id, verdict.input])), cost: [] });
+  await flush();
+  assert.deepEqual(singles, [[ids[0], 'Präzisierter Wortlaut']]);
+  assert.equal(snap.claims.find(c => c.id === ids[1]).finding, verdict.input.finding);
+  assert.equal(snap.claims.find(c => c.id === ids[0]).finding, 'Korrigierter Befund');
+});
+
+test('conversation topics use one representation in detail and ticker with exact membership', () => {
+  const s = snapshot();
+  ergoEpisode(s);
+  s.contexts = [{ ...group, at: 7460, text: 'Ergo im Vergleich', centralClaimId: null, current: true }];
+  const topic = tree.conversationTopic(s, group, s.claims);
+  const ticker = tree.tickerAt(s, all, false, 'time').current;
+  assert.equal(topic.title, ticker.title);
+  assert.equal(topic.context, ticker.context);
+  assert.deepEqual(Array.from(topic.members,c => c.id).sort(), Array.from(ticker.members,c => c.id).sort());
+  assert.equal(topic.members.length, 7);
+  assert.equal(tree.subjectTopicId(s, topic), 'ai');
+  assert.equal(tree.conversationTopic(s, { ownerId: 'missing', researchGroup: null }, s.claims), undefined);
+});
+
+test('the outline review runs after enough new talk, adds missing facts and keeps listening on failure', async () => {
+  class Live { constructor() { this.closed = false; } cancel() { this.closed = true; } }
+  let fail = true;
+  const reviewed = [];
+  const empty = { ...emptyAnalysis, move_claims: [], merge_claims: [], group_contexts: [], weights: [], profile: null };
+  const { api, snap } = pipeline({ deepgram: { DeepgramLive: Live }, claude: {
+    reviewOutline: async (_s, segs) => {
+      reviewed.push(Array.from(segs, x => x.id));
+      if (fail) throw new Error('offline');
+      return { cost: [], review: { ...empty, new_aspects: [{ ref: 'A1', topic: 't', title: 'Neu', summary: '' }],
+        move_claims: [{ claim: 'c', aspect: 'A1', research_group: null }] } };
+    },
+  } });
+  Object.assign(snap.session, { source: 'live', mode: 'live', analyzedUntil: 300 });
+  snap.claims[0].aspectId = 'a';
+  snap.aspects.push({ id: 'a', topicId: 't', title: 'Alt' });
+  snap.segments.push({ id: 'old', speakerId: 's_sp0', start: 0, end: 300, text: 'Detail' });
+  const runner = api.startLive('s');
+  runner.backlog = [];
+  api.setPlayhead('s', 0);
+  await flush();
+  assert.equal(snap.session.status, 'running');
+  assert.ok(runner.reviewRetryAt > Date.now());
+  fail = false;
+  runner.reviewRetryAt = 0;
+  api.setPlayhead('s', 0);
+  await flush();
+  assert.deepEqual(reviewed, [['old'], ['old']]);
+  assert.equal(snap.session.reviewedUntil, 300);
+  assert.equal(snap.aspects.length, 1);
+  assert.equal(snap.claims[0].aspectId, snap.aspects[0].id);
+  assert.equal(runner.live.closed, false);
+  api.cancelSession('s');
+});
+
+test('side details are recorded but never checked automatically', async () => {
+  const claimOf = (ref, aside) => ({ ref, aspect: 'a', research_group: null, segment_id: 'seg', text: ref, quote: ref, type: 'statistic', checkworthiness: .95, aside });
+  const checked = [];
+  const { api, snap } = pipeline({ claude: {
+    analyzeChunk: async (_s, segs) => ({ cost: [], analysis: { ...completeAnalysis, claims: segs.length ? [claimOf('Kern', false), claimOf('Rand', true)] : [] } }),
+    checkClaim: async (_s, id) => { checked.push(id); return { cost: [], result: { verdict: 'true', confidence: 1, finding: '', reasoning: '', sources: [] } }; },
+  } });
+  snap.aspects.push({ id: 'a', topicId: 't', title: 'Thema' });
+  await api.startEpisode('s');
+  await flush();
+  const byText = text => snap.claims.find(c => c.text === text);
+  assert.equal(byText('Rand').verdict, 'unchecked');
+  assert.equal(byText('Rand').aside, true);
+  assert.deepEqual(checked, [byText('Kern').id]);
+});
+
+test('a manual request for more detail splits a section, keeps it and shows the new facts', async () => {
+  const requests = [];
+  const { api, snap } = pipeline({ claude: { reviewOutline: async (_s, segs, _signal, _weights, detail) => {
+    requests.push({ ids: Array.from(segs, x => x.id), ...detail });
+    return { cost: [], review: { ...emptyAnalysis, merge_claims: [], group_contexts: [], weights: [], profile: null,
+      new_aspects: [{ ref: 'A1', topic: 't', title: 'Neu', summary: '' }], move_claims: [{ claim: 'c', aspect: 'A1', research_group: null }],
+      claims: [{ ref: 'C1', aspect: 'A1', research_group: null, segment_id: 'near', text: 'Einzelheit', quote: 'Detail', type: 'statistic', checkworthiness: .1, aside: false }] } };
   } } });
-  snap.topics[0].thesis = 'Erste Kernaussage';
-  api.followTopicCheck('s', true);
-  api.followTopicCheck('s', true);
-  assert.equal(calls.length, 1);
-  snap.topics[0].thesis = 'Zweite Kernaussage';
-  calls[0].resolve({ result: verdict.input, cost: [] });
-  await flush();
-  assert.equal(calls[1].text, 'Zweite Kernaussage');
-  calls[1].resolve({ result: verdict.input, cost: [] });
-  await flush();
-  assert.equal(snap.topics[0].review.statement, 'Zweite Kernaussage');
-  assert.equal(snap.claims[0].verdict, 'unchecked');
-  api.followTopicCheck('s', true);
-  assert.equal(calls.length, 2);
-  snap.topics[0].thesis = 'Dritte Kernaussage';
-  api.followTopicCheck('s', true);
-  api.followTopicCheck('s', false);
-  assert.ok(calls[2].signal.aborted);
-  calls[2].resolve({ result: verdict.input, cost: [] });
-  await flush();
-  assert.equal(snap.topics[0].review.statement, 'Zweite Kernaussage');
+  Object.assign(snap.session, { status: 'done', analyzedUntil: 1000 });
+  snap.claims[0].aspectId = 'a';
+  snap.aspects.push({ id: 'a', topicId: 't', title: 'Alt' });
+  snap.segments.push({ id: 'near', speakerId: 's_sp0', start: 0, end: 30, text: 'Detail' }, { id: 'far', speakerId: 's_sp0', start: 900, end: 930, text: 'Anderes' });
+  const result = await api.detailOutline('s', { aspectId: 'a' }, 'mehr Zahlen');
+  assert.deepEqual(requests, [{ ids: ['near'], scope: 'Unterthema „Alt“ [a]', wish: 'mehr Zahlen', mode: 'finer' }]);
+  assert.deepEqual({ ...result }, { topics: 0, aspects: 1, claims: 1, moved: 1, merged: 0 });
+  requests.length = 0;
+  await api.detailOutline('s', {}, '', undefined, 'tidy');
+  // Zusammenführen geht einmal über die ganze Gliederung, ohne Transkript.
+  assert.deepEqual(requests.map(r => [r.ids.length, r.mode, r.scope]), [[0, 'tidy', 'die ganze Folge']]);
+  // Der Kontrollgang nimmt sich den noch nicht kontrollierten Teil vor und läuft wie der automatische.
+  requests.length = 0;
+  snap.session.reviewedUntil = 100;
+  await api.detailOutline('s', {}, '', undefined, 'review');
+  assert.deepEqual(requests.map(r => [r.ids, r.mode]), [[['far'], undefined]]);
+  assert.equal(snap.session.reviewedUntil, 930);
+  await assert.rejects(api.detailOutline('s', { aspectId: 'a' }, '', undefined, 'review'), /ganze Folge/);
+  assert.ok(snap.aspects.some(a => a.id === 'a'));
+  await assert.rejects(api.detailOutline('s', { aspectId: 'weg' }, ''), /nicht mehr/);
 });

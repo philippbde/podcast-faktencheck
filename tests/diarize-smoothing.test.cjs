@@ -55,6 +55,24 @@ test('kurze Anläufe derselben Person werden nicht zu eigenen Abschnitten', () =
   assert.deepEqual(plain(segs.map((s) => s.text)), ['er hat durchgescholzt.', 'Viel dann muss ich']);
 });
 
+test('Verbindungswechsel behält bestätigte Wörter, Löschen verwirft sie', () => {
+  for (const preserve of [true, false]) {
+    let socket;
+    class Socket { constructor() { socket = this; } close() {} send() {} }
+    const { DeepgramLive } = load({ WebSocket: Socket, setInterval, clearInterval, URLSearchParams });
+    const out = [];
+    const live = new DeepgramLive(segs => out.push(...segs), assert.fail);
+    socket.onmessage({ data: JSON.stringify({ type: 'Results', is_final: true,
+      channel: { alternatives: [{ words: [w('Ein', 0, 0), w('Satz.', .4, 0)] }] } }) });
+    assert.equal(out.length, 0);
+    live.cancel(preserve);
+    assert.equal(out.length, preserve ? 1 : 0);
+    if (preserve) assert.equal(out[0].text, 'Ein Satz.');
+    assert.equal(socket.onmessage, null);
+    assert.equal(live.closed, true);
+  }
+});
+
 test('ein Wechsel in eine andere Sprache beginnt einen neuen Abschnitt, einzelne Fremdwörter nicht', () => {
   const de = (word, t) => ({ ...w(word, t, 0), language: 'de' });
   const en = (word, t) => ({ ...w(word, t, 0), language: 'en' });

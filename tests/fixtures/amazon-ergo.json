@@ -1,0 +1,112 @@
+[
+  {
+    "id": "c_vgeu7irx",
+    "aspectId": "a_nfvegicb",
+    "researchGroup": null,
+    "text": "DeepSeek hat sich laut Folge selbst verpflichtet oder angekündigt, Modelle künftig hinter einer Sicherheitsschranke zu halten statt sie vollständig offen zu veröffentlichen.",
+    "quote": "sozusagen hinter sone Art Sicherheitsschranke steckt",
+    "start": 1340.28,
+    "type": "historical",
+    "checkworthiness": 0.4,
+    "verdict": "true"
+  },
+  {
+    "id": "c_6asysdcj",
+    "aspectId": "a_nfvegicb",
+    "researchGroup": null,
+    "text": "DeepSeek nennt als Ziel, vier Gefahren auszuschließen: offensive Cyberangriffe, chemische und biologische Bedrohungen, schädliche Manipulation von Menschen und KI, die sich menschlicher Kontrolle entzieht.",
+    "quote": "4 Gefahren auszumerzen, nämlich einerseits offensive Cyberangriffe, also ein Hacking, chemische, biologische Bedrohungen",
+    "start": 1346.31995,
+    "type": "historical",
+    "checkworthiness": 0.5,
+    "verdict": "partly"
+  },
+  {
+    "id": "c_qsqsrpm4",
+    "aspectId": "a_nfvegicb",
+    "researchGroup": null,
+    "text": "DeepSeek ist nach Einschätzung der Moderation der erste Open-Source-Anbieter, der öffentlich erklärt, dass ihm der Open-Source-Ansatz aus Sicherheitsgründen nicht mehr sicher genug ist.",
+    "quote": "DeepSeek ist damit, glaub ich, der 1. Open Source Anbieter, der sagt, uns ist der Open Source Ansatz",
+    "start": 1369.8,
+    "type": "historical",
+    "checkworthiness": 0.4,
+    "verdict": "misleading"
+  },
+  {
+    "id": "c_owclkaav",
+    "aspectId": "a_nfvegicb",
+    "researchGroup": "Amazon Ergo · Veröffentlichung und Benchmarks",
+    "text": "Amazon hat ein neues Open-Source-Modell namens Ergo veröffentlicht.",
+    "quote": "ein neues Open Source Modell namens Ergo rausgebracht",
+    "start": 7447.7199,
+    "type": "historical",
+    "checkworthiness": 0.4,
+    "verdict": "true"
+  },
+  {
+    "id": "c_h43ao5fo",
+    "aspectId": "a_nfvegicb",
+    "researchGroup": "Amazon Ergo · Veröffentlichung und Benchmarks",
+    "text": "Amazons offenes Modell Ergo gehört laut Philipp Klöckner zu den besseren Open-Source-Modellen im Deep-SWE-Benchmark für Softwareentwicklung.",
+    "quote": "ist definitiv 1 der besseren Open Source Modelle in der Deep SWE für Softwareentwicklung, Benchmark,",
+    "start": 7472.5599999999995,
+    "type": "statistic",
+    "checkworthiness": 0.4,
+    "verdict": "true"
+  },
+  {
+    "id": "c_ms5x3v92",
+    "aspectId": "a_nfvegicb",
+    "researchGroup": "Amazon Ergo · Veröffentlichung und Benchmarks",
+    "text": "Laut Philipp Klöckner übertrifft Amazons offenes Modell Ergo im Deep-SWE-Benchmark die Modelle GPT 5.5 und GPT 6 Astra sowie GLM und wird nur von einem Gemini-Modell (3.1 Pro) übertroffen; im Automation Bench belegt es hinter Kimi Platz 2.",
+    "quote": "ist Ergo über 5 Punkt 5 und über GPT 6 Astra. Auch über GLM, GPT 5 Punkt 5 und so weiter. Es es wird nur geschlagen von Chemika 3 Punkt 1 Pro grade. Ganz ähnlich bei Automation bench, also es ist das 2. Hinter Kimi.",
+    "start": 7479.23,
+    "type": "statistic",
+    "checkworthiness": 0.4,
+    "verdict": "partly"
+  },
+  {
+    "id": "c_yog0dhpa",
+    "aspectId": "a_nfvegicb",
+    "researchGroup": "Amazon Ergo · Veröffentlichung und Benchmarks",
+    "text": "Amazons offenes Modell Ergo liegt laut Philipp Klöckner im Artificial Analysis Intelligence Index bei etwa 38 Punkten, ungefähr zwischen Stepfun und Metas Muse.",
+    "quote": "ranken Sie bei 38? Das ist wiederum zwischen Stepfun und Muse von Meta ungefähr.",
+    "start": 7500.11,
+    "type": "statistic",
+    "checkworthiness": 0.3,
+    "verdict": "true"
+  },
+  {
+    "id": "c_k4j2jnd2",
+    "aspectId": "a_nfvegicb",
+    "researchGroup": "Amazon Ergo · Veröffentlichung und Benchmarks",
+    "text": "Klöckner nennt für Amazons offenes Modell Ergo Preise von etwa 3 US-Dollar für Output und 1 US-Dollar für Input, sagt aber selbst \"glaub ich\".",
+    "quote": "Output 3 Dollar Input ein Dollar",
+    "start": 7524.26,
+    "type": "statistic",
+    "checkworthiness": 0.2,
+    "verdict": "unchecked"
+  },
+  {
+    "id": "c_m4zvnda9",
+    "aspectId": "a_nfvegicb",
+    "researchGroup": "Amazon Ergo · Veröffentlichung und Benchmarks",
+    "text": "Amazons offenes KI-Modell Ergo kann laut Amazons Angaben (Kleingedrucktes zum Turbo Mode) auch auf Trainium3 laufen, dem eigenen KI-Chip von Amazon.",
+    "quote": "Ergo can also run on Tranium 3SR which passed Tranium three.",
+    "start": 7538.76,
+    "type": "scientific",
+    "checkworthiness": 0.35,
+    "verdict": "unchecked"
+  },
+  {
+    "id": "c_531ipkan",
+    "aspectId": "a_nfvegicb",
+    "researchGroup": "Amazon Ergo · Veröffentlichung und Benchmarks",
+    "text": "Laut Philipp Klöckner erreicht Amazons offenes Modell Ergo im Turbo Mode rund 2.200 Output-Tokens statt 400, also etwa das Fünffache an Geschwindigkeit.",
+    "quote": "2,200 output tokens in Klammern statt 400. Also fünfmal die Geschwindigkeit.",
+    "start": 7564.4,
+    "type": "statistic",
+    "checkworthiness": 0.4,
+    "verdict": "unchecked"
+  }
+]

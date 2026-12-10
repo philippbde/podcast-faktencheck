@@ -13,10 +13,12 @@ export interface Settings {
   useSubscription: boolean;
   /** Optional getrennte Wahl für Gliederung, Sprecherzuordnung und Kontextrecherche. */
   useSubscriptionAux?: boolean;
+  /** Nur auf ausdrücklichen Wunsch nach Abo-Fehlern die kostenpflichtige API nutzen. */
+  subscriptionApiFallback: boolean;
 }
 
 const FILE = path.join(process.cwd(), "data", "settings.json");
-const DEFAULTS: Settings = { anthropicKey: "", deepgramKey: "", autoCheckThreshold: 0.75, checkQuality: "fast", useSubscription: true };
+const DEFAULTS: Settings = { anthropicKey: "", deepgramKey: "", autoCheckThreshold: 0.75, checkQuality: "fast", useSubscription: true, subscriptionApiFallback: false };
 
 export function getSettings(): Settings {
   let saved: Partial<Settings> = {};
@@ -46,7 +48,7 @@ export function saveSettings(patch: Partial<Settings>) {
 export function publicSettings() {
   const s = getSettings();
   const mask = (k: string) => (k ? `…${k.slice(-4)}` : null);
-  return { anthropic: mask(s.anthropicKey), deepgram: mask(s.deepgramKey), autoCheckThreshold: s.autoCheckThreshold, checkQuality: s.checkQuality, useSubscription: s.useSubscription, useSubscriptionAux: s.useSubscriptionAux ?? s.useSubscription };
+  return { anthropic: mask(s.anthropicKey), deepgram: mask(s.deepgramKey), autoCheckThreshold: s.autoCheckThreshold, checkQuality: s.checkQuality, useSubscription: s.useSubscription, useSubscriptionAux: s.useSubscriptionAux ?? s.useSubscription, subscriptionApiFallback: s.subscriptionApiFallback };
 }
 
 /** Kann die App Claude erreichen – über das Abo oder einen API-Key? */

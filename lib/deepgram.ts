@@ -276,8 +276,9 @@ export class DeepgramLive {
     else this.queue.push(chunk);
   }
 
-  /** Abbruch beim Löschen: keine ausstehenden Ergebnisse mehr zustellen. */
-  cancel() {
+  /** Beim Verbindungswechsel bestätigte Wörter behalten; beim Löschen nichts mehr zustellen. */
+  cancel(preservePending = false) {
+    if (preservePending) this.flush();
     this.closed = true;
     this.open = false;
     this.queue = [];

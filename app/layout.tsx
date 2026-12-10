@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Podcast-Faktencheck",
-  description: "Podcasts mithören, gliedern und Fakten prüfen",
+  description: "Podcasts mithören, gliedern und Aussagen prüfen",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

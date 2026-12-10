@@ -147,7 +147,7 @@ export function StartActions({ ready }: { ready: boolean }) {
                     <span className="text-xs text-ink-3">
                       {ep.date ? new Date(ep.date).toLocaleDateString("de-DE") : ""}
                       {ep.duration ? ` · ${fmtDur(ep.duration)}` : ""}
-                      {level && durationMinutes(ep.duration) ? ` · Prüfung ${estimateCheckCost(durationMinutes(ep.duration)!, level.t)}` : ""}
+                      {level && durationMinutes(ep.duration) ? ` · Prüfung bei API-Abrechnung ${estimateCheckCost(durationMinutes(ep.duration)!, level.t)}` : ""}
                     </span>
                   </span>
                   <ArrowRight size={14} className="shrink-0 text-ink-3" />

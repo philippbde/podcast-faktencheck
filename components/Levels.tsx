@@ -2,13 +2,17 @@
 import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FileText, List, Play, Quote, RefreshCw, Search, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
-import type { Claim, Snapshot } from "@/lib/types";
+import type { Claim, ConversationTopic, ConversationSubject, Snapshot, TopicReview } from "@/lib/types";
 import {
   aspectsOf,
   claimsOfAspect,
   claimsOfTopic,
-  currentTopic,
-  topicStatement,
+  centralClaim,
+  contextAt,
+  isOpenClaim,
+  tickerAt,
+  conversationTopic,
+  subjectKey,
   findingOf,
   firstStart,
   hasResult,
@@ -27,9 +31,9 @@ import {
 import { effectiveView, isFresh, useStore } from "@/lib/store";
 import { factSequence, paths, resolvePath, siblingsOf, useGo, useLevel, type Dir } from "@/lib/nav";
 import { Relevance, StatCounts, VerdictBadge, VerdictBar, verdictColor } from "./Verdict";
-import { playbackAt } from "@/lib/playback";
 import { requestCheck } from "./Runtime";
 import { CheckLevelPicker } from "./CheckLevel";
+import { Overview } from "./Overview";
 
 function useSessionId() {
   return useParams<{ id: string }>().id;
@@ -96,6 +100,7 @@ function Tile({
   meta,
   claims,
   aspectName,
+  parts,
 }: {
   id: string;
   href: string;
@@ -103,8 +108,10 @@ function Tile({
   summary: string;
   meta: string;
   claims: Claim[];
-  /** Auf Folgen-Ebene: zeigt bei Treffern den Aspekt dazu an */
+  /** Auf Folgen-Ebene: zeigt bei Treffern das Unterthema dazu an */
   aspectName?: (aspectId: string) => string;
+  /** Auf Folgen-Ebene: die Unterthemen, damit sie schon in der Übersicht stehen */
+  parts?: { id: string; href: string; title: string; count: number }[];
 }) {
   const sid = useSessionId();
   const fresh = useStore((s) => s.fresh);
@@ -119,7 +126,7 @@ function Tile({
       className={`group/tile relative flex flex-col rounded-2xl border border-line bg-surface shadow-[0_1px_0_rgba(0,0,0,0.03)] transition hover:border-ink-3/40 hover:shadow-md ${dim ? "opacity-40 hover:opacity-80" : ""} ${isFresh(fresh, id) ? "is-fresh" : ""}`}
       style={{ viewTransitionName: `vt-${id}` } as React.CSSProperties}
     >
-      <Link href={href} data-tile className={`group flex flex-col rounded-2xl p-4 text-left ${active ? "" : "min-h-40"}`}>
+      <Link href={href} data-tile className={`group flex flex-col rounded-2xl p-4 text-left ${active || parts ? "" : "min-h-40"}`}>
         <div className="mb-1 flex items-start justify-between gap-3">
           <h3 className="text-[15px] leading-snug font-semibold text-balance">{title}</h3>
           <ArrowUpRight size={16} className="mt-0.5 shrink-0 text-ink-3 transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-ink" />
@@ -133,6 +140,18 @@ function Tile({
           </div>
         </div>
       </Link>
+      {!active && !!parts?.length && (
+        <ul aria-label={`Unterthemen von ${title}`} className="mx-2 mb-2 space-y-0.5 border-t border-line pt-2">
+          {parts.map((p) => (
+            <li key={p.id}>
+              <Link href={p.href} className={`flex items-baseline justify-between gap-3 rounded-lg px-2 py-1 text-[13px] leading-snug hover:bg-surface-2 ${isFresh(fresh, p.id) ? "is-fresh" : ""}`}>
+                <span className="min-w-0">{p.title}</span>
+                <span className="shrink-0 text-xs text-ink-3">{p.count}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
       {shown.length > 0 && (
         <ul className="mx-2 mb-2 space-y-0.5 border-t border-line pt-2">
           {shown.map((c) => (
@@ -226,7 +245,7 @@ function LevelHeader({ id, kicker, title, summary, claims, children }: { id?: st
       <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
         <VerdictBar st={st} className="max-w-sm flex-1" />
         <StatCounts st={st} />
-        <span className="text-xs text-ink-3">{claims.length} Fakten</span>
+        <span className="text-xs text-ink-3">{claims.length} Aussagen</span>
       </div>
       {children}
     </header>
@@ -254,7 +273,7 @@ function AspectTiles({ s, topicId }: { s: Snapshot; topicId: string }) {
   else aspects.sort((x, y) => firstStart(x.claims) - firstStart(y.claims));
   return (
     <>
-      <SectionTitle count={aspects.length}>Aspekte</SectionTitle>
+      <SectionTitle count={aspects.length}>Unterthemen</SectionTitle>
       <div className={grid}>
         {aspects.map(({ a, claims }) => {
           const n = claims.filter((c) => matches(c, filter)).length;
@@ -265,7 +284,7 @@ function AspectTiles({ s, topicId }: { s: Snapshot; topicId: string }) {
               href={paths.aspect(sid, a.id)}
               title={a.title}
               summary={a.summary}
-              meta={`${filter.mode === "all" && !filter.speakerId ? claims.length : `${n}/${claims.length}`} Fakten`}
+              meta={`${filter.mode === "all" && !filter.speakerId ? claims.length : `${n}/${claims.length}`} Aussagen`}
               claims={claims}
             />
           );
@@ -282,16 +301,18 @@ export function SessionLevel({ s }: { s: Snapshot }) {
   const topics = topicsSorted(s).map((t) => ({ t, claims: claimsOfTopic(s, t.id) }));
   if (sort === "critical") topics.sort((a, b) => statsSeverity(stats(b.claims.map((c) => c.verdict))) - statsSeverity(stats(a.claims.map((c) => c.verdict))));
   else topics.sort((a, b) => firstStart(a.claims) - firstStart(b.claims));
+  if (effectiveView(s, view) === "overview") return <Overview s={s} />;
   if (s.session.source === "episode" && effectiveView(s, view) === "live") {
-    return <PlaybackPanel s={s} />;
+    return <ConversationTicker s={s} playback />;
   }
   return (
     <>
-      {effectiveView(s, view) === "live" && <StickyTopic s={s} />}
+      {effectiveView(s, view) === "live" && <ConversationTicker s={s} />}
       <LevelHeader kicker="Folge" title={s.session.title} summary={s.session.summary} claims={s.claims} />
-      {effectiveView(s, view) === "live" && <LivePanel s={s} />}
+      {effectiveView(s, view) !== "live" && <DetailControl s={s} />}
+      {singleTopic(s) && <HistoricalReviews reviews={singleTopic(s)?.historicalReviews} />}
       {singleTopic(s) && <AspectTiles s={s} topicId={singleTopic(s)!.id} />}
-      {!singleTopic(s) && <SectionTitle count={topics.length}>Themen</SectionTitle>}
+      {!singleTopic(s) && <SectionTitle count={topics.length}>Themenbereiche</SectionTitle>}
       {!singleTopic(s) && <div className={grid}>
         {topics.map(({ t, claims }) => {
           const n = claims.filter((c) => matches(c, filter)).length;
@@ -302,9 +323,13 @@ export function SessionLevel({ s }: { s: Snapshot }) {
               href={paths.topic(sid, t.id)}
               title={t.title}
               summary={t.summary}
-              meta={`${aspectsOf(s, t.id).length} Aspekte · ${filter.mode === "all" && !filter.speakerId ? claims.length : `${n}/${claims.length}`} Fakten`}
+              meta={`${aspectsOf(s, t.id).length} Unterthemen · ${filter.mode === "all" && !filter.speakerId ? claims.length : `${n}/${claims.length}`} Aussagen`}
               claims={claims}
               aspectName={(aid) => s.aspects.find((a) => a.id === aid)?.title ?? ""}
+              parts={aspectsOf(s, t.id)
+                .map((a) => ({ a, claims: claimsOfAspect(s, a.id) }))
+                .sort((x, y) => firstStart(x.claims) - firstStart(y.claims))
+                .map(({ a, claims }) => ({ id: a.id, href: paths.aspect(sid, a.id), title: a.title, count: claims.length }))}
             />
           );
         })}
@@ -332,14 +357,17 @@ export function TopicLevel({ s }: { s: Snapshot }) {
   const { filter, sort, mergedInto } = useStore();
   const { topic } = resolvePath(s, level, mergedInto);
   if (!topic) return <Missing />;
+  const context = contextAt(s, { ownerId: topic.id, researchGroup: null });
   const aspects = aspectsOf(s, topic.id).map((a) => ({ a, claims: claimsOfAspect(s, a.id) }));
   if (sort === "critical") aspects.sort((x, y) => statsSeverity(stats(y.claims.map((c) => c.verdict))) - statsSeverity(stats(x.claims.map((c) => c.verdict))));
   else aspects.sort((x, y) => firstStart(x.claims) - firstStart(y.claims));
   return (
     <>
-      <LevelHeader id={topic.id} kicker="Thema" title={topic.title} summary={topic.summary} claims={claimsOfTopic(s, topic.id)} />
-      <TopicCheck s={s} topicId={topic.id} members={claimsOfTopic(s, topic.id)} />
-      <SectionTitle count={aspects.length}>Aspekte</SectionTitle>
+      <LevelHeader id={topic.id} kicker="Themenbereich" title={topic.title} summary={context?.text || topic.summary} claims={claimsOfTopic(s, topic.id)} />
+      <TopicCheck s={s} topicId={topic.id} members={claimsOfTopic(s, topic.id).filter(c => matches(c, filter))} />
+      <DetailControl key={topic.id} s={s} topicId={topic.id} />
+      <HistoricalReviews reviews={topic.historicalReviews} />
+      <SectionTitle count={aspects.length}>Unterthemen</SectionTitle>
       <div className={grid}>
         {aspects.map(({ a, claims }) => {
           const n = claims.filter((c) => matches(c, filter)).length;
@@ -350,7 +378,7 @@ export function TopicLevel({ s }: { s: Snapshot }) {
               href={paths.aspect(sid, a.id)}
               title={a.title}
               summary={a.summary}
-              meta={`${filter.mode === "all" && !filter.speakerId ? claims.length : `${n}/${claims.length}`} Fakten`}
+              meta={`${filter.mode === "all" && !filter.speakerId ? claims.length : `${n}/${claims.length}`} Aussagen`}
               claims={claims}
             />
           );
@@ -367,7 +395,7 @@ export function AspectLevel({ s }: { s: Snapshot }) {
   const { aspect, topic } = resolvePath(s, level, mergedInto);
   if (!aspect) return <Missing />;
   const claims = claimsOfAspect(s, aspect.id);
-  const shown = [...claims];
+  const shown = claims.filter(c => matches(c, filter));
   if (sort === "critical") shown.sort((a, b) => severity(b.verdict) - severity(a.verdict) || b.checkworthiness - a.checkworthiness);
   const groups = new Map<string, Claim[]>();
   for (const c of shown) {
@@ -375,34 +403,66 @@ export function AspectLevel({ s }: { s: Snapshot }) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(c);
   }
+  const side = shown.filter((c) => c.aside && !c.researchGroup);
   return (
     <>
-      <LevelHeader id={aspect.id} kicker={`Aspekt · ${topic?.title ?? ""}`} title={aspect.title} summary={aspect.summary} claims={claims} />
-      <SectionTitle count={claims.length}>Überprüfbare Fakten</SectionTitle>
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        {Array.from(groups, ([key, members]) => members.length > 1
-          ? <div key={key} className="rounded-2xl border border-line bg-surface"><ResearchGroup s={s} members={members} /></div>
-          : <ClaimCard key={key} s={s} c={members[0]} dim={!matches(members[0], filter)} />)}
+      <LevelHeader id={aspect.id} kicker={`Unterthema · ${topic?.title ?? ""}`} title={aspect.title} summary={aspect.summary} claims={claims} />
+      <DetailControl key={aspect.id} s={s} aspectId={aspect.id} />
+      <SectionTitle count={shown.length}>Aussagen</SectionTitle>
+      <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-2">
+        {Array.from(groups, ([key, members]) => members[0].researchGroup
+          ? <div key={key} className="lg:col-span-2"><ConversationTopicFromClaims s={s} members={members} /></div>
+          : !members[0].aside && <ClaimCard key={key} s={s} c={members[0]} dim={!matches(members[0], filter)} />)}
       </div>
-      {claims.length === 0 && <Empty text="Zu diesem Aspekt wurden noch keine überprüfbaren Fakten genannt." />}
+      <Aside count={side.length}>
+        <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-2">
+          {side.map((c) => <ClaimCard key={c.id} s={s} c={c} dim={!matches(c, filter)} />)}
+        </div>
+      </Aside>
+      {claims.length === 0 && <Empty text="Zu diesem Unterthema wurden noch keine überprüfbaren Aussagen genannt." />}
       <SiblingPager />
     </>
   );
 }
 
-function TopicCheck({ s, topicId, members, label = "Thema prüfen" }: {
-  s: Snapshot; topicId: string; members: Claim[]; label?: string;
+/** Beiwerk: erfasst, aber erst auf Wunsch sichtbar. */
+function Aside({ count, children }: { count: number; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  if (!count) return null;
+  return (
+    <div className="mt-3">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="inline-flex items-center gap-1 text-xs text-ink-3 hover:text-ink">
+        <ChevronDown size={14} className={`transition-transform ${open ? "rotate-180" : ""}`} />
+        Beiwerk ({count})
+      </button>
+      {open && <div className="mt-2">{children}</div>}
+    </div>
+  );
+}
+
+function HistoricalReviews({ reviews }: { reviews?: TopicReview[] }) {
+  return reviews?.map((r, i) => <details key={i} className="my-3 rounded-xl border border-line p-3 text-sm">
+    <summary className="cursor-pointer font-medium">Frühere Themenprüfung{r.checkedAt && ` vom ${new Date(r.checkedAt).toLocaleDateString("de-DE")}`}</summary>
+    <p className="my-2">Damals geprüfter Wortlaut: „{r.statement}“</p>
+    <VerdictBadge v={r.verdict} /> {r.finding}
+    <p className="my-2 text-ink-2">{r.reasoning}</p>
+    {r.sources.map((src, n) => <a key={n} className="mr-3 underline" href={src.url} target="_blank" rel="noreferrer">{src.title}</a>)}
+  </details>);
+}
+
+function TopicCheck({ s, topicId, members, subject, through }: {
+  s: Snapshot; topicId: string; members: Claim[]; subject?: ConversationSubject; through?: number;
 }) {
   const [busy, setBusy] = useState(false);
   const notify = useStore(x => x.notify);
-  const open = members.filter(c => c.verdict === "unchecked" && c.type !== "forecast" && c.type !== "opinion");
-  if (s.session.source === "demo" || !open.length) return null;
+  const open = members.filter(c => isOpenClaim(c) && !c.aside);
+  if (s.session.source === "demo") return null;
   async function check() {
     setBusy(true);
     try {
       const response = await fetch(`/api/sessions/${s.session.id}/topics/${topicId}/check`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ claimIds: open.map(c => c.id) }),
+        body: JSON.stringify({ claimIds: open.map(c => c.id), through, subject: subject && { ownerId: subject.ownerId, researchGroup: subject.researchGroup } }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Themenprüfung fehlgeschlagen.");
@@ -411,106 +471,162 @@ function TopicCheck({ s, topicId, members, label = "Thema prüfen" }: {
       notify(error instanceof Error ? error.message : "Themenprüfung fehlgeschlagen.");
     } finally { setBusy(false); }
   }
-  return <button type="button" disabled={busy} onClick={() => void check()} className="shrink-0 rounded-full border border-accent/40 bg-surface px-3 py-1 text-xs font-medium text-accent disabled:opacity-50">
-    {busy ? "Wird vorgemerkt …" : `${label} (${open.length})`}
+  return <button type="button" disabled={busy || open.length === 0} onClick={() => void check()} className="shrink-0 rounded-full border border-accent/40 bg-surface px-3 py-1 text-xs font-medium text-accent disabled:opacity-50">
+    {busy ? "Wird vorgemerkt …" : `Thema prüfen (${open.length})`}
   </button>;
 }
 
-function ResearchGroup({ s, members, headed = true }: { s: Snapshot; members: Claim[]; headed?: boolean }) {
+/** Auf Wunsch genauer gliedern: ein Bereich oder die ganze Folge, optional mit eigener Vorgabe. */
+export function DetailControl({ s, topicId, aspectId, through }: { s: Snapshot; topicId?: string; aspectId?: string; through?: number }) {
+  const [open, setOpen] = useState(false);
+  const [wish, setWish] = useState("");
+  const [mode, setMode] = useState<"finer" | "tidy" | "review">("finer");
+  const [busy, setBusy] = useState<"finer" | "tidy" | "review" | null>(null);
+  const notify = useStore(x => x.notify);
+  if (s.session.source === "demo" || !s.claims.length) return null;
+  const whole = !topicId && !aspectId;
+  const unreviewed = Math.max(0, s.session.analyzedUntil - (s.session.reviewedUntil ?? 0));
+  const reviewSpan = unreviewed >= 30 ? unreviewed : s.session.analyzedUntil;
+  const cents = mode === "tidy" ? 5 : mode === "review" ? Math.max(1, Math.ceil(reviewSpan / 600)) * 5 : Math.max(1, Math.ceil(s.session.analyzedUntil / 480)) * 5;
+
+  async function run() {
+    setBusy(mode);
+    setOpen(false);
+    try {
+      const response = await fetch(`/api/sessions/${s.session.id}/detail`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ topicId, aspectId, wish, mode, through: Number.isFinite(through) ? through : undefined }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Die Überarbeitung ist fehlgeschlagen.");
+      const parts = [
+        result.merged && `${result.merged} zusammengeführt`,
+        result.topics && `${result.topics} neue Themen`,
+        result.aspects && `${result.aspects} neue Unterthemen`,
+        result.claims && `${result.claims} neue Aussagen`,
+        result.moved && `${result.moved} umsortiert`,
+      ].filter(Boolean);
+      notify(parts.length ? `Gliederung überarbeitet: ${parts.join(", ")}.` : mode === "tidy" ? "Fertig – es gab nichts zusammenzuführen." : "Fertig – feiner ließ sich das nicht gliedern.");
+      setWish("");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Die Überarbeitung ist fehlgeschlagen.");
+    } finally { setBusy(null); }
+  }
+
+  return (
+    <div className="mb-3">
+      <button type="button" disabled={!!busy} aria-expanded={open} onClick={() => setOpen(!open)} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1 text-xs font-medium text-ink-2 hover:border-accent hover:text-accent disabled:opacity-60">
+        {busy ? <RefreshCw size={12} className="animate-spin" /> : <Sparkles size={12} />}
+        {busy ? (busy === "tidy" ? "Führe zusammen …" : busy === "review" ? "Kontrollgang läuft …" : "Gliedere genauer …") : whole ? "Gliederung der Folge überarbeiten" : "Gliederung überarbeiten"}
+      </button>
+      {open && (
+        <div className="mt-2 flex flex-wrap gap-1.5" role="radiogroup" aria-label="Wie überarbeiten?">
+          {([["finer", "Genauer gliedern", "Feinere Unterthemen, übergangene Einzelheiten nachtragen"], ["tidy", "Zusammenführen", "Was dasselbe Thema ist, zusammenlegen; nur echte Themensprünge bleiben getrennt"], ...(whole ? [["review", "Kontrollgang", "Wie der automatische Kontrolldurchgang, nur sofort: umhängen, Dubletten, Übergangenes, Zusammengehöriges"]] as const : [])] as const).map(([m, label, hint]) => (
+            <button key={m} type="button" role="radio" aria-checked={mode === m} title={hint} onClick={() => setMode(m)} className={`rounded-full border px-3 py-1 text-xs font-medium ${mode === m ? "border-ink bg-ink text-bg" : "border-line bg-surface text-ink-2 hover:text-ink"}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {open && mode === "review" && (
+        <form className="mt-2" onSubmit={(e) => { e.preventDefault(); void run(); }}>
+          <button type="submit" className="rounded-full bg-ink px-3.5 py-1.5 text-[13px] font-medium text-bg">Kontrollgang starten</button>
+        </form>
+      )}
+      {open && mode !== "review" && (
+        <form className="mt-2 flex flex-col gap-2 sm:flex-row" onSubmit={(e) => { e.preventDefault(); void run(); }}>
+          <input
+            autoFocus
+            value={wish}
+            onChange={(e) => setWish(e.target.value)}
+            aria-label="Was soll genauer werden?"
+            placeholder={mode === "tidy" ? "Was zusammen? (optional) z. B. „alles zu Whoop in ein Thema“" : "Was genauer? (optional) z. B. „Jensen Huang als eigenes Thema“"}
+            className="min-w-0 flex-1 rounded-xl border border-line bg-bg px-3 py-2 text-[13px] outline-none focus:border-accent"
+          />
+          <button type="submit" className="rounded-full bg-ink px-3.5 py-1.5 text-[13px] font-medium text-bg">Los</button>
+        </form>
+      )}
+      {open && <p className="mt-1 text-xs text-ink-3">{mode === "review" ? `${unreviewed >= 30 ? `Kontrolliert die noch nicht geprüften ${Math.round(unreviewed / 60) || 1} Minuten` : "Alles ist schon kontrolliert, deshalb geht er das ganze Gespräch noch einmal durch"}, über den API-Key etwa ${cents} Cent.` : mode === "tidy" ? "Geht die Gliederung einmal durch, über den API-Key etwa 5 Cent." : whole ? `Geht das ganze Gespräch noch einmal durch, über den API-Key etwa ${cents} Cent.` : "Geht das Gespräch zu diesem Bereich noch einmal durch."}</p>}
+    </div>
+  );
+}
+
+function ConversationTopicFromClaims({ s, members }: { s: Snapshot; members: Claim[] }) {
+  const first = members[0];
+  const topic = conversationTopic(s, { ownerId: first.aspectId, researchGroup: first.researchGroup! }, members);
+  return topic && <ConversationTopicCard s={s} card={topic} />;
+}
+
+function ClaimRows({ s, members, centralId, through }: { s: Snapshot; members: Claim[]; centralId?: string | null; through?: number }) {
   const sid = useSessionId();
   const notify = useStore(x => x.notify);
-  const first = members[0];
-  const topicId = s.aspects.find(a => a.id === first.aspectId)?.topicId;
-  return (
-    <div className="px-3 py-2">
-      {headed && <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-        <h4 className="text-sm font-semibold">{first.researchGroup}</h4>
-        {topicId && <TopicCheck s={s} topicId={topicId} members={members} label="Gruppe prüfen" />}
-      </div>}
-      <ul className="ml-1 border-l-2 border-accent/35">
-        {members.map(member => (
-          <li key={member.id} className="relative py-2 pl-4">
+  const row = (member: Claim) => (
+          <li key={member.id} data-claim-id={member.id} className="relative py-2 pl-4">
             <span aria-hidden="true" className="absolute -left-[5px] top-4 size-2 rounded-full ring-2 ring-surface" style={{ background: verdictColor(member.verdict) }} />
             <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-ink-3">
+              {centralId === member.id && <strong className="text-ink">Kernaussage</strong>}
               <VerdictBadge v={member.verdict} /><TimeButton t={member.start} />
               <Relevance value={member.checkworthiness} showLabel={false} />
               {s.session.source !== "demo" && member.verdict !== "pending" && member.verdict !== "not_checkable" && (
-                <button type="button" className="ml-auto rounded-full border border-line px-2 py-0.5 text-ink-2 hover:border-accent" onClick={() => void requestCheck(sid, member.id, notify)}>
+                <button type="button" className="ml-auto rounded-full border border-line px-2 py-0.5 text-ink-2 hover:border-accent" onClick={() => void requestCheck(sid, member.id, notify, { openOnly: isOpenClaim(member), through })}>
                   {member.verdict === "unchecked" ? "Einzeln prüfen" : "Erneut prüfen"}
                 </button>
               )}
             </div>
             <Link href={paths.claim(sid, member.id)} className="block text-sm leading-relaxed hover:underline">{member.text}</Link>
+            {member.quote && <blockquote className="my-1 text-xs text-ink-2">„{member.quote}“</blockquote>}
             {findingOf(member) && <p className="text-xs text-ink-2">{findingOf(member)}</p>}
             {member.sources[0] && <a className="text-xs text-accent underline" href={member.sources[0].url} target="_blank" rel="noreferrer">{member.sources[0].title}</a>}
           </li>
-        ))}
-      </ul>
-    </div>
+  );
+  const list = "ml-1 border-l-2 border-accent/35";
+  const side = members.filter(m => m.aside);
+  return (
+    <>
+      <ul className={list}>{members.filter(m => !m.aside).map(row)}</ul>
+      <Aside count={side.length}><ul className={list}>{side.map(row)}</ul></Aside>
+    </>
   );
 }
 
-type TickerEntry = { topicId: string; members: Claim[] };
+const tickerAnchor = (card: ConversationTopic) => "ticker-" + encodeURIComponent(subjectKey(card));
 
-function StickyTopic({ s }: { s: Snapshot }) {
-  const topic = currentTopic(s);
+function ConversationTopicCard({ s, card, through, pinned = false }: { s: Snapshot; card: ConversationTopic; through?: number; pinned?: boolean }) {
   const notify = useStore(x => x.notify);
-  const [busy, setBusy] = useState(false);
-  if (!topic) return null;
-  const watching = !!s.session.followTopicCheck;
-  const statement = topicStatement(s, topic);
-  const review = topic.review?.statement === statement ? topic.review : undefined;
-  async function toggle(follow: boolean) {
-    setBusy(true);
-    try {
-      const res = await fetch(`/api/sessions/${s.session.id}/topics/${topic!.id}/check`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ follow }),
-      });
-      if (!res.ok) throw new Error((await res.json()).error);
-    } catch (error) {
-      notify(error instanceof Error ? error.message : "Themenprüfung konnte nicht geändert werden.");
-    } finally { setBusy(false); }
-  }
-  return <section aria-label="Aktuelles Thema" className="sticky top-[var(--hdr,110px)] z-20 mb-3 max-h-[45dvh] overflow-y-auto rounded-xl border border-accent/35 bg-surface px-4 py-3 shadow-sm">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div>
-        <span className="text-xs text-ink-3">Aktuelles Thema</span>
-        <h2 className="text-base font-semibold">{topic.title}</h2>
+  // Gezählt wird das Wesentliche; geprüftes Beiwerk zählt mit.
+  const main = card.members.filter(c => !c.aside || hasResult(c));
+  const done = main.filter(hasResult).length;
+  const pending = main.filter(c => c.verdict === "pending").length;
+  const link = card.researchGroup ? paths.aspect(s.session.id, card.ownerId) : paths.topic(s.session.id, card.topicId);
+  return <article id={tickerAnchor(card)} className="scroll-mt-[calc(var(--hdr,110px)+180px)] rounded-xl border border-line bg-surface">
+    <div className={pinned ? "sticky top-[var(--hdr,110px)] z-20 max-h-[45dvh] overflow-y-auto rounded-t-xl border-b border-line bg-surface p-4 shadow-sm" : "border-b border-line p-4"}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          {pinned && <p className="text-xs text-ink-3">Aktuell im Gespräch</p>}
+          <Link href={link} className="text-base font-semibold hover:underline">{card.title}</Link>
+        </div>
+        <TopicCheck s={s} topicId={card.topicId} subject={card} members={card.members} through={through} />
       </div>
-      {s.session.source !== "demo" && <label className="flex items-center gap-2 text-xs font-medium">
-        <input type="checkbox" className="accent-accent" checked={watching} disabled={busy} onChange={e => void toggle(e.target.checked)} />
-        Kernaussage laufend prüfen
-      </label>}
+      <div className="mt-2">
+        <DetailControl s={s} through={through} {...(card.researchGroup ? { aspectId: card.ownerId } : { topicId: card.topicId })} />
+      </div>
+      <h3 className="mt-2 text-xs font-semibold text-ink-2">Kontext aus dem Gespräch</h3>
+      <p className="text-sm text-ink-2">{card.context || "Für diesen Gesprächsgegenstand liegt noch keine Beschreibung vor."}</p>
+      {card.central ? <div className="mt-2 border-l-2 border-accent pl-3">
+        <h3 className="text-xs font-semibold">Themenaussage</h3>
+        <p className="text-sm">{card.central.text}</p>
+        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+          <VerdictBadge v={card.central.verdict} /><TimeButton t={card.central.start} />
+          {s.session.source !== "demo" && card.central.verdict !== "pending" && <button className="rounded-full border border-line px-2 py-1" onClick={() => void requestCheck(s.session.id, card.central!.id, notify, { through })}>
+            {hasResult(card.central) ? "Themenaussage erneut prüfen" : "Themenaussage prüfen"}
+          </button>}
+        </div>
+        {findingOf(card.central) && <p className="mt-1 text-xs text-ink-2">{findingOf(card.central)}</p>}
+      </div> : null}
+      <p className="mt-2 text-xs text-ink-3">{done} von {main.length} Aussagen geprüft · {pending} in Prüfung · {main.filter(isOpenClaim).length} offen</p>
     </div>
-    {statement && <p className="mt-1 text-sm">{statement}</p>}
-    {review && review.verdict !== "unchecked" ? <details className="mt-2 text-xs">
-      <summary className="cursor-pointer"><VerdictBadge v={review.verdict} /> {review.finding}</summary>
-      <p className="my-1">{review.reasoning}</p>
-      {review.sources.map((src,i) => <a key={i} href={src.url} target="_blank" rel="noreferrer" className="mr-3 underline">{src.title}</a>)}
-    </details> : review ? <p className="mt-1 text-xs text-bad">Prüfung fehlgeschlagen: {review.reasoning} <button type="button" disabled={busy} onClick={() => void toggle(true)} className="underline">Erneut versuchen</button></p>
-      : watching && <p className="mt-1 text-xs text-ink-3">{statement ? "Prüfung der aktuellen Kernaussage steht aus …" : "Wartet auf eine Kernaussage …"}</p>}
-  </section>;
-}
-
-function TickerTopics({ s, entries, candidates }: { s: Snapshot; entries: TickerEntry[]; candidates: Claim[] }) {
-  const sections = new Map<string, Claim[][]>();
-  for (const {topicId, members} of entries) {
-    if (!sections.has(topicId)) sections.set(topicId, []);
-    if (members.length) sections.get(topicId)!.push(members);
-  }
-  return <ul className="space-y-3 p-2">{Array.from(sections, ([topicId, blocks]) => {
-    const topic = s.topics.find(t => t.id === topicId);
-    if (!topic) return null;
-    const aspects = new Set(aspectsOf(s, topicId).map(a => a.id));
-    const members = candidates.filter(c => aspects.has(c.aspectId));
-    return <li key={topicId} className="overflow-hidden rounded-xl border border-line bg-surface">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface-2 px-3 py-2">
-        <Link href={paths.topic(s.session.id, topicId)} className="text-sm font-semibold hover:underline">{topic.title}</Link>
-        <TopicCheck s={s} topicId={topicId} members={members} />
-      </div>
-      {blocks.map(block => <ResearchGroup key={researchGroupKey(block[0])} s={s} members={block} headed={!!block[0].researchGroup} />)}
-    </li>;
-  })}</ul>;
+    <div className="p-4"><ClaimRows s={s} members={card.members} centralId={card.central?.id} through={through} /></div>
+  </article>;
 }
 
 function ClaimCard({ s, c, dim }: { s: Snapshot; c: Claim; dim: boolean }) {
@@ -599,7 +715,7 @@ function ObjectionBox({ s, c }: { s: Snapshot; c: Claim }) {
           type="button"
           disabled={busy || !text.trim()}
           onClick={() => {
-            void requestCheck(s.session.id, c.id, notify, text);
+            void requestCheck(s.session.id, c.id, notify, { note: text });
             setOpen(false);
           }}
           className="rounded-full bg-ink px-3.5 py-1.5 text-[13px] font-medium text-bg disabled:opacity-40"
@@ -641,6 +757,7 @@ export function ClaimLevel({ s }: { s: Snapshot }) {
             <Relevance value={c.checkworthiness} />
             <span className="text-xs text-ink-3">· {aspect?.title}</span>
             {c.byUser && <span className="rounded-full border border-line px-2 py-0.5 text-[11px] text-ink-3">Von dir markiert</span>}
+            {c.aside && <span className="rounded-full border border-line px-2 py-0.5 text-[11px] text-ink-3">Beiwerk</span>}
           </div>
           {c.verdict === "pending" && c.finding && (
             <p className="mb-3 inline-flex items-center gap-1.5 rounded-full bg-pending/10 px-2.5 py-1 text-xs text-ink-2">
@@ -672,7 +789,7 @@ export function ClaimLevel({ s }: { s: Snapshot }) {
             <h2 className="mb-2 text-[13px] font-semibold text-ink-2">Begründung</h2>
             <p className="max-w-3xl text-[15px] leading-relaxed">
               {c.reasoning ||
-                (c.verdict === "pending" ? "Die Prüfung läuft – Claude recherchiert gerade …" : c.verdict === "unchecked" ? "Dieser Fakt wurde noch nicht geprüft." : "–")}
+                (c.verdict === "pending" ? "Die Prüfung läuft – Claude recherchiert gerade …" : c.verdict === "unchecked" ? "Diese Aussage wurde noch nicht geprüft." : "–")}
             </p>
           </section>
 
@@ -739,7 +856,7 @@ function TickerFilter() {
   return (
     <div className="flex items-center gap-2 text-[11px] text-ink-3">
       Anzeigen
-      <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Fakten im Ticker anzeigen">
+      <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Aussagen im Ticker anzeigen">
         {([false, true] as const).map((value) => (
           <button
             key={String(value)}
@@ -747,10 +864,10 @@ function TickerFilter() {
             role="radio"
             aria-checked={essential === value}
             onClick={() => setEssential(value)}
-            title={value ? "Zentrale Zahlen und Tatsachen mit hoher Relevanz anzeigen" : "Alle erkannten Fakten anzeigen"}
+            title={value ? "Nur zeigen, was in diesem Gespräch etwas trägt" : "Alle erkannten Aussagen anzeigen, Beiwerk eingeklappt"}
             className={`rounded-full border px-2.5 py-1 font-medium transition ${essential === value ? "border-accent bg-accent/10 text-accent" : "border-line text-ink-2 hover:border-ink-3"}`}
           >
-            {value ? "Wesentliche Fakten" : "Alle Fakten"}
+            {value ? "Wesentliche Aussagen" : "Alle Aussagen"}
           </button>
         ))}
       </div>
@@ -758,13 +875,9 @@ function TickerFilter() {
   );
 }
 
-function isEssentialFact(c: Claim) {
-  return c.checkworthiness >= 0.75 && c.type !== "opinion" && c.type !== "forecast" && c.verdict !== "not_checkable";
-}
-
 /**
  * Leiste über der Faktansicht: Schließen (zurück zum Ausgangspunkt),
- * vor/zurück über alle Fakten der Folge (respektiert den Filter) und eine Liste zum Springen.
+ * vor/zurück über alle Aussagen der Folge (respektiert den Filter) und eine Liste zum Springen.
  */
 function FactNavigator({ s, current }: { s: Snapshot; current: Claim }) {
   const sid = useSessionId();
@@ -785,8 +898,8 @@ function FactNavigator({ s, current }: { s: Snapshot; current: Claim }) {
   const backLabel = (() => {
     const m = back.match(/\/(t|a)\/([^/]+)$/);
     if (!m) return "Übersicht";
-    if (m[1] === "t") return s.topics.find((t) => t.id === m[2])?.title ?? "Thema";
-    return s.aspects.find((a) => a.id === m[2])?.title ?? "Aspekt";
+    if (m[1] === "t") return s.topics.find((t) => t.id === m[2])?.title ?? "Themenbereich";
+    return s.aspects.find((a) => a.id === m[2])?.title ?? "Unterthema";
   })();
 
   useEffect(() => {
@@ -819,17 +932,17 @@ function FactNavigator({ s, current }: { s: Snapshot; current: Claim }) {
         </button>
 
         <div className="ml-auto flex items-center gap-1.5">
-          <button disabled={!prev} onClick={() => prev && go(paths.claim(sid, prev.id), "prev")} className={btn} title={prev ? `Vorheriger Fakt: ${prev.text} (←)` : undefined}>
+          <button disabled={!prev} onClick={() => prev && go(paths.claim(sid, prev.id), "prev")} className={btn} title={prev ? `Vorherige Aussage: ${prev.text} (←)` : undefined}>
             <ChevronLeft size={16} />
             <span className="hidden md:inline">Vorheriger</span>
           </button>
-          <button onClick={() => setOpen(!open)} aria-expanded={open} className={`${btn} tabular-nums`} title="Alle Fakten anzeigen">
+          <button onClick={() => setOpen(!open)} aria-expanded={open} className={`${btn} tabular-nums`} title="Alle Aussagen anzeigen">
             <List size={14} />
             {i + 1} / {ids.length}
             {seq.filtered && <span className="hidden text-ink-3 sm:inline">· gefiltert</span>}
             <ChevronDown size={14} />
           </button>
-          <button disabled={!next} onClick={() => next && go(paths.claim(sid, next.id), "next")} className={btn} title={next ? `Nächster Fakt: ${next.text} (→)` : undefined}>
+          <button disabled={!next} onClick={() => next && go(paths.claim(sid, next.id), "next")} className={btn} title={next ? `Nächste Aussage: ${next.text} (→)` : undefined}>
             <span className="hidden md:inline">Nächster</span>
             <ChevronRight size={16} />
           </button>
@@ -838,7 +951,7 @@ function FactNavigator({ s, current }: { s: Snapshot; current: Claim }) {
       {open && (
         <div ref={listRef} className="absolute top-full right-0 left-0 z-30 mt-2 max-h-[60vh] overflow-auto rounded-2xl border border-line bg-surface p-2 shadow-2xl scrollbar-thin sm:left-auto sm:w-[30rem]">
           <div className="px-2 pt-1 pb-2 text-[11px] text-ink-3">
-            {seq.filtered ? "Fakten im aktuellen Filter" : "Alle Fakten der Folge"} · {topic?.title} › {aspect?.title}
+            {seq.filtered ? "Aussagen im aktuellen Filter" : "Alle Aussagen der Folge"} · {topic?.title} › {aspect?.title}
           </div>
           {groups.map(({ t, claims }) => (
             <div key={t.id} className="mb-1">
@@ -882,13 +995,13 @@ export function SiblingPager() {
   const href = (id: string) => (sib.kind === "topic" ? paths.topic(sid, id) : sib.kind === "aspect" ? paths.aspect(sid, id) : paths.claim(sid, id));
   const prev = sib.ids[i - 1];
   const next = sib.ids[i + 1];
-  const noun = { topic: "Thema", aspect: "Aspekt", claim: "Fakt" }[sib.kind];
+  const noun = { topic: "Thema", aspect: "Unterthema", claim: "Aussage" }[sib.kind];
   const cell = "group flex min-w-0 flex-1 flex-col rounded-xl border border-line bg-surface px-4 py-3 hover:border-ink-3/50";
   return (
     <nav className="mt-8 flex items-stretch gap-3" aria-label={`Weitere ${noun}`}>
       {prev ? (
         <Link href={href(prev)} dir="prev" className={cell}>
-          <span className="flex items-center gap-1 text-[11px] text-ink-3"><ChevronLeft size={12} /> Voriger {noun}</span>
+          <span className="flex items-center gap-1 text-[11px] text-ink-3"><ChevronLeft size={12} /> {sib.kind === "claim" ? "Vorige" : "Voriges"} {noun}</span>
           <span className="truncate text-[13px] font-medium">{titleOf(prev)}</span>
         </Link>
       ) : (
@@ -899,7 +1012,7 @@ export function SiblingPager() {
       </div>
       {next ? (
         <Link href={href(next)} dir="next" className={`${cell} items-end text-right`}>
-          <span className="flex items-center gap-1 text-[11px] text-ink-3">Nächster {noun} <ChevronRight size={12} /></span>
+          <span className="flex items-center gap-1 text-[11px] text-ink-3">{sib.kind === "claim" ? "Nächste" : "Nächstes"} {noun} <ChevronRight size={12} /></span>
           <span className="max-w-full truncate text-[13px] font-medium">{titleOf(next)}</span>
         </Link>
       ) : (
@@ -929,140 +1042,51 @@ export { VERDICT_LABEL, Link };
 
 // ---------------------------------------------------------------------------
 
-/**
- * Live-Ansicht über den Themen: worüber gerade gesprochen wird und was mit den Fakten passiert
- * (erkannt → wird geprüft → Ergebnis), neueste oben.
- */
-function LivePanel({ s }: { s: Snapshot }) {
-  const sid = useSessionId();
+/** Both tickers use the same heard subjects, visible rows and check targets. */
+function ConversationTicker({ s, playback = false }: { s: Snapshot; playback?: boolean }) {
   const [limit, setLimit] = useState(8);
-  const fresh = useStore((x) => x.fresh);
-  const feed = useStore((x) => x.feed);
-  const notify = useStore((x) => x.notify);
-  const filter = useStore((x) => x.filter);
-  const sort = useStore((x) => x.sort);
-  const essential = useStore((x) => x.essentialFactsOnly);
-  const filtering = filter.mode !== "all" || !!filter.speakerId || essential;
-  const visible = (c: Claim) => matches(c, filter) && (!essential || isEssentialFact(c));
-
-  // Aktuelles Thema: Aspekt des zuletzt gesagten Fakts – es sei denn, ein Thema ist danach neu dazugekommen
-  const lastClaim = s.claims.reduce<Claim | null>((m, c) => (!m || c.start > m.start ? c : m), null);
-  const newestTopicId = Object.entries(feed)
-    .filter(([id, e]) => e.kind === "topic" && s.topics.some((t) => t.id === id))
-    .sort((a, b) => b[1].at - a[1].at)[0];
-  let aspect = lastClaim ? s.aspects.find((a) => a.id === lastClaim.aspectId) : undefined;
-  let topic = aspect ? s.topics.find((t) => t.id === aspect!.topicId) : undefined;
-  if (newestTopicId && (!lastClaim || newestTopicId[1].at > (feed[lastClaim.id]?.at ?? 0))) {
-    topic = s.topics.find((t) => t.id === newestTopicId[0]);
-    aspect = undefined;
-  }
-  // Letzter Satz plus das, was gerade läuft – so bleibt das Zitat nicht bei einem Wort hängen
-  const lastText = [s.segments.at(-1)?.text, s.interim?.text].filter(Boolean).join(" ");
-
-  const events = Object.entries(feed)
-    .map(([id, e]) => ({ id, ...e }))
-    .filter((e) => (e.kind === "topic"
-      ? s.topics.some((t) => t.id === e.id) && (!filtering || claimsOfTopic(s, e.id).some(visible))
-      : s.claims.some((c) => c.id === e.id && c.verdict !== "not_checkable" && visible(c))))
-    .sort((a, b) => {
-      const score = (e: typeof a) => e.kind === "claim"
-        ? severity(s.claims.find((c) => c.id === e.id)!.verdict)
-        : Math.max(0, ...claimsOfTopic(s, e.id).filter(visible).map((c) => severity(c.verdict)));
-      // Zeitpunkt im Gespräch: Ein später geprüfter Fakt rückt nicht vor jüngere Aussagen.
-      // Ein Thema steht direkt über seinem ersten Fakt; ohne Fakten (gerade neu) ganz oben.
-      const spoken = (e: typeof a) => e.kind === "claim"
-        ? s.claims.find((c) => c.id === e.id)!.start
-        : firstStart(claimsOfTopic(s, e.id)) - 0.001;
-      return (sort === "critical" ? score(b) - score(a) : 0) || spoken(b) - spoken(a) || b.at - a.at;
-    });
-  const grouped = new Map<string, Claim[]>();
-  const entries = events.filter(e => {
-    if (e.kind !== "claim") return true;
-    const c = s.claims.find(x => x.id === e.id)!;
-    const key = researchGroupKey(c);
-    const members = grouped.get(key);
-    if (members) {
-      members.push(c);
-      return false;
-    }
-    grouped.set(key, [c]);
-    return true;
-  });
-  const items: TickerEntry[] = entries.slice(0, limit).map(entry => {
-    if (entry.kind === "topic") return { topicId: entry.id, members: [] };
-    const claim = s.claims.find(c => c.id === entry.id)!;
-    return { topicId: s.aspects.find(a => a.id === claim.aspectId)!.topicId, members: grouped.get(researchGroupKey(claim))! };
-  });
-
-  const running = s.session.status === "running";
-  const checking = s.claims.filter((c) => c.verdict === "pending").length;
-  const checked = s.claims.filter(hasResult).length;
-  const detected = s.claims.filter((c) => c.verdict !== "not_checkable").length;
-
-  return (
-    <section className="mb-6 grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
-      <div className="flex flex-col rounded-2xl border border-line bg-surface p-5">
-        <div className="mb-2 flex items-center gap-2 text-[11px] font-semibold tracking-wider text-ink-3 uppercase">
-          {running ? (
-            <>
-              <span className="size-2 animate-pulse rounded-full bg-bad" /> Gerade im Gespräch
-            </>
-          ) : (
-            "Zuletzt besprochen"
-          )}
-        </div>
-        {topic ? (
-          <Link href={paths.topic(sid, topic.id)} className={`group block rounded-xl ${isFresh(fresh, topic.id) ? "is-fresh" : ""}`}>
-            <h2 className="text-lg leading-snug font-semibold text-balance group-hover:underline">{topic.title}</h2>
-            <div className="mt-0.5 truncate text-[13px] text-ink-2">{aspect ? `› ${aspect.title}` : "\u00a0"}</div>
-            <p className="mt-2 line-clamp-3 min-h-[4.875em] text-[13px] leading-relaxed text-ink-2">{aspect?.summary || topic.summary}</p>
-          </Link>
-        ) : (
-          <p className="text-[14px] text-ink-2">Das erste Thema erscheint nach etwa einer halben Minute Gespräch.</p>
-        )}
-        {lastText && (
-          <div className="mt-4 border-t border-line pt-3">
-            <p className="line-clamp-2 min-h-[3.25em] text-[13px] leading-relaxed text-ink-3 italic">„{lastText.slice(-220)}“</p>
-          </div>
-        )}
-        <TopicTimeline s={s} currentId={topic?.id} />
-        <div className="mt-auto flex flex-wrap gap-x-4 gap-y-1 pt-4 text-xs text-ink-3 tabular-nums">
-          <span>{s.topics.length} Themen</span>
-          <span>{detected} Fakten erkannt</span>
-          <span>{checked} geprüft</span>
-          {checking > 0 && (
-            <span className="inline-flex items-center gap-1 text-pending">
-              <RefreshCw size={11} className="animate-spin" /> {checking} in Prüfung
-            </span>
-          )}
-        </div>
-      </div>
-
-      <div className="rounded-2xl border border-line bg-surface p-2">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 pt-2 pb-1">
-          <span className="text-[11px] font-semibold tracking-wider text-ink-3 uppercase">{running ? "Live-Ticker" : "Verlauf"}</span>
-          <TickerFilter />
-          {s.session.source !== "demo" && (
-            <span className="ml-auto flex items-center gap-2 text-[11px] text-ink-3">
-              Automatisch prüfen <CheckLevelPicker compact onSaved={notify} throttledSessionId={s.session.throttle === "on" ? s.session.id : undefined} />
-            </span>
-          )}
-        </div>
-        {items.length === 0 && <p className="px-3 py-4 text-[13px] text-ink-3">{filtering ? "Keine Themen oder Fakten im aktuellen Filter." : "Hier erscheinen neue Themen und Fakten, sobald sie erkannt werden."}</p>}
-        <TickerTopics s={s} entries={items} candidates={s.claims.filter(visible)} />
-        {items.length < entries.length && (
-          <button type="button" className="mx-3 my-2 text-xs font-medium text-accent" onClick={() => setLimit(n => n + 8)}>
-            Weitere Einträge anzeigen
-          </button>
-        )}
-      </div>
-    </section>
-  );
+  const time = useStore(x => x.playbackTime);
+  const filter = useStore(x => x.filter);
+  const sort = useStore(x => x.sort);
+  const essential = useStore(x => x.essentialFactsOnly);
+  const notify = useStore(x => x.notify);
+  const { current, history } = tickerAt(s, filter, essential, sort, playback ? time : Infinity);
+  const allCards = [...(current ? [current] : []), ...history];
+  const jumpTo = (key: string) => {
+    setLimit(history.length);
+    requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById(key)?.scrollIntoView({ behavior: "smooth", block: "start" })));
+  };
+  const lastText = !playback && [s.segments.at(-1)?.text, s.interim?.text].filter(Boolean).join(" ");
+  return <section className="mb-6 space-y-3" aria-label={playback ? "Live-Ticker zur Wiedergabe" : "Live-Ticker"}>
+    <div className="flex flex-wrap items-center gap-3">
+      <h2 className="text-sm font-semibold">{playback ? `Live-Ticker · ${fmtTime(time)}` : "Live-Ticker"}</h2>
+      <TickerFilter />
+      {!playback && <div className="-mb-3"><DetailControl s={s} /></div>}
+      {s.session.source !== "demo" && <span className="ml-auto flex items-center gap-2 text-xs text-ink-3">
+        Automatisch prüfen <CheckLevelPicker compact onSaved={notify} throttledSessionId={s.session.throttle === "on" ? s.session.id : undefined} />
+      </span>}
+    </div>
+    <div className="flex flex-wrap items-center gap-2">
+      {current && <button className="rounded-full border border-line px-3 py-1 text-xs" onClick={() => jumpTo(tickerAnchor(current))}>Zum aktuellen Thema</button>}
+      <label className="text-xs text-ink-3">Zu Thema springen
+        <select aria-label="Zu Thema im Ticker springen" value="" onChange={event => jumpTo(event.target.value)} className="ml-2 max-w-full rounded border border-line bg-surface px-2 py-1 text-ink">
+          <option value="">Thema wählen …</option>
+          {allCards.map(card => <option key={tickerAnchor(card)} value={tickerAnchor(card)}>{card.title}</option>)}
+        </select>
+      </label>
+    </div>
+    {current && <ConversationTopicCard key={subjectKey(current)} s={s} card={current} through={playback ? time : undefined} pinned />}
+    {history.slice(0, limit).map(card => <ConversationTopicCard key={subjectKey(card)} s={s} card={card} through={playback ? time : undefined} />)}
+    {history.length > limit && <button className="text-sm text-accent" onClick={() => setLimit(n => n + 8)}>Weitere Einträge anzeigen</button>}
+    {!current && !history.length && <Empty text="Sobald zu dieser Stelle Themen oder Aussagen vorliegen, erscheinen sie hier." />}
+    {lastText && <blockquote className="text-sm italic text-ink-3">„{lastText.slice(-220)}“</blockquote>}
+    {!playback && <TopicTimeline s={s} currentId={current?.topicId} />}
+  </section>;
 }
 
 /**
  * Bisherige Themen der Folge in zeitlicher Reihenfolge: wann darüber gesprochen wurde
- * (erste bis letzte Aussage), wie viele Fakten dazu fielen und wie sie ausgingen.
+ * (erste bis letzte Aussage), wie viele Aussagen dazu fielen und wie sie ausgingen.
  */
 function TopicTimeline({ s, currentId }: { s: Snapshot; currentId?: string }) {
   const sid = useSessionId();
@@ -1083,14 +1107,14 @@ function TopicTimeline({ s, currentId }: { s: Snapshot; currentId?: string }) {
   return (
     <div className="mt-4 border-t border-line pt-3">
       <div className="mb-1 flex items-baseline justify-between text-[11px] text-ink-3">
-        <span className="font-semibold tracking-wider uppercase">Bisherige Themen</span>
+        <span className="font-semibold tracking-wider uppercase">Themenbereiche der Folge</span>
         <span>Zeitpunkt in der Folge</span>
       </div>
       <ol ref={listRef} className="max-h-72 overflow-y-auto pr-1">
         {rows.map(({ t, claims, from, to }, i) => {
           const current = t.id === currentId;
           const st = stats(claims.map((c) => c.verdict));
-          const when = !Number.isFinite(from) ? "noch ohne Fakten" : to - from >= 30 ? `${fmtTime(from)}–${fmtTime(to)}` : `ab ${fmtTime(from)}`;
+          const when = !Number.isFinite(from) ? "noch ohne Aussagen" : to - from >= 30 ? `${fmtTime(from)}–${fmtTime(to)}` : `ab ${fmtTime(from)}`;
           return (
             <li key={t.id} className="relative pl-5">
               {i < rows.length - 1 && <span className="absolute top-4 bottom-0 left-[5px] w-px bg-line" />}
@@ -1102,7 +1126,7 @@ function TopicTimeline({ s, currentId }: { s: Snapshot; currentId?: string }) {
                 </span>
                 <span className="mt-0.5 flex items-center gap-2 text-[11px] text-ink-3 tabular-nums">
                   <span>{when}</span>
-                  {claims.length > 0 && <span>· {claims.length} {claims.length === 1 ? "Fakt" : "Fakten"}</span>}
+                  {claims.length > 0 && <span>· {claims.length} {claims.length === 1 ? "Aussage" : "Aussagen"}</span>}
                   <StatCounts st={st} className="ml-auto text-[11px]" />
                 </span>
               </Link>
@@ -1111,42 +1135,5 @@ function TopicTimeline({ s, currentId }: { s: Snapshot; currentId?: string }) {
         })}
       </ol>
     </div>
-  );
-}
-
-/** RSS: Die gehörte Stelle bestimmt den Inhalt, unabhängig vom Analysefortschritt. */
-function PlaybackPanel({ s }: { s: Snapshot }) {
-  const time = useStore((x) => x.playbackTime);
-  const filter = useStore((x) => x.filter);
-  const notify = useStore((x) => x.notify);
-  const essential = useStore((x) => x.essentialFactsOnly);
-  const { claims } = playbackAt(s, time);
-  const shown = claims.filter((c) => matches(c, filter) && (!essential || isEssentialFact(c)));
-  const groups = new Map<string, Claim[]>();
-  for (const c of shown) {
-    const key = researchGroupKey(c);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key)!.push(c);
-  }
-  const entries = Array.from(groups.values(), members => ({
-    topicId: s.aspects.find(a => a.id === members[0].aspectId)!.topicId, members,
-  }));
-  return (
-    <section className="mb-6 space-y-3" aria-label="Live zur Wiedergabe">
-      <div className="overflow-hidden rounded-2xl border border-line bg-surface">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
-          <h2 className="flex items-center gap-2 text-[13px] font-semibold">
-            <span className="size-1.5 rounded-full bg-accent" /> Fakten-Feed
-            <span className="font-mono text-[11px] font-normal text-ink-3 tabular-nums">{fmtTime(time)}</span>
-          </h2>
-          <TickerFilter />
-          <span className="flex items-center gap-2 text-[11px] text-ink-3">
-            Automatisch prüfen <CheckLevelPicker compact onSaved={notify} throttledSessionId={s.session.throttle === "on" ? s.session.id : undefined} />
-          </span>
-        </div>
-        <TickerTopics s={s} entries={entries} candidates={shown} />
-        {!shown.length && <p className="px-4 py-8 text-center text-sm text-ink-3">{claims.length ? "Keine Fakten im aktuellen Filter." : "Hier laufen neue Fakten ein, während du hörst. Die Analyse kann etwas verzögert sein."}</p>}
-      </div>
-    </section>
   );
 }

@@ -1,0 +1,44 @@
+/* Gemeinsame Farben für Haupt-App und statisches Mithörfenster. */
+:root {
+  --bg: #f6f5f2;
+  --surface: #ffffff;
+  --surface-2: #efede8;
+  --line: #e2dfd8;
+  --ink: #1d1c1a;
+  --ink-2: #57544e;
+  --ink-3: #8b877f;
+  --accent: #2f5bd3;
+  --ok: #1f9d6b;
+  --warn: #d48a12;
+  --bad: #d23f4a;
+  --unsup: #7b7f8c;
+  --open: #cfccc4;
+  --pending: #2f7fd3;
+  --sp0: #2f5bd3;
+  --sp1: #b4508f;
+  --sp2: #138a8a;
+  --sp3: #a66a12;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141413;
+    --surface: #1d1d1b;
+    --surface-2: #262624;
+    --line: #34332f;
+    --ink: #f0eee9;
+    --ink-2: #b6b2a9;
+    --ink-3: #807c74;
+    --accent: #7c9cf5;
+    --ok: #3cc28b;
+    --warn: #e9a73a;
+    --bad: #f0646d;
+    --unsup: #9aa0ad;
+    --open: #4a4843;
+    --pending: #64a6f0;
+    --sp0: #7c9cf5;
+    --sp1: #e07cbb;
+    --sp2: #45c2c2;
+    --sp3: #e0a450;
+  }
+}

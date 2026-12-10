@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 function load(file, mocks = {}) {
-  const context = { exports: {}, require: name => mocks[name] ?? require(name) };
+  const context = { exports: {}, Response, URL, require: name => mocks[name] ?? require(name) };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText, context);
@@ -46,4 +46,33 @@ test('claim_note op sets and clears the user objection', () => {
 test('findingOf shows the old finding while a re-check runs, nothing for a first check', () => {
   assert.equal(tree.findingOf({ verdict: 'pending', finding: 'Alt', reasoning: 'Alt. Mehr.' }), 'Alt');
   assert.equal(tree.findingOf({ verdict: 'pending', finding: '', reasoning: '' }), '');
+});
+
+
+test('verdict totals separate uncheckable statements from open work', () => {
+  const verdicts = ['true', 'false', 'partly', 'misleading', 'unsupported', 'unchecked', 'pending', 'not_checkable'];
+  const st = tree.stats(verdicts);
+  assert.deepEqual({ ...st }, { ok: 1, bad: 1, warn: 2, unsup: 1, open: 2, notCheckable: 1, total: 8 });
+  const claims = verdicts.map(verdict => ({ verdict }));
+  assert.equal(claims.filter(c => tree.matches(c, { mode: 'open', speakerId: null })).length, st.open);
+  assert.equal(claims.filter(c => tree.matches(c, { mode: 'problems', speakerId: null })).length, st.bad + st.warn + st.unsup);
+  assert.equal(tree.matches({ verdict: 'unsupported', speakerId: 'b' }, { mode: 'problems', speakerId: 'a' }), false);
+});
+
+test('problem export includes unsupported statements and excludes open or uncheckable ones', async () => {
+  const s = {
+    session: { title: 'Test', summary: '' }, speakers: [],
+    topics: [{ id: 't', title: 'Thema', summary: '', position: 0 }],
+    aspects: [{ id: 'a', topicId: 't', title: 'Unterthema', position: 0 }],
+    claims: ['unsupported', 'false', 'misleading', 'partly', 'true', 'unchecked', 'pending', 'not_checkable'].map((verdict, i) => ({
+      id: String(i), aspectId: 'a', text: `statement-${verdict}`, verdict, start: i,
+      speakerId: '', quote: '', reasoning: '', sources: [],
+    })),
+  };
+  const route = load('app/api/sessions/[id]/export/route.ts', { '@/lib/db': { getSnapshot: () => s }, '@/lib/tree': tree });
+  const response = await route.GET(new Request('http://localhost/api/sessions/test/export?only=problems'), { params: Promise.resolve({ id: 'test' }) });
+  const markdown = await response.text();
+  for (const c of s.claims) {
+    assert.equal(markdown.includes(`statement-${c.verdict}`), tree.matches(c, { mode: 'problems', speakerId: null }), c.verdict);
+  }
 });
