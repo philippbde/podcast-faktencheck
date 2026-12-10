@@ -1,4 +1,4 @@
-import type { Claim, ConversationContext, ConversationSubject, ConversationTopic, Op, Snapshot, Verdict } from "./types";
+import type { Claim, ConversationContext, ConversationSubject, ConversationTopic, Op, Snapshot, TopicAssessment, Verdict } from "./types";
 
 export function researchGroupKey(c: Claim) {
   return c.researchGroup ? JSON.stringify([c.aspectId, c.researchGroup]) : c.id;
@@ -57,6 +57,10 @@ export function applyOp(s: Snapshot, op: Op): Snapshot {
       const entry = op.context;
       const previous = (s.contexts ?? []).filter(c => c.at !== entry.at || !sameSubject(c, entry));
       return { ...s, contexts: [...previous, entry] };
+    }
+    case "topic_assessment": {
+      const a = op.assessment;
+      return { ...s, assessments: [...(s.assessments ?? []).filter(x => !sameSubject(x, a)), a] };
     }
     case "update_summary":
       if (op.kind === "session") return { ...s, session: { ...s.session, summary: op.summary } };
@@ -263,6 +267,24 @@ export function centralClaim(s: Snapshot, subject: ConversationSubject, ref: str
   const quote = claim.quote?.trim().replace(/\s+/g, " ");
   const segment = s.segments.find(seg => seg.id === claim.segmentId);
   if (quote && segment?.text.replace(/\s+/g, " ").includes(quote)) return claim;
+}
+
+/** Fakten, die in die Einordnung eines Gesprächsthemas eingehen: das Wesentliche und geprüftes Beiwerk. */
+export function assessedMembers(members: Claim[]) {
+  return members.filter(c => c.verdict !== "not_checkable" && (!c.aside || (c.verdict !== "unchecked" && c.verdict !== "pending")));
+}
+
+export function assessmentOf(s: Snapshot, subject: ConversationSubject) {
+  return s.assessments?.find(a => sameSubject(a, subject));
+}
+
+/** Neu einordnen, wenn Fakten dazukamen oder wegfielen oder neue Urteile vorliegen (nicht mitten in einer Prüfung). */
+export function assessmentStale(a: TopicAssessment | undefined, members: Claim[]) {
+  if (!a) return true;
+  const ids = Object.keys(a.basis);
+  if (ids.length !== members.length || members.some(c => !(c.id in a.basis))) return true;
+  if (members.some(c => c.verdict === "pending")) return false;
+  return members.some(c => a.basis[c.id] !== c.verdict);
 }
 
 export const isOpenClaim = (c: Claim) => c.verdict === "unchecked" && c.type !== "forecast" && c.type !== "opinion";

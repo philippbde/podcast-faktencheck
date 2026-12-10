@@ -81,6 +81,10 @@ export interface Session {
   contextStatus: "" | "running" | "done" | "error";
   /** Kostenbremse: "on" = ab 2 $ Claude-Kosten wird sparsamer geprüft, "undone" = vom Nutzer zurückgenommen */
   throttle: "" | "on" | "undone";
+  /** Episoden: Sekunden, um die der Player dem Transkript voraus ist (z. B. vorgeschaltete Werbung). Playerzeit = Transkriptzeit + Versatz */
+  audioOffset?: number;
+  /** Episoden: MIME-Typ der lokal gespeicherten Folge ("" = keine). Player und Deepgram nutzen dann dieselbe Datei. */
+  audioFile?: string;
 }
 
 export interface Speaker {
@@ -111,6 +115,8 @@ export interface Segment {
   start: number;
   end: number;
   text: string;
+  /** Startzeit jedes Worts (Sekunden, in der Reihenfolge von text.split(" ")), falls bekannt */
+  words?: number[];
 }
 
 export interface TopicReview {
@@ -196,8 +202,35 @@ export interface ConversationContext extends ConversationSubject {
   current: boolean;
 }
 
+/** Wie gut die geprüften Fakten die Einordnung der Gesprächspartner tragen. */
+export type Support = "strong" | "partial" | "weak" | "contradicted" | "open";
+
+/** Laufende Einordnung eines Gesprächsthemas: worauf der Beitrag hinauswill und ob die Fakten das tragen.
+ * Die Urteile der einzelnen Fakten kommen immer live aus den Fakten. */
+export interface TopicAssessment extends ConversationSubject {
+  /** Die These, Einordnung oder Erklärung des Beitrags, nicht der wichtigste Einzelfakt */
+  thesis: string;
+  /** Argumentationslinie in kurzen Punkten, in der Reihenfolge des Gesprächs */
+  points?: string[];
+  /** "thesis" = eigene Einordnung der Gesprächspartner, "report" = reine Meldung ohne eigene Schlussfolgerung */
+  kind: "thesis" | "report";
+  who: string;
+  /** Widerspruch oder Einschränkung innerhalb der Runde */
+  thesisNote: string;
+  support: Support;
+  supportNote: string;
+  /** Fakten, auf denen die These hauptsächlich beruht */
+  keyClaimIds: string[];
+  /** Stand der Urteile je Fakt, auf dem die Einordnung beruht */
+  basis: Record<string, Verdict>;
+  /** Bis zu dieser Sekunde des Gesprächs reicht sie */
+  through: number;
+  at: string;
+}
+
 export interface Snapshot {
   session: Session;
+  assessments?: TopicAssessment[];
   speakers: Speaker[];
   mergedSpeakers?: Speaker[];
   segments: Segment[];
@@ -212,6 +245,7 @@ export interface Snapshot {
 }
 
 export type Op =
+  | { type: "topic_assessment"; assessment: TopicAssessment }
   | { type: "conversation_context"; context: ConversationContext }
   | { type: "claim_note"; claimId: string; note: string }
   | { type: "update_claim"; claimId: string; text: string; quote: string; checkworthiness: number }
@@ -243,7 +277,7 @@ export type Op =
   | { type: "add_speaker"; speaker: Speaker }
   | { type: "speaker_guess"; id: string; guess: string | null }
   | { type: "interim"; text: string; speakerId: string | null }
-  | { type: "session_meta"; patch: Partial<Pick<Session, "status" | "progress" | "costUsd" | "analyzedUntil" | "reviewedUntil" | "profile" | "focus" | "overview" | "title" | "summary" | "contextNotes" | "contextDossier" | "contextStatus" | "throttle" | "currentTopicId">>; error?: string };
+  | { type: "session_meta"; patch: Partial<Pick<Session, "status" | "progress" | "costUsd" | "analyzedUntil" | "reviewedUntil" | "profile" | "focus" | "overview" | "title" | "summary" | "contextNotes" | "contextDossier" | "contextStatus" | "throttle" | "currentTopicId" | "audioOffset" | "audioFile">>; error?: string };
 
 export interface SessionListItem {
   session: Session;

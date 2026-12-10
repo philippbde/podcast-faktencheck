@@ -3,7 +3,7 @@ import { Activity as ActivityIcon, BookOpen, Check, ChevronRight, Ear, ExternalL
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { usePathname, useRouter } from "next/navigation";
-import { resolveSpeaker } from "@/lib/tree";
+import { fmtTime, resolveSpeaker } from "@/lib/tree";
 import { useStore } from "@/lib/store";
 import type { Activity } from "@/lib/pipeline";
 import type { SessionUsage, UsageReport } from "@/lib/db";
@@ -197,7 +197,9 @@ function ActivityView() {
                   : s.pausedUntil
                     ? `Pausiert – neuer Versuch in ${Math.max(0, Math.round((s.pausedUntil - Date.now()) / 1000))} s. ${s.progress}`
                     : s.waitingAudio > 0
-                      ? `Wartet auf genug neues Gespräch (${s.waitingAudio} s gesammelt).`
+                      ? s.following
+                        ? `Ist dem Player bis ${fmtTime(s.gliedertBis ?? 0)} voraus. Der Rest der Folge (${fmtTime(s.waitingAudio)}) folgt beim Abspielen.`
+                        : `Wartet auf genug neues Gespräch (${s.waitingAudio} s gesammelt).`
                       : "Alles Gesagte ist gegliedert."}
               </Row>
               <Row icon={<Search size={15} />} on={checks.some((c) => c.runningFor !== null)} label="Recherchieren">
@@ -289,7 +291,7 @@ function CheckList({ checks, showSession }: { checks: Activity["checks"]; showSe
           <OLink href={`/session/${c.sid}/c/${c.claimId}`} className="min-w-0 flex-1 hover:underline">
             <span className="block">{c.text}</span>
             <span className="text-[11px] text-ink-3">
-              {c.runningFor !== null ? `sucht seit ${c.runningFor} s` : "wartet"}
+              {c.runningFor !== null ? `sucht seit ${c.runningFor} s` : c.untilHeard !== undefined ? `wartet, kommt bei ${fmtTime(c.untilHeard)}` : "wartet"}
               {showSession ? ` · ${c.sessionTitle}` : ""}
             </span>
           </OLink>
@@ -447,7 +449,7 @@ function CurrentSession({ u, snap, throttleUsd }: { u: SessionUsage; snap: Snaps
   const checkUsd = u.byPurpose.find((p) => p.purpose === "Faktencheck")?.usd ?? 0;
   const minutes = u.byService.filter((r) => r.service === "Deepgram").reduce((n, r) => n + r.quantity, 0);
   const viaAbo = u.byService.some((r) => r.model.endsWith("(Abo)"));
-  const parts = [...u.byPurpose.filter((p) => p.usd > 0), ...(u.untracked > 0.0001 ? [{ purpose: "ohne Aufschlüsselung", usd: u.untracked, calls: 0 }] : [])];
+  const parts = [...u.byPurpose.filter((p) => p.usd > 0 || p.aboTokens > 0), ...(u.untracked > 0.0001 ? [{ purpose: "ohne Aufschlüsselung", usd: u.untracked, calls: 0, aboTokens: 0 }] : [])];
   const t = snap.session.throttle;
   const brake = Math.min(1, u.claudeUsd / throttleUsd);
   return (
@@ -469,7 +471,7 @@ function CurrentSession({ u, snap, throttleUsd }: { u: SessionUsage; snap: Snaps
         {parts.map((p) => (
           <Fragment key={p.purpose}>
             <span className="size-2 rounded-full" style={{ background: PURPOSE_COLOR[p.purpose] ?? "var(--open)" }} />
-            <span className="truncate">{p.purpose}</span>
+            <span className="truncate">{p.purpose}{p.aboTokens > 0 && <span className="text-ink-3"> · {num(p.aboTokens)} Abo-Tokens</span>}</span>
             <span className="text-right tabular-nums">{usd(p.usd)}</span>
           </Fragment>
         ))}
@@ -615,7 +617,7 @@ function LimitsSection() {
                 </div>
               </div>
             ))}
-            {!l.anthropic.models.length && !l.anthropic.creditEmptyAt && <div className="text-[11px] text-ink-3">Keine Limits verfügbar (Key hinterlegt?).</div>}
+            {!l.anthropic.models.length && !l.anthropic.creditEmptyAt && <div className="text-[11px] text-ink-3">Die Limits erscheinen nach dem ersten API-Aufruf, der sie meldet.</div>}
             <p className="mt-1 text-[11px] text-ink-3">
               Das Guthaben selbst gibt Anthropic nicht über die API heraus, nur in der Konsole.
               {l.anthropic.rateLimitedAt ? ` Zuletzt ausgebremst um ${clock(l.anthropic.rateLimitedAt)}.` : ""}
@@ -864,8 +866,7 @@ function ContextView() {
     <>
       <h2 className="text-xl font-semibold">Kontext zur Folge</h2>
       <p className="mt-1 text-[13px] text-ink-2">
-        Titel der Sendung, Link zur Webseite oder Shownotes, Namen der Hosts – Claude liest das, recherchiert ein kurzes Dossier und nutzt es für Gliederung, Namen der Sprecher und die Faktenprüfung. Kostet je
-        Recherche ca. 5–10 Cent.
+        Titel der Sendung, Link zur Webseite oder Shownotes, Namen der Hosts – Claude liest das, recherchiert ein kurzes Dossier und nutzt es für Gliederung, Namen der Sprecher und die Faktenprüfung. Der Verbrauch hängt von den benötigten Quellen und dem gewählten Zugang ab.
       </p>
       {ss.source === "demo" ? (
         <p className="mt-5 text-sm text-ink-3">In der Demo nicht verfügbar.</p>

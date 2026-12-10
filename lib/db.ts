@@ -1,8 +1,9 @@
-
 import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
-import type { Claim, ConversationContext, Op, Session, SessionListItem, Snapshot, Verdict } from "./types";
+import { removeEpisodeFile } from "./episodefile";
+import type { RawSegment } from "./deepgram";
+import type { Claim, ConversationContext, TopicAssessment, Op, Session, SessionListItem, Snapshot, Verdict } from "./types";
 import { legacyReportTitle, applyOp, resolveSpeaker, voiceOf } from "./tree";
 import { publish, publishResync } from "./bus";
 import { seedDemo } from "./seed";
@@ -12,6 +13,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, title TEXT NOT NULL, source TEXT NOT NULL, source_url TEXT, audio_url TEXT,
   summary TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'idle', created_at TEXT NOT NULL,
   mode TEXT NOT NULL DEFAULT 'complete', progress TEXT NOT NULL DEFAULT '', cost_usd REAL NOT NULL DEFAULT 0, analyzed_until REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS episode_transcripts (
+  session_id TEXT PRIMARY KEY, segments TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS speakers (
   id TEXT PRIMARY KEY, session_id TEXT NOT NULL, label TEXT NOT NULL, name TEXT, color INTEGER NOT NULL
@@ -27,6 +31,10 @@ CREATE TABLE IF NOT EXISTS conversation_contexts (
   session_id TEXT NOT NULL, owner_id TEXT NOT NULL, research_group TEXT NOT NULL, at REAL NOT NULL,
   text TEXT NOT NULL, central_claim_id TEXT, current INTEGER NOT NULL,
   PRIMARY KEY (session_id, owner_id, research_group, at)
+);
+CREATE TABLE IF NOT EXISTS topic_assessments (
+  session_id TEXT NOT NULL, owner_id TEXT NOT NULL, research_group TEXT NOT NULL, data TEXT NOT NULL,
+  PRIMARY KEY (session_id, owner_id, research_group)
 );
 CREATE TABLE IF NOT EXISTS historical_reviews (
   session_id TEXT NOT NULL, topic_id TEXT NOT NULL, original_topic_id TEXT NOT NULL, review TEXT NOT NULL,
@@ -111,9 +119,22 @@ function migrate(d: DatabaseSync) {
   try {
     d.exec("ALTER TABLE sessions ADD COLUMN throttle TEXT NOT NULL DEFAULT ''");
   } catch {}
+  try { d.exec("ALTER TABLE sessions ADD COLUMN audio_offset REAL NOT NULL DEFAULT 0"); } catch {}
+  try { d.exec("ALTER TABLE sessions ADD COLUMN audio_file TEXT NOT NULL DEFAULT ''"); } catch {}
+  try { d.exec("ALTER TABLE segments ADD COLUMN words TEXT"); } catch {}
 }
 
 type Row = Record<string, unknown>;
+
+function parseWords(raw: unknown): number[] | undefined {
+  if (typeof raw !== "string" || !raw) return undefined;
+  try {
+    const w = JSON.parse(raw);
+    return Array.isArray(w) ? w : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** Übersichten im alten Format (vor den Abschnitten) gelten als nicht vorhanden. */
 function parseOverview(raw: unknown): Session["overview"] {
@@ -149,6 +170,8 @@ function toSession(r: Row): Session {
     contextDossier: (r.context_dossier as string) ?? "",
     contextStatus: ((r.context_status as string) ?? "") as Session["contextStatus"],
     throttle: ((r.throttle as string) ?? "") as Session["throttle"],
+    audioOffset: (r.audio_offset as number) ?? 0,
+    audioFile: (r.audio_file as string) ?? "",
   };
 }
 
@@ -209,6 +232,7 @@ export function getSnapshot(id: string): Snapshot | null {
       text: r.text as string,
       kind: (r.kind as Snapshot["segments"][number]["kind"]) ?? "conversation",
       quoted: (r.quoted as string) || undefined,
+      words: parseWords(r.words),
     })),
     topics: (d.prepare("SELECT * FROM topics WHERE session_id = ? ORDER BY position").all(id) as Row[]).map((r) => ({
       historicalReviews: reviews.filter(x => x.topic_id === r.id).map(x => JSON.parse(x.review as string)),
@@ -221,6 +245,9 @@ export function getSnapshot(id: string): Snapshot | null {
       ownerId: r.owner_id as string, researchGroup: (r.research_group as string) || null, at: r.at as number,
       text: r.text as string, centralClaimId: r.central_claim_id as string | null, current: !!r.current,
     })),
+    assessments: d.prepare("SELECT * FROM topic_assessments WHERE session_id=?").all(id).flatMap((r): TopicAssessment[] => {
+      try { return [{ ...JSON.parse(r.data as string), ownerId: r.owner_id as string, researchGroup: (r.research_group as string) || null }]; } catch { return []; }
+    }),
     aspects: (d.prepare("SELECT * FROM aspects WHERE session_id = ? ORDER BY position").all(id) as Row[]).map((r) => ({
       id: r.id as string,
       topicId: r.topic_id as string,
@@ -253,10 +280,21 @@ export function addSpeaker(sessionId: string, sp: { id: string; label: string; n
   db().prepare("INSERT INTO speakers (id,session_id,label,name,color) VALUES (?,?,?,?,?)").run(sp.id, sessionId, sp.label, sp.name, sp.color);
 }
 
+/** Das vollständige Rohtranskript ist auch beim Mitlaufen schon vorhanden. Nur der Runner liest es. */
+export function savedTranscript(sid: string): RawSegment[] | undefined {
+  const row = db().prepare("SELECT segments FROM episode_transcripts WHERE session_id = ?").get(sid);
+  if (row) return JSON.parse(row.segments as string);
+}
+
+export function saveTranscript(sid: string, segments: RawSegment[]) {
+  db().prepare("INSERT OR REPLACE INTO episode_transcripts (session_id, segments) VALUES (?, ?)").run(sid, JSON.stringify(segments));
+}
+
 export function deleteSession(id: string) {
   const d = db();
-  for (const t of ["speakers", "segments", "topics", "aspects", "claims", "conversation_contexts", "historical_reviews"]) d.prepare(`DELETE FROM ${t} WHERE session_id = ?`).run(id);
+  for (const t of ["episode_transcripts", "speakers", "segments", "topics", "aspects", "claims", "conversation_contexts", "historical_reviews", "topic_assessments"]) d.prepare(`DELETE FROM ${t} WHERE session_id = ?`).run(id);
   d.prepare("DELETE FROM sessions WHERE id = ?").run(id);
+  removeEpisodeFile(id);
 }
 
 /** Schreibt eine Operation in die DB (ohne Event). */
@@ -266,7 +304,7 @@ export function persistOp(sessionId: string, op: Op) {
   switch (op.type) {
     case "add_segment": {
       const x = op.segment;
-      d.prepare("INSERT INTO segments (id,session_id,speaker_id,start,end,text,source_speaker_id,kind,manual_speaker_id) VALUES (?,?,?,?,?,?,?,?,?)").run(x.id, sessionId, resolveSpeaker(getSnapshot(sessionId)!, voiceOf(x)), x.start, x.end, x.text, x.sourceSpeakerId ?? x.speakerId, x.kind ?? "conversation", x.manualSpeakerId ?? null);
+      d.prepare("INSERT INTO segments (id,session_id,speaker_id,start,end,text,source_speaker_id,kind,manual_speaker_id,words) VALUES (?,?,?,?,?,?,?,?,?,?)").run(x.id, sessionId, resolveSpeaker(getSnapshot(sessionId)!, voiceOf(x)), x.start, x.end, x.text, x.sourceSpeakerId ?? x.speakerId, x.kind ?? "conversation", x.manualSpeakerId ?? null, x.words?.length ? JSON.stringify(x.words) : null);
       break;
     }
     case "segment_kind":
@@ -297,6 +335,12 @@ export function persistOp(sessionId: string, op: Op) {
       const c = op.context;
       d.prepare(`INSERT OR REPLACE INTO conversation_contexts (session_id,owner_id,research_group,at,text,central_claim_id,current)
         VALUES (?,?,?,?,?,?,?)`).run(sessionId, c.ownerId, c.researchGroup ?? "", c.at, c.text, c.centralClaimId, Number(c.current));
+      break;
+    }
+    case "topic_assessment": {
+      const { ownerId, researchGroup, ...data } = op.assessment;
+      d.prepare("INSERT OR REPLACE INTO topic_assessments (session_id,owner_id,research_group,data) VALUES (?,?,?,?)")
+        .run(sessionId, ownerId, researchGroup ?? "", JSON.stringify(data));
       break;
     }
     case "update_summary":
@@ -360,7 +404,7 @@ export function persistOp(sessionId: string, op: Op) {
       d.prepare("INSERT OR IGNORE INTO speakers (id,session_id,label,name,color) VALUES (?,?,?,?,?)").run(op.speaker.id, sessionId, op.speaker.label, op.speaker.name, op.speaker.color);
       break;
     case "session_meta": {
-      const cols: Record<string, string> = { status: "status", progress: "progress", costUsd: "cost_usd", analyzedUntil: "analyzed_until", reviewedUntil: "reviewed_until", profile: "profile", focus: "focus", overview: "overview", title: "title", summary: "summary", contextNotes: "context_notes", contextDossier: "context_dossier", contextStatus: "context_status", throttle: "throttle", currentTopicId: "current_topic_id" };
+      const cols: Record<string, string> = { status: "status", progress: "progress", costUsd: "cost_usd", analyzedUntil: "analyzed_until", reviewedUntil: "reviewed_until", profile: "profile", focus: "focus", overview: "overview", title: "title", summary: "summary", contextNotes: "context_notes", contextDossier: "context_dossier", contextStatus: "context_status", throttle: "throttle", currentTopicId: "current_topic_id", audioOffset: "audio_offset", audioFile: "audio_file" };
       for (const [k, v] of Object.entries(op.patch)) if (cols[k] && v !== undefined) d.prepare(`UPDATE sessions SET ${cols[k]} = ? WHERE id = ?`).run(typeof v === "boolean" ? Number(v) : typeof v === "object" ? JSON.stringify(v) : v as string | number, sessionId);
       break;
     }
@@ -402,7 +446,7 @@ export function applyAndPublish(sessionId: string, op: Op) {
 // ---------------------------------------------------------------- Verbrauch
 
 export interface UsageRow {
-  purpose: "Gliederung" | "Sprecherzuordnung" | "Faktencheck" | "Transkription" | "Recherche";
+  purpose: "Kontrollgang" | "Gewichtung" | "Übersicht" | "Einordnung" | "Gliederung" | "Sprecherzuordnung" | "Faktencheck" | "Transkription" | "Recherche";
   service: "Claude" | "Websuche" | "Deepgram";
   model: string;
   quantity: number;
@@ -429,7 +473,7 @@ export function claudeCostOf(sessionId: string): number {
 export interface UsageReport {
   totalUsd: number;
   byService: { service: string; model: string; unit: string; quantity: number; usd: number }[];
-  byPurpose: { purpose: string; usd: number; calls: number }[];
+  byPurpose: { purpose: string; usd: number; calls: number; aboTokens: number }[];
   byDay: { day: string; usd: number }[];
   bySession: { id: string; title: string; usd: number; untracked: number; exists: boolean; parts: { purpose: string; usd: number }[] }[];
 }
@@ -439,7 +483,7 @@ export interface SessionUsage {
   usd: number;
   claudeUsd: number;
   untracked: number;
-  byPurpose: { purpose: string; usd: number; calls: number }[];
+  byPurpose: { purpose: string; usd: number; calls: number; aboTokens: number }[];
   byService: { service: string; model: string; unit: string; quantity: number; usd: number }[];
 }
 
@@ -447,7 +491,7 @@ export interface SessionUsage {
 export function sessionUsage(sessionId: string): SessionUsage | null {
   const d = db();
   const s = d.prepare("SELECT cost_usd FROM sessions WHERE id = ?").get(sessionId) as { cost_usd: number } | undefined;
-  const byPurpose = d.prepare("SELECT purpose, SUM(usd) usd, COUNT(*) calls FROM usage WHERE session_id = ? GROUP BY purpose ORDER BY usd DESC").all(sessionId) as SessionUsage["byPurpose"];
+  const byPurpose = d.prepare("SELECT purpose, SUM(usd) usd, COUNT(*) calls, SUM(CASE WHEN unit='Tokens' AND model LIKE '% (Abo)' THEN quantity ELSE 0 END) aboTokens FROM usage WHERE session_id = ? GROUP BY purpose ORDER BY usd DESC").all(sessionId) as SessionUsage["byPurpose"];
   const byService = d
     .prepare("SELECT service, model, unit, SUM(quantity) quantity, SUM(usd) usd FROM usage WHERE session_id = ? GROUP BY service, model, unit ORDER BY usd DESC, quantity DESC")
     .all(sessionId) as SessionUsage["byService"];
@@ -462,7 +506,7 @@ export function usageReport(): UsageReport {
   const byService = d
     .prepare("SELECT service, model, unit, SUM(quantity) quantity, SUM(usd) usd FROM usage GROUP BY service, model, unit ORDER BY usd DESC")
     .all() as UsageReport["byService"];
-  const byPurpose = d.prepare("SELECT purpose, SUM(usd) usd, COUNT(*) calls FROM usage GROUP BY purpose ORDER BY usd DESC").all() as UsageReport["byPurpose"];
+  const byPurpose = d.prepare("SELECT purpose, SUM(usd) usd, COUNT(*) calls, SUM(CASE WHEN unit='Tokens' AND model LIKE '% (Abo)' THEN quantity ELSE 0 END) aboTokens FROM usage GROUP BY purpose ORDER BY usd DESC").all() as UsageReport["byPurpose"];
   const byDay = d.prepare("SELECT substr(at,1,10) day, SUM(usd) usd FROM usage GROUP BY day ORDER BY day DESC LIMIT 30").all() as UsageReport["byDay"];
   // Sitzungen: erfasster Verbrauch plus Altbestand (vor der Aufschlüsselung nur als Summe gespeichert)
   const tracked = new Map(

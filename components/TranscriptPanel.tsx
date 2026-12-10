@@ -5,9 +5,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Snapshot } from "@/lib/types";
 import { claimsOfAspect, claimsOfTopic, fmtTime, segmentSpeakerLabel, speakerName } from "@/lib/tree";
 import { effectiveView, isFresh, useStore } from "@/lib/store";
-import { playbackAt } from "@/lib/playback";
+import { playbackAt, spokenText } from "@/lib/playback";
 import { paths, resolvePath, useGo, useLevel } from "@/lib/nav";
 import { verdictColor } from "./Verdict";
+import { saveAudioOffset } from "./Runtime";
 
 export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => void }) {
   const sid = useParams<{ id: string }>().id;
@@ -17,7 +18,10 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
   const playbackTime = useStore((x) => x.playbackTime);
   const view = useStore((x) => x.view);
   const playback = s.session.source === "episode" && effectiveView(s, view) === "live";
-  const segments = playback && level.kind === "session" ? s.segments.filter(seg => seg.start <= playbackTime) : s.segments;
+  const syncPick = useStore((x) => x.syncPick);
+  // Beim Abgleichen alle Absätze zeigen, damit man auch den gerade hörbaren findet, wenn das Transkript hinterherhängt
+  const upToPlayer = playback && level.kind === "session" && !syncPick;
+  const segments = upToPlayer ? s.segments.filter(seg => seg.start <= playbackTime) : s.segments;
   const playingSeg = playback ? playbackAt(s, playbackTime).segment?.id : undefined;
   const box = useRef<HTMLDivElement>(null);
   const [follow, setFollow] = useState(true);
@@ -106,6 +110,21 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playback, playingSeg, follow, activeSeg]);
 
+  // Wort für Wort: wächst der gerade gesprochene Absatz unten aus dem Bild, sanft nachscrollen
+  const playingSegment = upToPlayer && playingSeg ? s.segments.find((x) => x.id === playingSeg) : undefined;
+  const spokenLen = playingSegment ? spokenText(playingSegment, playbackTime).length : 0;
+  useEffect(() => {
+    const b = box.current;
+    if (!b || !playingSeg || !follow || activeSeg) return;
+    const el = b.querySelector<HTMLElement>(`[data-seg="${playingSeg}"]`);
+    if (!el) return;
+    const overflow = el.offsetTop + el.offsetHeight + 24 - (b.scrollTop + b.clientHeight);
+    if (overflow <= 0) return;
+    auto.current = Date.now();
+    b.scrollTo({ top: b.scrollTop + overflow, behavior: "smooth" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spokenLen]);
+
   // Sprung per Zeitstempel
   useEffect(() => {
     if (!seek || !box.current?.getClientRects().length) return;
@@ -144,11 +163,16 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
   // Selbst gescrollt: unten = mitlaufen, weiter oben = Lesen, nicht stören
   const userAt = useRef(0);
   const hover = useRef(false);
+  // Nur echtes Scrollen des Nutzers (Rad, Touch, Tasten, Scrollbalken) beendet das Mitlaufen. Scroll-Ereignisse
+  // aus dem eigenen sanften Scrollen oder aus wachsendem Text (Wort für Wort) ließen es sonst hängen bleiben.
+  const input = useRef(0);
+  const onInput = () => (input.current = Date.now());
   const onScroll = () => {
     const b = box.current;
-    if (!b || Date.now() - auto.current < 700) return;
+    if (!b || Date.now() - input.current > 1000) return;
     userAt.current = Date.now();
-    setFollow(!playback && b.scrollHeight - b.scrollTop - b.clientHeight < 60);
+    // Beim Abspielen ist der gehörte Absatz der letzte: wer wieder ganz nach unten scrollt, läuft wieder mit
+    setFollow((!playback || upToPlayer) && b.scrollHeight - b.scrollTop - b.clientHeight < 60);
   };
   const resume = () => {
     setFollow(true);
@@ -200,11 +224,21 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
       </div>
       <div
         ref={box}
-        className="relative flex-1 space-y-0.5 overflow-y-auto px-2 py-2 scrollbar-thin"
+        className="relative flex-1 space-y-0.5 overflow-y-auto px-2 pt-2 pb-6 scrollbar-thin"
         onScroll={onScroll}
+        onWheel={onInput}
+        onTouchMove={onInput}
+        onKeyDown={onInput}
+        onPointerDown={onInput}
         onMouseEnter={() => (hover.current = true)}
         onMouseLeave={() => (hover.current = false)}
       >
+        {syncPick && (
+          <div className="sticky top-0 z-10 mb-1 flex items-center justify-between gap-2 rounded-lg bg-ink px-3 py-2 text-xs text-bg shadow">
+            <span>Klicke auf den Absatz, der gerade zu hören ist.</span>
+            <button type="button" onClick={() => useStore.getState().setSyncPick(false)} className="font-semibold underline">Abbrechen</button>
+          </div>
+        )}
         {segments.map((x, i) => {
           const c = claimBySeg.get(x.id);
           // Fortsetzung derselben Person kurz danach: ohne eigene Kopfzeile, wie ein Absatz im selben Beitrag
@@ -218,8 +252,18 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
               key={x.id}
               data-seg={x.id}
               aria-current={x.id === playingSeg ? "time" : undefined}
-              onClick={() => c && go(paths.claim(sid, c.id), "jump")}
-              className={`group relative rounded-lg px-3 ${cont ? "pt-0 pb-1.5" : "pt-2 pb-1.5"} text-[13px] leading-relaxed transition ${c ? "cursor-pointer hover:bg-surface-2" : ""} ${x.id === activeSeg || x.id === playingSeg ? "bg-accent/10" : hl ? "bg-surface-2/80" : ""} ${dimmed ? "opacity-55" : ""} ${flashId === x.id ? "flash" : ""} ${isFresh(fresh, x.id) ? "is-fresh" : ""}`}
+              onClick={() => {
+                if (syncPick) {
+                  // Abgleich: Dieser Absatz ist gerade zu hören. Playerzeit = Transkriptzeit + Versatz
+                  const player = playbackTime + (s.session.audioOffset ?? 0);
+                  useStore.getState().setSyncPick(false);
+                  void saveAudioOffset(sid, player - x.start);
+                  notify("Transkript und Player sind abgeglichen.");
+                  return;
+                }
+                if (c) go(paths.claim(sid, c.id), "jump");
+              }}
+              className={`group relative rounded-lg px-3 ${cont ? "pt-0 pb-1.5" : "pt-2 pb-1.5"} text-[13px] leading-relaxed transition ${c || syncPick ? "cursor-pointer hover:bg-surface-2" : ""} ${syncPick ? "hover:ring-1 hover:ring-accent" : ""} ${x.id === activeSeg || x.id === playingSeg ? "bg-accent/10" : hl ? "bg-surface-2/80" : ""} ${dimmed ? "opacity-55" : ""} ${flashId === x.id ? "flash" : ""} ${isFresh(fresh, x.id) ? "is-fresh" : ""}`}
             >
               {c && <span className="absolute top-2.5 bottom-2.5 left-0.5 w-[3px] rounded-full" style={{ background: verdictColor(c.verdict) }} title="Enthält eine geprüfte Aussage" />}
               {!cont && <div className="mb-0.5 flex items-center gap-2 text-[11px]">
@@ -273,7 +317,7 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
                   )}
                 </div>
               )}
-              <div className={`${hl || !scopeClaims.length ? "text-ink" : "text-ink-2"} ${x.kind === "clip" ? "border-l-2 border-line pl-2 italic" : ""}`}>{x.text}</div>
+              <div className={`${hl || !scopeClaims.length ? "text-ink" : "text-ink-2"} ${x.kind === "clip" ? "border-l-2 border-line pl-2 italic" : ""}`}>{upToPlayer ? spokenText(x, playbackTime) : x.text}</div>
               {editing?.id !== x.id && (cont || (canMark && !c && (!x.kind || x.kind === "conversation" || x.kind === "clip"))) && (
                 <span className="absolute top-1 right-1.5 hidden items-center gap-1 rounded-full bg-surface/95 p-0.5 shadow-sm group-focus-within:inline-flex group-hover:inline-flex">
                   {cont && (

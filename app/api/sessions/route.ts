@@ -12,7 +12,7 @@ export function GET() {
 
 /** Legt eine Episode- oder Live-Session an und startet die Verarbeitung. */
 export async function POST(req: Request) {
-  const b = (await req.json()) as { source: "episode" | "live"; title?: string; audioUrl?: string; sourceUrl?: string; mode?: "complete" | "follow"; notes?: string };
+  const b = (await req.json()) as { source: "episode" | "live"; title?: string; audioUrl?: string; sourceUrl?: string; mode?: "complete" | "follow"; notes?: string; feedDate?: string; feedDescription?: string };
   const st = getSettings();
   const missing = [!st.deepgramKey && "Deepgram", (!claudeReady(st) || !claudeReady(st, "aux")) && "Claude"].filter(Boolean);
   if (missing.length) return Response.json({ error: `Es fehlt noch der API-Key für ${missing.join(" und ")}.`, needsSettings: true }, { status: 400 });
@@ -37,12 +37,14 @@ export async function POST(req: Request) {
     contextStatus: "",
     throttle: "",
   };
+  const feedDescription = s.source === "episode" && typeof b.feedDescription === "string" ? b.feedDescription.trim().slice(0, 1800) : "";
+  const feedDate = s.source === "episode" && typeof b.feedDate === "string" ? b.feedDate.trim().slice(0, 80) : "";
   if (s.source === "episode" && s.sourceUrl) {
-    s.contextNotes = [s.title, s.sourceUrl, b.notes?.trim()].filter(Boolean).join("\n\n").slice(0, 12000);
+    s.contextNotes = [s.title, s.sourceUrl, feedDate && `Veröffentlicht laut Feed: ${feedDate}`, feedDescription && `Folgenbeschreibung: ${feedDescription}`, b.notes?.trim()].filter(Boolean).join("\n\n").slice(0, 12000);
   }
   createSession(s);
   // Rechercheauftrag zuerst anstoßen – die Gliederung wartet darauf
-  if (s.contextNotes) startResearch(s.id, s.contextNotes);
+  if (b.notes?.trim() || (s.sourceUrl && s.sourceUrl !== s.audioUrl && !feedDescription)) startResearch(s.id, s.contextNotes);
   if (b.source === "episode") void startEpisode(s.id);
   return Response.json({ id: s.id });
 }

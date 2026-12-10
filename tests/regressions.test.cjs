@@ -8,7 +8,7 @@ const ts = require('typescript');
 // Load the real TypeScript with isolated dependencies; never touch local data or APIs.
 function load(file, mocks, extra = {}) {
   const context = {
-    exports: {}, Error, AbortController, URLSearchParams, console,
+    exports: {}, Error, AbortController, URL, URLSearchParams, console,
     setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
     require: (name) => Object.hasOwn(mocks, name) ? mocks[name] : require(name),
     ...extra,
@@ -48,8 +48,9 @@ function claude(create, parse, options = {}) {
   });
 }
 const verdict = { type: 'tool_use', name: 'submit_verdict', id: 'v',
-  input: { verdict: 'true', confidence: .9, finding: 'Test', reasoning: 'Test', sources: [] } };
+  input: { verdict: 'true', confidence: .9, finding: 'Test', reasoning: 'Test', sources: [{ title: 'Tabelle', url: 'https://quelle.test/tabelle', snippet: 'Beleg' }] } };
 function response(content, searches = 0, stop_reason = 'tool_use') {
+  if (searches) content = [{ type: 'web_search_tool_result', content: [{ url: 'https://quelle.test/tabelle' }] }, ...content];
   return { content, stop_reason, model: 'claude-sonnet-5-5',
     usage: { input_tokens: 100, output_tokens: 50, server_tool_use: { web_search_requests: searches } } };
 }
@@ -89,7 +90,7 @@ test('subscription mode returns CLI results without touching an available API ke
   let cliCalls = 0;
   const api = claude(async () => { throw new Error('API must not run'); }, undefined, {
     settings: { useSubscription: true, useSubscriptionAux: true },
-    cli: async () => { cliCalls++; return { structured: verdict.input, toolUses: ['WebSearch'], cost: [] }; },
+    cli: async () => { cliCalls++; return { structured: verdict.input, toolUses: ['WebSearch'], sourceUrls: ['https://quelle.test/tabelle'], cost: [] }; },
   });
   const result = await api.checkClaim(snapshot(), 'c');
   assert.equal(result.result.verdict, 'true');
@@ -220,17 +221,20 @@ function pipeline(overrides = {}) {
         if (op.type === 'add_topic') snap.topics.push(op.topic);
         if (op.type === 'add_aspect') snap.aspects.push(op.aspect);
       },
+      savedTranscript: () => undefined, saveTranscript() {}, ...overrides.db,
       recordUsage: (_sid, rows) => usage.push(...rows), claudeCostOf: () => 0,
     },
     './bus': { publish: () => {}, listenerCount: () => 0 },
     './debugstats': { bootedAt: 0, statsOf: () => ({ audioChunks: 0, audioBytes: 0, calls: [], analyses: [], ops: 0, opTypes: {}, interims: 0 }), traceAnalysis() {}, traceAudio() {}, traceCall() {} },
-    './settings': { getSettings: () => ({ autoCheckThreshold: .75, checkQuality: 'fast' }) },
+    './settings': { claudeReady: () => true, getSettings: () => ({ autoCheckThreshold: .75, checkQuality: 'fast' }) },
     './tree': { ...tree, newId: () => `seg${++nextId}` },
     './checklevels': { stricter: t => t >= .75 ? t : t >= .6 ? .75 : .6 },
+    // Kein Download im Test: Deepgram bekommt wie früher die Adresse
+    './episodefile': { episodeFile: () => null, downloadEpisode: async () => { throw new Error('offline'); }, ...overrides.episodefile },
     './deepgram': { DEEPGRAM_USD_PER_MIN: { prerecorded: 0 },
       transcribeUrl: async () => ({ segments: [{ speaker: 0, start: 0, end: 240, text: 'Test' }], duration: 240 }),
       ...overrides.deepgram },
-  });
+  }, overrides.globals);
   return { api, snap, ops, usage };
 }
 
@@ -253,7 +257,10 @@ test('reconnecting during final analysis keeps the session running until complet
 test('cancelling transcription aborts its request and ignores a late response', async () => {
   const pending = deferred();
   let signal;
-  const { api, ops } = pipeline({ deepgram: { transcribeUrl: (_url, s) => { signal = s; return pending.promise; } } });
+  const { api, ops } = pipeline({
+    episodefile: { episodeFile: () => ({ path: '/tmp/x.audio', type: 'audio/mpeg', size: 1 }) },
+    deepgram: { transcribeFile: (_file, _type, s) => { signal = s; return pending.promise; } },
+  });
   const work = api.startEpisode('s');
   api.cancelSession('s');
   const count = ops.length;
@@ -772,14 +779,14 @@ test('live research holds related claims across windows, flushes on subject chan
   api.cancelSession('s');
 });
 
-test('one researched batch assigns out-of-order results by ID and rejects an incomplete response', async () => {
+test('one researched batch assigns out-of-order results by ID and preserves completed verdicts in partial responses', async () => {
   const s = snapshot();
   s.claims.push({ ...s.claims[0], id: 'd', text: 'Cashflow' });
   let results = [{ ...verdict.input, claimId: 'd', verdict: 'false' }, { ...verdict.input, claimId: 'c' }];
   const api = claude(async () => response([{ ...verdict, input: { results } }], 1));
   assert.equal((await api.checkClaims(s, ['c', 'd'])).results.get('d').verdict, 'false');
   results = results.slice(1);
-  await assert.rejects(api.checkClaims(s, ['c', 'd']), /Unvollständiges Gruppenurteil/);
+  assert.deepEqual(Array.from((await api.checkClaims(s, ['c', 'd'])).results.keys()), ['c']);
 });
 
 test('topic check researches open claims across aspects once and excludes completed, unselected and unrelated claims', async () => {
@@ -943,7 +950,7 @@ test('claim research receives its original, nearby transcript and neutral group 
 test('context revisions and historical reviews survive SQLite migration, reload and a topic merge', () => {
   const os = require('node:os');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'conversation-context-'));
-  const open = () => load('lib/db.ts', { './tree': tree, './bus': { publish() {} }, './seed': { seedDemo() {} } },
+  const open = () => load('lib/db.ts', { './tree': tree, './bus': { publish() {} }, './seed': { seedDemo() {} }, './episodefile': { removeEpisodeFile() {} } },
     { process: { cwd: () => dir } });
   let db = open();
   try {
@@ -990,7 +997,7 @@ test('context revisions and historical reviews survive SQLite migration, reload 
   }
 });
 
-test('automatic follow checks wait for the playhead, including siblings of a due group after rewind', async () => {
+test('automatic follow checks start shortly before the playhead reaches them, including siblings after rewind', async () => {
   const calls = [];
   const { api, snap } = pipeline({ claude: {
     checkClaim: async (_s, id) => { calls.push(id); return { result: verdict.input, cost: [] }; },
@@ -1002,15 +1009,17 @@ test('automatic follow checks wait for the playhead, including siblings of a due
   // Simulate a restart with persisted automatic checks and a player that has rewound.
   claims.forEach(c => { c.verdict = 'pending'; });
   api.setPlayhead('s', 7540);
-  api.setPlayhead('s', 7400);
+  api.setPlayhead('s', 7300);
   api.recoverStale('s');
+  // Mehr als zwei Minuten vor dem Player: noch keine Recherche
   assert.deepEqual(calls, []);
   for (const c of claims) {
-    api.setPlayhead('s', c.start);
+    // Knapp zwei Minuten vorher wird schon vorab recherchiert, ein späterer Fakt derselben Gruppe noch nicht
+    api.setPlayhead('s', c.start - 110);
     await flush();
     assert.equal(calls.at(-1), c.id);
     assert.equal(calls.length, claims.indexOf(c) + 1);
-    api.setPlayhead('s', 7400);
+    api.setPlayhead('s', 7300);
   }
   assert.deepEqual(calls, claims.map(c => c.id));
 });
@@ -1120,10 +1129,10 @@ test('the outline review runs after enough new talk, adds missing facts and keep
 });
 
 test('side details are recorded but never checked automatically', async () => {
-  const claimOf = (ref, aside) => ({ ref, aspect: 'a', research_group: null, segment_id: 'seg', text: ref, quote: ref, type: 'statistic', checkworthiness: .95, aside });
+  const claimOf = (ref, aside, segment_id) => ({ ref, aspect: 'a', research_group: null, segment_id, text: ref, quote: ref, type: 'statistic', checkworthiness: .95, aside });
   const checked = [];
   const { api, snap } = pipeline({ claude: {
-    analyzeChunk: async (_s, segs) => ({ cost: [], analysis: { ...completeAnalysis, claims: segs.length ? [claimOf('Kern', false), claimOf('Rand', true)] : [] } }),
+    analyzeChunk: async (_s, segs) => ({ cost: [], analysis: { ...completeAnalysis, claims: segs.length ? [claimOf('Kern', false, segs[0].id), claimOf('Rand', true, segs[0].id)] : [] } }),
     checkClaim: async (_s, id) => { checked.push(id); return { cost: [], result: { verdict: 'true', confidence: 1, finding: '', reasoning: '', sources: [] } }; },
   } });
   snap.aspects.push({ id: 'a', topicId: 't', title: 'Thema' });
@@ -1163,4 +1172,198 @@ test('a manual request for more detail splits a section, keeps it and shows the 
   await assert.rejects(api.detailOutline('s', { aspectId: 'a' }, '', undefined, 'review'), /ganze Folge/);
   assert.ok(snap.aspects.some(a => a.id === 'a'));
   await assert.rejects(api.detailOutline('s', { aspectId: 'weg' }, ''), /nicht mehr/);
+});
+
+test('topic assessment is replaced per subject and goes stale on new facts or verdicts, not mid-check', () => {
+  const claim = (id, verdict) => ({ id, verdict });
+  const a = { ownerId: 'a1', researchGroup: 'Fed', thesis: 'T', kind: 'thesis', who: 'beide', thesisNote: '', support: 'open',
+    supportNote: '', keyClaimIds: ['c1'], basis: { c1: 'true', c2: 'unchecked' }, through: 10, at: '' };
+  let s = tree.applyOp({ assessments: [] }, { type: 'topic_assessment', assessment: a });
+  s = tree.applyOp(s, { type: 'topic_assessment', assessment: { ...a, thesis: 'T2' } });
+  assert.equal(s.assessments.length, 1);
+  assert.equal(tree.assessmentOf(s, { ownerId: 'a1', researchGroup: 'Fed' }).thesis, 'T2');
+  assert.equal(tree.assessmentStale(a, [claim('c1', 'true'), claim('c2', 'unchecked')]), false);
+  assert.equal(tree.assessmentStale(a, [claim('c1', 'true'), claim('c2', 'pending')]), false);
+  assert.equal(tree.assessmentStale(a, [claim('c1', 'true'), claim('c2', 'false')]), true);
+  assert.equal(tree.assessmentStale(a, [claim('c1', 'true'), claim('c2', 'unchecked'), claim('c3', 'unchecked')]), true);
+  assert.equal(tree.assessmentStale(undefined, []), true);
+  assert.deepEqual(tree.assessedMembers([{ id: 'x', verdict: 'unchecked', aside: true }, { id: 'y', verdict: 'true', aside: true }, { id: 'z', verdict: 'not_checkable' }]).map(c => c.id), ['y']);
+});
+
+test('a follow episode interrupted by a server restart resumes when the player reports again', async () => {
+  const { api, snap } = pipeline();
+  snap.session.mode = 'follow';
+  snap.session.status = 'error';
+  snap.session.progress = 'Unterbrochen (Server wurde neu gestartet).';
+  snap.claims.forEach(c => { c.reasoning = ''; });
+  api.setPlayhead('s', 90);
+  assert.ok(api.runnerOf('s'));
+  await flush();
+  assert.notEqual(snap.session.status, 'error');
+  api.cancelSession('s');
+});
+
+test('both billing paths respect quality, complexity and the episode brake', async () => {
+  for (const [quality, type, brake, expectedModel, effort] of [
+    ['fast', 'statistic', false, 'sonnet', 'low'], ['fast', 'legal', false, 'sonnet', 'medium'],
+    ['thorough', 'historical', false, 'opus', 'high'], ['thorough', 'quote', true, 'sonnet', 'low'],
+  ]) {
+    for (const useSubscription of [true, false]) {
+      const requests = [];
+      const api = claude(async body => { requests.push(body); return response([verdict], 1); }, undefined, {
+        settings: { useSubscription, checkQuality: quality },
+        cli: async opts => { requests.push(opts); return { structured: verdict.input, toolUses: ['WebSearch'], sourceUrls: ['https://quelle.test/tabelle'], cost: [] }; },
+      });
+      const s = snapshot();
+      s.claims[0].type = type;
+      await api.checkClaim(s, 'c', brake);
+      assert.equal(requests.length, 1);
+      const opts = requests[0];
+      assert.ok(opts.model.includes(expectedModel));
+      assert.equal(useSubscription ? opts.effort : opts.output_config.effort, effort);
+      if (useSubscription) assert.ok(opts.maxTurns <= 9);
+    }
+  }
+});
+
+test('API verdicts need an observed source with a passage, a finding and an explanation', async () => {
+  for (const change of [
+    { sources: [] }, { sources: [{ ...verdict.input.sources[0], url: 'https://other.test/invented' }] },
+    { sources: [{ ...verdict.input.sources[0], snippet: '' }] }, { finding: ' ' }, { reasoning: '' },
+  ]) {
+    const api = claude(async () => response([{ ...verdict, input: { ...verdict.input, ...change } }], 1));
+    await assert.rejects(api.checkClaim(snapshot(), 'c'), e => /Befund/.test(e.message) && e.cost.length === 1);
+  }
+  const api = claude(async () => response([{ ...verdict, input: { ...verdict.input, verdict: 'unsupported', sources: [] } }], 1));
+  assert.equal((await api.checkClaim(snapshot(), 'c')).result.verdict, 'unsupported');
+});
+
+test('reopening a shared source can finish a new check without a paid web search', async () => {
+  const s = snapshot();
+  Object.assign(s.claims[0], { aspectId: 'a', researchGroup: 'Umsatz' });
+  s.claims.push({ ...s.claims[0], id: 'previous', sources: verdict.input.sources });
+  const api = claude(async body => {
+    assert.ok(body.tools.some(t => t.name === 'web_fetch' && t.max_uses === 1));
+    return response([{ type: 'web_fetch_tool_result', content: { type: 'web_fetch_result', url: verdict.input.sources[0].url } }, verdict]);
+  });
+  const check = await api.checkClaim(s, 'c');
+  assert.equal(check.result.verdict, 'true');
+  assert.equal(check.cost[0].searchUsd, 0);
+});
+
+test('API search budget is shared across continuations and final submission', async () => {
+  const limits = [];
+  const api = claude(async body => {
+    limits.push(body.tools.find(t => t.name === 'web_search')?.max_uses ?? 0);
+    if (limits.length < 3) return response([], limits.length === 1 ? 2 : 1, limits.length === 1 ? 'pause_turn' : 'end_turn');
+    return response([verdict]);
+  });
+  const r = await api.checkClaim(snapshot(), 'c');
+  assert.deepEqual(limits, [3, 3, 0]);
+  assert.equal(r.result.verdict, 'true');
+});
+
+test('the next episode runner resumes a complete saved transcript without Deepgram or a download', async () => {
+  let saved, transcriptions = 0, downloads = 0;
+  const overrides = {
+    db: { savedTranscript: () => saved, saveTranscript: (_id, segments) => { saved = segments; } },
+    episodefile: { downloadEpisode: async () => { downloads++; throw new Error('offline'); } },
+    deepgram: { transcribeUrl: async () => {
+      transcriptions++;
+      return { duration: 480, segments: [0, 240].map(start => ({ speaker: 0, start, end: start + 240, text: String(start) })) };
+    } },
+  };
+  const first = pipeline(overrides);
+  first.snap.session.mode = 'follow';
+  await first.api.startEpisode('s');
+  assert.equal(first.snap.segments.length, 0);
+  assert.equal(saved.length, 2);
+  first.api.cancelSession('s');
+  const second = pipeline(overrides);
+  second.snap.session.analyzedUntil = 240;
+  await second.api.startEpisode('s', true);
+  await flush();
+  assert.equal(transcriptions, 1);
+  assert.equal(downloads, 1);
+  assert.deepEqual(second.snap.segments.map(s => s.start), [240]);
+  assert.equal(second.usage.filter(r => r.service === 'Deepgram').length, 0);
+});
+
+test('long outline windows keep recent facts, older matches and every topic; final review has all facts', async () => {
+  const s = snapshot();
+  s.aspects = [{ id: 'a', topicId: 't', title: 'Technik' }];
+  s.claims = Array.from({ length: 100 }, (_, i) => ({ id: 'c_' + i, start: i, aspectId: 'a', text: i === 1 ? 'Historische Raumsonde Galileo' : 'Notiz ' + i }));
+  const prompts = [];
+  const api = claude(undefined, undefined, { settings: { useSubscription: true },
+    cli: async opts => { prompts.push(opts.prompt); return { structured: completeAnalysis, cost: [] }; } });
+  await api.analyzeChunk(s, [{ id: 'seg', speakerId: 'sp', start: 101, text: 'Zurück zur Raumsonde Galileo' }], [], false);
+  await api.analyzeChunk(s, [], [], true);
+  assert.match(prompts[0], /Thema t: Test/);
+  assert.match(prompts[0], /\[c_1\]/);
+  assert.match(prompts[0], /\[c_99\]/);
+  assert.doesNotMatch(prompts[0], /\[c_50\]/);
+  assert.match(prompts[1], /\[c_50\]/);
+});
+
+test('subscription results must cite a source returned by the web tools', async () => {
+  const api = claude(undefined, undefined, { settings: { useSubscription: true },
+    cli: async () => ({ toolUses: ['WebSearch'], sourceUrls: ['https://other.test/'], structured: verdict.input, cost: [] }) });
+  await assert.rejects(api.checkClaim(snapshot(), 'c'), /verwendbare Quelle/);
+});
+
+test('topic assessments wait for checks and stop retrying an unchanged failed input', async () => {
+  let calls = 0, now = 1_000_000;
+  const timers = [];
+  const { api, snap } = pipeline({ claude: { assessTopic: async () => { calls++; throw Error('offline'); } },
+    globals: { Date: class extends Date { static now() { return now; } },
+      setTimeout: fn => { timers.push(fn); return fn; }, clearTimeout() {} } });
+  snap.aspects = [{ id: 'a', title: 'Thema', topicId: 't' }];
+  Object.assign(snap.claims[0], { aspectId: 'a', researchGroup: 'Strang', verdict: 'pending' });
+  snap.claims.push({ ...snap.claims[0], id: 'd', verdict: 'unchecked' });
+  const tick = async () => {
+    api.scheduleAssessments('s', 0);
+    timers.shift()();
+    await flush();
+  };
+  await tick();
+  assert.equal(calls, 0);
+  snap.claims[0].verdict = 'unchecked';
+  await tick();
+  assert.equal(calls, 1);
+  now += 360_000;
+  await tick();
+  assert.equal(calls, 1);
+  assert.equal(timers.length, 0);
+  // A manual retry is possible even with the same basis.
+  await assert.rejects(api.assessSubject('s', { ownerId: 'a', researchGroup: 'Strang' }), /offline/);
+  assert.equal(calls, 2);
+  api.cancelSession('s');
+});
+
+test('subscription stream collects URLs only from successful WebSearch and WebFetch tool results', async () => {
+  const { EventEmitter } = require('node:events');
+  const { PassThrough } = require('node:stream');
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), exitCode: 0 });
+  let args;
+  const cli = load('lib/claude-cli.ts', {
+    'node:child_process': { spawn: (_bin, argv) => { args = argv; return child; } },
+    'node:fs': { existsSync: () => false, mkdirSync() {} },
+  }, { process: { env: {} } });
+  const result = cli.runClaudeCli({ tools: ['WebSearch', 'WebFetch'], model: 'test', system: '', prompt: '', maxTurns: 7 });
+  const send = ev => child.stdout.write(JSON.stringify(ev) + '\n');
+  send({ type: 'assistant', message: { content: [
+    { type: 'tool_use', id: 'a', name: 'WebSearch' },
+    { type: 'tool_use', id: 'b', name: 'WebFetch', input: { url: 'https://quelle.test/abruf' } },
+    { type: 'tool_use', id: 'c', name: 'WebFetch', input: { url: 'https://quelle.test/fehler' } },
+  ] } });
+  send({ type: 'user', message: { content: [
+    { type: 'tool_result', tool_use_id: 'a', content: '[Treffer](https://quelle.test/suche)' },
+    { type: 'tool_result', tool_use_id: 'b' },
+    { type: 'tool_result', tool_use_id: 'c', is_error: true },
+  ] } });
+  send({ type: 'result', subtype: 'success' });
+  child.emit('close', 0);
+  const run = await result;
+  assert.equal(args[args.indexOf('--max-turns') + 1], '7');
+  assert.deepEqual(Array.from(run.sourceUrls), ['https://quelle.test/suche', 'https://quelle.test/abruf']);
 });

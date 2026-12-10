@@ -25,6 +25,9 @@ interface State {
   seek: { t: number; n: number } | null;
   playbackTime: number;
   setPlaybackTime(t: number): void;
+  /** Abgleich Player ↔ Transkript: der nächste Klick auf einen Absatz setzt den Versatz */
+  syncPick: boolean;
+  setSyncPick(on: boolean): void;
   connected: boolean;
   /** Woher man in die Faktansicht gekommen ist */
   returnTo: string | null;
@@ -70,6 +73,8 @@ export const useStore = create<State>((set, get) => ({
   seek: null,
   playbackTime: 0,
   setPlaybackTime: (playbackTime) => set({ playbackTime }),
+  syncPick: false,
+  setSyncPick: (syncPick) => set({ syncPick }),
   connected: false,
   returnTo: null,
   essentialFactsOnly: false,
@@ -90,7 +95,7 @@ export const useStore = create<State>((set, get) => ({
 
   setSnapshot: (snap) => {
     const changedSession = get().snap?.session.id !== snap.session.id;
-    set({ snap, ...(changedSession ? { playbackTime: 0, view: null, seek: null, mergedInto: {}, returnTo: null } : {}) });
+    set({ snap, ...(changedSession ? { playbackTime: 0, syncPick: false, view: null, seek: null, mergedInto: {}, returnTo: null } : {}) });
   },
   apply: (op) => {
     const s = get().snap;

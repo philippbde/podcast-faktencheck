@@ -1,11 +1,12 @@
-import { analyzeSpeakers, analyzeChunk, checkClaim, checkClaims, friendlyError, researchContext, reviewOutline, writeOverview, type Analysis, type Review, type Spend } from "./claude";
-import { applyAndPublish, claudeCostOf, getSnapshot, recordUsage, saveStructure, type UsageRow } from "./db";
+import { analyzeSpeakers, analyzeChunk, assessTopic, checkClaim, checkClaims, friendlyError, researchContext, reviewOutline, writeOverview, type Analysis, type Review, type Spend } from "./claude";
+import { applyAndPublish, claudeCostOf, getSnapshot, recordUsage, savedTranscript, saveTranscript, saveStructure, type UsageRow } from "./db";
 import { listenerCount, publish } from "./bus";
 import { bootedAt, statsOf, traceAnalysis, traceAudio, traceCall } from "./debugstats";
-import { DEEPGRAM_USD_PER_MIN, DeepgramLive, transcribeUrl, type RawSegment } from "./deepgram";
+import { DEEPGRAM_USD_PER_MIN, DeepgramLive, transcribeFile, transcribeUrl, type RawSegment } from "./deepgram";
+import { downloadEpisode, episodeFile } from "./episodefile";
 import { stricter } from "./checklevels";
 import { claudeReady, getSettings } from "./settings";
-import { centralClaim, isOpenClaim, sameSubject, subjectOf, subjectTopicId, claimsOfTopic, newId, researchGroupKey, speakerRun, resolveSpeaker, restructure, type Restructure } from "./tree";
+import { assessedMembers, assessmentOf, assessmentStale, centralClaim, conversationTopic, isOpenClaim, subjectKey, tickerAt, sameSubject, subjectOf, subjectTopicId, claimsOfTopic, newId, researchGroupKey, speakerRun, resolveSpeaker, restructure, type Restructure } from "./tree";
 import type { Claim, ConversationSubject, Op, Segment, Session, Snapshot } from "./types";
 
 /**
@@ -49,6 +50,8 @@ export function runnerOf(id: string) {
 
 function emit(sid: string, op: Op) {
   applyAndPublish(sid, op);
+  // Neue Fakten und neue Urteile ändern die Einordnung ihres Gesprächsthemas.
+  if (op.type === "add_claim" || (op.type === "set_check" && op.verdict !== "pending")) scheduleAssessments(sid);
 }
 
 function bumpCost(sid: string, usd: number) {
@@ -58,7 +61,7 @@ function bumpCost(sid: string, usd: number) {
 }
 
 /** Claude-Verbrauch (Tokens + Websuchen) erfassen und der Folge anrechnen. */
-function addClaudeCost(sid: string, purpose: "Gliederung" | "Sprecherzuordnung" | "Faktencheck" | "Recherche", spends: Spend[] = [], trace?: { startedAt?: number; error?: unknown }) {
+function addClaudeCost(sid: string, purpose: Exclude<UsageRow["purpose"], "Transkription">, spends: Spend[] = [], trace?: { startedAt?: number; error?: unknown }) {
   const abo = spends.some((x) => x.model.endsWith("(Abo)"));
   const api = spends.some((x) => !x.model.endsWith("(Abo)"));
   traceCall(sid, {
@@ -94,16 +97,10 @@ export function effectiveCheck(session: Pick<Session, "throttle">) {
   return { threshold: stricter(st.autoCheckThreshold), forceFast: true };
 }
 
-/** Würde die Bremse überhaupt etwas ändern? (Bei „Das Wichtigste“ + Sonnet nicht.) */
-function throttleChangesSomething() {
-  const st = getSettings();
-  return stricter(st.autoCheckThreshold) !== st.autoCheckThreshold || st.checkQuality === "thorough";
-}
-
 function maybeThrottle(sid: string) {
   const s = getSnapshot(sid);
   if (!s || s.session.source === "demo" || s.session.throttle !== "") return;
-  if (claudeCostOf(sid) < THROTTLE_CLAUDE_USD || !throttleChangesSomething()) return;
+  if (claudeCostOf(sid) < THROTTLE_CLAUDE_USD) return;
   emit(sid, { type: "session_meta", patch: { throttle: "on" } });
   // Wartende automatische Checks, die jetzt unter der Schwelle liegen, zurück auf „ungeprüft“
   const { threshold } = effectiveCheck({ throttle: "on" });
@@ -131,7 +128,7 @@ function addDeepgramCost(sid: string, minutes: number, kind: "prerecorded" | "st
   bumpCost(sid, usd);
 }
 
-function meta(sid: string, patch: Partial<Pick<Session, "status" | "progress" | "analyzedUntil" | "reviewedUntil" | "profile" | "focus" | "overview" | "title" | "summary" | "contextNotes" | "contextDossier" | "contextStatus">>) {
+function meta(sid: string, patch: Partial<Pick<Session, "status" | "progress" | "analyzedUntil" | "reviewedUntil" | "profile" | "focus" | "overview" | "title" | "summary" | "contextNotes" | "contextDossier" | "contextStatus" | "audioFile" | "audioOffset">>) {
   emit(sid, { type: "session_meta", patch });
 }
 
@@ -153,17 +150,17 @@ function speakerFor(sid: string, n: number, run = ""): string {
 }
 
 function toSegments(sid: string, raw: RawSegment[], run = ""): Segment[] {
-  return raw.filter((r) => r.text.trim()).map((r) => ({ id: newId("seg"), speakerId: speakerFor(sid, r.speaker, run), start: r.start, end: r.end, text: r.text.trim() }));
+  return raw.filter((r) => r.text.trim()).map((r) => ({ id: newId("seg"), speakerId: speakerFor(sid, r.speaker, run), start: r.start, end: r.end, text: r.text.trim(), ...(r.words?.length ? { words: r.words } : {}) }));
 }
 
 // ---------------------------------------------------------------- Analyse-Fenster
 
 /** Wie viel Transkript (Sekunden) Claude auf einmal bekommt. */
 // Sekunden Gespräch pro Gliederungsschritt. Beim Hören früh beginnen und regelmäßig nachziehen.
-const WINDOW = { complete: 240, follow: 30, live: 25 };
+const WINDOW = { complete: 240, follow: 60, live: 25 };
 const FIRST_LISTENING_WINDOW = 12;
 /** Nach so viel neu gegliedertem Gespräch (Sekunden) kontrolliert ein stärkeres Modell die Gliederung. */
-export const REVIEW_EVERY = 240;
+export const REVIEW_EVERY = 480;
 /** Höchstens so viel Transkript pro Kontrolldurchgang. */
 const REVIEW_SPAN = 600;
 /** Am Ende der Folge lohnt sich die Kontrolle auch für einen kürzeren Rest. */
@@ -197,11 +194,11 @@ async function pump(r: Runner) {
       const win = listening && !s.topics.length ? FIRST_LISTENING_WINDOW : WINDOW[s.session.mode];
       // Warten, bis ein Fenster voll ist – außer alles ist da oder es ist länger nichts passiert.
       const allIn = r.ended && ready.length === r.backlog.length;
-      const stale = Date.now() - r.lastAnalysis > (listening ? 20_000 : 60_000);
+      const stale = Date.now() - r.lastAnalysis > (s.session.mode === "live" ? 25_000 : 60_000);
       if (!ready.length || (span < win && !allIn && !stale)) {
         if (!r.refinement?.length) {
           // Zwischen zwei Live-Fenstern: die bisherige Gliederung kontrollieren.
-          const every = s.session.throttle === "on" ? REVIEW_EVERY * 2 : REVIEW_EVERY;
+          const every = s.session.throttle === "on" ? REVIEW_SPAN : REVIEW_EVERY;
           if (reviewDue(r, every) && await review(r, every)) continue;
           break;
         }
@@ -301,7 +298,7 @@ async function reviewNow(r: Runner, due: number): Promise<boolean> {
   r.analyzingSince = t0;
   try {
     const { review: found, cost } = await reviewOutline(s, segs, signal);
-    addClaudeCost(sid, "Gliederung", cost, { startedAt: t0 });
+    addClaudeCost(sid, "Kontrollgang", cost, { startedAt: t0 });
     signal.throwIfAborted();
     applyReview(sid, found, segs);
     meta(sid, { reviewedUntil: segs[segs.length - 1].end });
@@ -311,7 +308,7 @@ async function reviewNow(r: Runner, due: number): Promise<boolean> {
   } catch (e) {
     if (signal.aborted) throw e;
     // Die Kontrolle ist eine Zugabe: Sie darf weder das Mithören noch den Abschluss aufhalten.
-    addClaudeCost(sid, "Gliederung", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e });
+    addClaudeCost(sid, "Kontrollgang", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e });
     console.error("[pipeline] Kontrolle der Gliederung fehlgeschlagen", e);
     r.reviewRetryAt = Date.now() + 120_000;
     return false;
@@ -349,6 +346,7 @@ function commitStructure(sid: string, plan: Restructure, before?: Snapshot) {
   const dropped = q.waiting.filter((job) => job.sid === sid && (!kept.has(job.claimId) || (job.auto && kept.get(job.claimId)!.aside)));
   q.waiting = q.waiting.filter((job) => !dropped.includes(job));
   saveStructure(sid, next);
+  scheduleAssessments(sid);
   for (const job of dropped) {
     const c = kept.get(job.claimId);
     if (c?.verdict !== "pending") continue;
@@ -418,11 +416,11 @@ export async function detailOutline(sid: string, scope: OutlineScope, wish: stri
         try {
           result = mode === "review" ? await reviewOutline(current, chunk, signal) : await reviewOutline(current, chunk, signal, false, { scope: label, wish, mode });
         } catch (e) {
-          addClaudeCost(sid, "Gliederung", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e });
+          addClaudeCost(sid, "Kontrollgang", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e });
           throw e;
         }
         if (!getSnapshot(sid)) return;
-        addClaudeCost(sid, "Gliederung", result.cost, { startedAt: t0 });
+        addClaudeCost(sid, "Kontrollgang", result.cost, { startedAt: t0 });
         const before = getSnapshot(sid)!;
         const topics = new Set(before.topics.map((x) => x.id));
         const aspects = new Set(before.aspects.map((x) => x.id));
@@ -459,11 +457,11 @@ async function reweigh(sid: string) {
     const opening = s.segments.filter((seg) => seg.end - s.segments[0].start <= 180);
     const { review: found, cost } = await reviewOutline(s, opening, undefined, true);
     if (!getSnapshot(sid)) return;
-    addClaudeCost(sid, "Gliederung", cost, { startedAt: t0 });
+    addClaudeCost(sid, "Gewichtung", cost, { startedAt: t0 });
     commitStructure(sid, { moves: [], merges: [], contexts: [], weights: found.weights.map((w) => ({ claimId: w.claim, aside: w.aside })) });
     if (found.profile?.trim()) meta(sid, { profile: found.profile.trim().slice(0, 600) });
   } catch (e) {
-    if (getSnapshot(sid)) addClaudeCost(sid, "Gliederung", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e });
+    if (getSnapshot(sid)) addClaudeCost(sid, "Gewichtung", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e });
     console.error("[pipeline] Gewichtung fehlgeschlagen", e);
   }
 }
@@ -585,12 +583,22 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[], refine = fals
   }
 
   const threshold = effectiveCheck(s.session).threshold;
+  // Bei erneut verarbeiteten Fenstern dieselbe Aussage am selben Absatz nur einmal prüfen.
+  const claimKey = (segmentId: string, text: string) => JSON.stringify([segmentId, text.trim().replace(/\s+/g, " ")]);
+  const existing = new Map(s.claims.filter(c => c.segmentId).map(c => [claimKey(c.segmentId!, c.text), c.id]));
   let cPos = s.claims.length;
   const toCheck: string[] = [];
   for (const c of an.claims) {
     const aspectId = resolveAspect(c.aspect);
     if (!aspectId) continue;
     const seg = segs.find((x) => x.id === c.segment_id) ?? s.segments.find((x) => x.id === c.segment_id);
+    if (!seg || !c.text.trim()) continue;
+    const key = claimKey(seg.id, c.text);
+    const duplicate = existing.get(key);
+    if (duplicate) {
+      if (c.ref) claimRefs.set(c.ref, claimRefs.has(c.ref) ? null : duplicate);
+      continue;
+    }
     const checkable = c.type !== "opinion" && c.type !== "forecast";
     const auto = checkable && !c.aside && c.checkworthiness >= threshold;
     const claim: Claim = {
@@ -599,11 +607,11 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[], refine = fals
       researchGroup: c.research_group?.trim().slice(0, 120) || undefined,
       text: c.text,
       quote: c.quote,
-      speakerId: seg?.speakerId ?? segs[0]?.speakerId ?? "",
-      sourceSpeakerId: seg?.sourceSpeakerId ?? seg?.speakerId ?? segs[0]?.sourceSpeakerId ?? segs[0]?.speakerId,
-      manualSpeakerId: seg ? seg.manualSpeakerId : segs[0]?.manualSpeakerId,
-      start: seg?.start ?? segs[0]?.start ?? 0,
-      segmentId: seg?.id ?? null,
+      speakerId: seg.speakerId,
+      sourceSpeakerId: seg.sourceSpeakerId ?? seg.speakerId,
+      manualSpeakerId: seg.manualSpeakerId,
+      start: seg.start,
+      segmentId: seg.id,
       type: c.type,
       checkworthiness: Math.max(0, Math.min(1, c.checkworthiness)),
       aside: c.aside || undefined,
@@ -615,6 +623,7 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[], refine = fals
       checkedAt: null,
       position: cPos++,
     };
+    existing.set(key, claim.id);
     emit(sid, { type: "add_claim", claim });
     if (c.ref) claimRefs.set(c.ref, claimRefs.has(c.ref) ? null : claim.id);
     if (auto) toCheck.push(claim.id);
@@ -779,6 +788,7 @@ async function finish(r: Runner) {
   meta(r.sessionId, { status: "done", progress: "" });
   if (runners.get(r.sessionId) === r) runners.delete(r.sessionId);
   refreshOverview(r.sessionId, true);
+  scheduleAssessments(r.sessionId);
 }
 
 function fail(sid: string, e: unknown) {
@@ -810,6 +820,7 @@ function makeRunner(sid: string): Runner {
 export async function startEpisode(sid: string, resume = false) {
   const s = getSnapshot(sid);
   if (!s?.session.audioUrl) throw new Error("Keine Audio-Adresse");
+  if (runners.has(sid)) return;
   const r = makeRunner(sid);
   if (s.session.mode === "follow") {
     r.gate = 0;
@@ -817,10 +828,29 @@ export async function startEpisode(sid: string, resume = false) {
   }
   meta(sid, { status: "running", progress: "Transkribiere die Folge … (dauert meist unter einer Minute)" });
   try {
-    const { segments, duration } = await transcribeUrl(s.session.audioUrl, r.controller.signal);
-    r.controller.signal.throwIfAborted();
-    addDeepgramCost(sid, duration / 60, "prerecorded");
-    if (!segments.length) throw new Error("Im Audio wurde keine Sprache erkannt.");
+    // Einmal herunterladen: Deepgram und Player bekommen dieselbe Datei. Sonst kann der Anbieter bei jedem
+    // Abruf andere Werbung einspielen, und Transkript und Ton laufen auseinander.
+    let segments = savedTranscript(sid);
+    if (!segments) {
+      let file = episodeFile(sid);
+      if (!file) {
+        meta(sid, { progress: "Lade die Folge herunter …" });
+        try {
+          file = await downloadEpisode(sid, s.session.audioUrl, r.controller.signal);
+          meta(sid, { audioFile: file.type, audioOffset: 0 });
+        } catch (e) {
+          r.controller.signal.throwIfAborted();
+          console.warn("[episode] Download fehlgeschlagen, Deepgram lädt selbst:", e);
+        }
+        meta(sid, { progress: "Transkribiere die Folge … (dauert meist unter einer Minute)" });
+      }
+      const result = file ? await transcribeFile(file.path, file.type, r.controller.signal) : await transcribeUrl(s.session.audioUrl, r.controller.signal);
+      r.controller.signal.throwIfAborted();
+      addDeepgramCost(sid, result.duration / 60, "prerecorded");
+      segments = result.segments;
+      if (!segments.length) throw new Error("Im Audio wurde keine Sprache erkannt.");
+      saveTranscript(sid, segments);
+    }
     const remaining = resume ? segments.filter((seg) => seg.end > s.session.analyzedUntil) : segments;
     r.backlog = remaining.map((raw) => s.segments.find((seg) => seg.start === raw.start && seg.end === raw.end && seg.text === raw.text.trim()) ?? toSegments(sid, [raw])[0]).filter((seg): seg is Segment => !!seg);
     if (resume) r.shown = new Set(s.segments.map((seg) => seg.id));
@@ -834,9 +864,24 @@ export async function startEpisode(sid: string, resume = false) {
 
 /** Mitlauf-Modus: der Player meldet seine Position. Claude analysiert bis knapp voraus. */
 export function setPlayhead(sid: string, t: number) {
-  const r = runners.get(sid);
+  let r = runners.get(sid);
+  // Nach einem Server-Neustart fehlt der Runner einer Mitlauf-Folge: Sobald der Player wieder meldet, geht es
+  // von selbst weiter (statt „Unterbrochen“ mit Knopf zum Fortsetzen).
+  const s = r ? null : getSnapshot(sid);
+  if (s && s.session.mode === "follow") {
+    if (s.session.status === "error" && s.session.progress === INTERRUPTED) {
+      retrySession(sid, t);
+      return;
+    }
+    if (s.session.status === "running") {
+      void startEpisode(sid, true);
+      r = runners.get(sid);
+    }
+  }
   followPositions.set(sid, t);
   drain();
+  // Beim Mitlaufen wächst das Gehörte; die Einordnung folgt ihm.
+  scheduleAssessments(sid);
   if (r) {
     r.gate = Math.max(r.gate, t + 120);
     void pump(r);
@@ -971,10 +1016,15 @@ interface CheckQueue {
   running: number;
   active: Set<string>;
 }
-// Follow mode may structure upcoming transcript, but researches an automatic claim only once heard.
+// Mitlaufen: Die Gliederung läuft dem Player voraus. Automatische Prüfungen starten schon vorab, sobald der Fakt
+// höchstens PREFETCH Sekunden vor dem Player liegt, damit das Ergebnis beim Hören schon da ist (der Ticker zeigt
+// Fakten erst ab ihrer Stelle). Bereits Gehörtes hat Vorrang.
+const PREFETCH = 120;
 const followPositions = ((g as typeof g & { __followPositions?: Map<string, number> }).__followPositions ??= new Map());
 const heard = (job: CheckQueue["waiting"][number]) =>
   job.heardAt === undefined || job.heardAt <= (followPositions.get(job.sid) ?? 0);
+const inReach = (job: CheckQueue["waiting"][number]) =>
+  job.heardAt === undefined || job.heardAt <= (followPositions.get(job.sid) ?? 0) + PREFETCH;
 const q: CheckQueue = (g.__checkQ ??= { waiting: [], running: 0, active: new Set() });
 const checkJobs = (g.__checkJobs ??= new Map());
 const busyClaim = (id: string) => q.active.has(id) || q.waiting.some((x) => x.claimId === id);
@@ -1109,11 +1159,13 @@ function ensureUserAspect(sid: string): string {
 function drain() {
   while (q.running < PARALLEL && q.waiting.length) {
     const activeJobs = [...checkJobs.values()];
-    const index = q.waiting.findIndex(job => job.until === undefined && heard(job) && !q.active.has(job.claimId) &&
-      !activeJobs.some(active => job.group && active.sid === job.sid && active.group === job.group));
+    const startable = (job: CheckQueue["waiting"][number]) => job.until === undefined && !q.active.has(job.claimId) &&
+      !activeJobs.some(active => job.group && active.sid === job.sid && active.group === job.group);
+    let index = q.waiting.findIndex(job => startable(job) && heard(job));
+    if (index < 0) index = q.waiting.findIndex(job => startable(job) && inReach(job));
     if (index < 0) break;
     const [job] = q.waiting.splice(index, 1);
-    const siblings = job.group ? q.waiting.filter(x => x.sid === job.sid && x.group === job.group && heard(x)).slice(0, 7) : [];
+    const siblings = job.group ? q.waiting.filter(x => x.sid === job.sid && x.group === job.group && inReach(x)).slice(0, 7) : [];
     q.waiting = q.waiting.filter(x => !siblings.includes(x));
     const ids = [job, ...siblings].map(x => x.claimId);
     q.running++;
@@ -1122,7 +1174,8 @@ function drain() {
       q.active.add(id);
       checkJobs.set(id, { sid: job.sid, startedAt: Date.now(), controller, group: job.group });
     }
-    const through = job.through ?? (job.heardAt !== undefined ? followPositions.get(job.sid) : undefined);
+    // Vorab-Prüfung: Transkript bis knapp hinter die Stelle des Fakts mitgeben
+    const through = job.through ?? (job.heardAt !== undefined ? Math.max(followPositions.get(job.sid) ?? 0, ...[job, ...siblings].map(x => (x.heardAt ?? 0) + 30)) : undefined);
     void runCheck(job.sid, ids, controller.signal, through).finally(() => {
       q.running--;
       for (const id of ids) {
@@ -1152,13 +1205,18 @@ async function runCheck(sid: string, ids: string[], signal: AbortSignal, through
       : await checkClaim(s, ids[0], fast, signal).then(({ result, cost }) => ({ results: new Map([[ids[0], result]]), cost }));
     addClaudeCost(sid, "Faktencheck", cost, { startedAt: t0 });
     if (signal.aborted) return;
-    for (const [claimId, result] of results) {
+    for (const claimId of ids) {
       const original = s.claims.find(c => c.id === claimId)!;
       const latest = getSnapshot(sid)?.claims.find(c => c.id === claimId);
       if (!latest) continue;
       if (original.text !== latest.text || original.quote !== latest.quote || original.userNote !== latest.userNote) {
         // Die nächste Runde startet nach Freigabe der aktiven Gruppe im finally des Jobs.
         q.waiting.push({ sid, claimId, through });
+        continue;
+      }
+      const result = results.get(claimId);
+      if (!result) {
+        restoreCheck(sid, claimId, "Für diese Aussage fehlte ein eindeutiger, belegter Befund im Gruppenurteil.");
         continue;
       }
       prevChecks.delete(claimId);
@@ -1184,12 +1242,14 @@ function restoreCheck(sid: string, claimId: string, msg: string) {
   emit(sid, { type: "set_check", claimId, verdict: "unchecked", confidence: null, reasoning: `Prüfung fehlgeschlagen: ${msg}`, finding: "", sources: [], checkedAt: null });
 }
 
+const INTERRUPTED = "Unterbrochen (Server wurde neu gestartet).";
+
 /** Nach einem Server-Neustart hängen gebliebene Zustände aufräumen. */
 export function recoverStale(sid: string) {
   if (runners.has(sid)) return;
   const s = getSnapshot(sid);
   if (!s || s.session.source === "demo") return;
-  if (s.session.status === "running") meta(sid, { status: "error", progress: "Unterbrochen (Server wurde neu gestartet)." });
+  if (s.session.status === "running") meta(sid, { status: "error", progress: INTERRUPTED });
   for (const c of s.claims) if (c.verdict === "pending" && !busyClaim(c.id)) queueCheck(sid, c.id, { markPending: false, auto: true });
   releaseChecks(sid);
 }
@@ -1204,6 +1264,8 @@ export function endLive(sid: string) {
 /** Laufende Verarbeitung abbrechen (vor dem Löschen). */
 export function cancelSession(sid: string) {
   followPositions.delete(sid);
+  clearTimeout(assessing.get(sid)?.timer);
+  assessing.delete(sid);
   failedRunners.delete(sid);
   // Drop waiting work before aborting active requests, whose cleanup drains the queue.
   q.waiting = q.waiting.filter((x) => x.sid !== sid);
@@ -1260,10 +1322,13 @@ export interface Activity {
     analyzingFor: number | null;
     /** Gesprochenes, das noch auf die nächste Gliederung wartet (Sekunden Audio) */
     waitingAudio: number;
+    /** Mitlaufen: Gliederung folgt dem Player; gegliedert bis hierhin (Sekunden) */
+    following?: boolean;
+    gliedertBis?: number;
     pausedUntil: number | null;
     progress: string;
   }[];
-  checks: { sid: string; claimId: string; text: string; sessionTitle: string; runningFor: number | null }[];
+  checks: { sid: string; claimId: string; text: string; sessionTitle: string; runningFor: number | null; /** Mitlaufen: wartet, bis der Player diese Stelle (Sekunden) erreicht */ untilHeard?: number }[];
   research: { sid: string; title: string; runningFor: number }[];
   /** Laufende Aufträge „Genauer gliedern“ */
   detailing: { sid: string; title: string; scope: string; runningFor: number }[];
@@ -1285,6 +1350,7 @@ export function getActivity(): Activity {
       listening: !!r.live && !r.live.closed && !!r.lastAudioAt && now - r.lastAudioAt < 5000,
       analyzingFor: r.analyzingSince ? Math.round((now - r.analyzingSince) / 1000) : null,
       waitingAudio: Math.round(waiting),
+      ...(s.session.mode === "follow" ? { following: true, gliedertBis: s.session.analyzedUntil ?? 0 } : {}),
       pausedUntil: r.retryAt && r.retryAt > now ? r.retryAt : null,
       progress: s.session.progress,
     });
@@ -1295,7 +1361,7 @@ export function getActivity(): Activity {
   };
   const checks: Activity["checks"] = [
     ...[...checkJobs.entries()].map(([claimId, j]) => ({ sid: j.sid, claimId, ...text(j.sid, claimId), runningFor: Math.round((now - j.startedAt) / 1000) })),
-    ...q.waiting.map((w) => ({ sid: w.sid, claimId: w.claimId, ...text(w.sid, w.claimId), runningFor: null })),
+    ...q.waiting.map((w) => ({ sid: w.sid, claimId: w.claimId, ...text(w.sid, w.claimId), runningFor: null, ...(inReach(w) ? {} : { untilHeard: w.heardAt }) })),
   ];
   const outlining: Activity["detailing"] = [...detailing].map(([sid, job]) => ({
     sid, title: getSnapshot(sid)?.session.title ?? "?", scope: job.scope, runningFor: Math.round((now - job.startedAt) / 1000),
@@ -1323,15 +1389,15 @@ export async function makeOverview(sid: string) {
     try {
       result = await writeOverview(s, runners.get(sid)?.controller.signal);
     } catch (e) {
-      addClaudeCost(sid, "Gliederung", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e });
+      addClaudeCost(sid, "Übersicht", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e });
       throw e;
     }
     if (!getSnapshot(sid)) return;
-    addClaudeCost(sid, "Gliederung", result.cost, { startedAt: t0 });
+    addClaudeCost(sid, "Übersicht", result.cost, { startedAt: t0 });
     // Nur Verweise behalten, die es gibt.
     const topics = new Set(s.topics.map((t) => t.id));
     const claims = new Set(s.claims.map((c) => c.id));
-    const segments = new Set(s.segments.map((x) => x.id));
+    const segments = new Map(s.segments.map(x => [x.id, x.text.replace(/\s+/g, " ")]));
     meta(sid, {
       overview: {
         lead: result.draft.lead.trim(),
@@ -1342,7 +1408,7 @@ export async function makeOverview(sid: string) {
           items: x.items.filter((i) => i.text.trim()).map((i) => ({
             who: i.who.trim(),
             text: i.text.trim(),
-            quote: i.quote.trim(),
+            quote: i.segment && segments.get(i.segment)?.includes(i.quote.trim().replace(/\s+/g, " ")) ? i.quote.trim() : "",
             segmentId: i.segment && segments.has(i.segment) ? i.segment : null,
             kind: i.kind,
             topicId: i.topic && topics.has(i.topic) ? i.topic : null,
@@ -1365,11 +1431,167 @@ export async function makeOverview(sid: string) {
 function refreshOverview(sid: string, final: boolean) {
   const s = getSnapshot(sid);
   if (!s?.session.overview || summarizing.has(sid) || !claudeReady(undefined, "aux")) return;
-  if (!final && s.session.throttle === "on") return;
+  if (!final && (s.session.throttle === "on" || s.session.mode === "complete" ||
+    s.session.analyzedUntil - s.session.overview.through < 720)) return;
   makeOverview(sid).catch((e) => {
     console.error("[pipeline] Übersicht fehlgeschlagen", e);
     emit(sid, { type: "session_meta", patch: {}, error: `Die Übersicht konnte nicht aktualisiert werden: ${friendlyError(e)} Der bisherige Stand bleibt erhalten. Du kannst es mit „Jetzt aktualisieren“ erneut versuchen.` });
   });
+}
+
+// ---------------------------------------------------------------- Einordnung der Gesprächsthemen
+
+interface AssessState { timer?: ReturnType<typeof setTimeout>; running?: string; last: Map<string, number>; failedBasis?: Map<string, string> }
+const assessing: Map<string, AssessState> = ((g as { __assessing?: Map<string, AssessState> }).__assessing ??= new Map());
+/** Sammelt Änderungen, bevor die Einordnung neu geschrieben wird. */
+const ASSESS_DELAY = 15_000;
+/** Ein Thema wird automatisch höchstens so oft neu eingeordnet. */
+const ASSESS_GAP = 180_000;
+
+function assessStateOf(sid: string) {
+  let st = assessing.get(sid);
+  if (!st) assessing.set(sid, st = { last: new Map() });
+  return st;
+}
+
+/**
+ * Bis wohin eingeordnet wird: beim Mitlaufen nur das schon Gehörte (die Gliederung läuft dem Player voraus),
+ * sonst alles. null = Playerposition noch unbekannt.
+ */
+function assessThrough(s: Snapshot): number | null {
+  if (s.session.mode !== "follow" || s.session.source !== "episode") return Infinity;
+  return followPositions.get(s.session.id) ?? null;
+}
+
+/** Stand der Folge bis `through`, wie ihn der Hörer kennt. */
+function heardSnapshot(s: Snapshot, through: number): Snapshot {
+  if (!Number.isFinite(through)) return s;
+  return { ...s, claims: s.claims.filter(c => c.start <= through), segments: s.segments.filter(x => x.start <= through), contexts: s.contexts?.filter(c => c.at <= through) };
+}
+
+/** Gesprächsthemen der Folge mit den Fakten, die in ihre Einordnung eingehen. */
+function assessableTopics(s: Snapshot) {
+  const seen = new Map<string, ConversationSubject>();
+  for (const c of s.claims) {
+    const subject = subjectOf(s, c);
+    if (subject) seen.set(subjectKey(subject), subject);
+  }
+  return [...seen.values()].flatMap((subject) => {
+    const card = conversationTopic(s, subject, s.claims);
+    if (!card) return [];
+    const members = assessedMembers(card.members);
+    return members.length >= 2 ? [{ subject, title: card.title, members }] : [];
+  });
+}
+
+/**
+ * Hält die Einordnung (These des Beitrags, tragen die Fakten sie?) laufend aktuell:
+ * nach neuen Fakten, neuen Urteilen und Umbauten der Gliederung, gesammelt und nacheinander.
+ */
+export function scheduleAssessments(sid: string, delay = ASSESS_DELAY) {
+  const st = assessStateOf(sid);
+  if (st.timer || st.running) return;
+  st.timer = setTimeout(() => {
+    st.timer = undefined;
+    void assessNext(sid);
+  }, delay);
+  st.timer.unref?.();
+}
+
+async function assessNext(sid: string) {
+  let s = getSnapshot(sid);
+  const st = assessStateOf(sid);
+  if (st.running || !s || s.session.source === "demo" || !claudeReady(undefined, "aux")) return;
+  const through = assessThrough(s);
+  if (through === null) return;
+  s = heardSnapshot(s, through);
+  const current = tickerAt(s, { mode: "all", speakerId: null }, false, "time").current;
+  const live = s.session.status === "running";
+  const now = Date.now();
+  let wait = Infinity;
+  const due = assessableTopics(s).filter(({ subject, members }) => {
+    const previous = assessmentOf(s, subject);
+    if (members.some(c => c.verdict === "pending") || !assessmentStale(previous, members)) return false;
+    const key = subjectKey(subject);
+    if (st.failedBasis?.get(key) === assessmentInput(members)) return false;
+    if (s.session.throttle === "on" && live && previous && current && sameSubject(current, subject)) return false;
+    const remaining = (st.last.get(key) ?? 0) + ASSESS_GAP - now;
+    if (remaining <= 0) return true;
+    wait = Math.min(wait, remaining);
+    return false;
+  });
+  if (!due.length) {
+    if (Number.isFinite(wait)) scheduleAssessments(sid, wait);
+    return;
+  }
+  // Das laufende Thema zuerst, sonst das älteste.
+  const next = due.find(({ subject }) => current && sameSubject(current, subject)) ?? due[0];
+  try {
+    await assessSubject(sid, next.subject);
+  } catch (e) {
+    console.error("[pipeline] Einordnung fehlgeschlagen", e);
+  }
+  scheduleAssessments(sid, 2_000);
+}
+
+function assessmentInput(members: Claim[]) {
+  return JSON.stringify(members.map(c => [c.id, c.text, c.verdict, c.finding, c.checkedAt]));
+}
+
+/** Ordnet ein Gesprächsthema sofort ein. Die vorige Einordnung bleibt stehen, wenn es misslingt. */
+export async function assessSubject(sid: string, subject: ConversationSubject, heard?: number) {
+  const full = getSnapshot(sid);
+  if (!full) throw new Error("Folge nicht gefunden.");
+  const through = assessThrough(full) ?? heard ?? null;
+  if (through === null) throw new Error("Die Wiedergabeposition ist noch nicht bekannt. Starte kurz den Player.");
+  const s = heardSnapshot(full, through);
+  const st = assessStateOf(sid);
+  const key = subjectKey(subject);
+  if (st.running) throw new Error("Gerade wird schon eine Einordnung geschrieben.");
+  const topic = assessableTopics(s).find((x) => sameSubject(x.subject, subject));
+  if (!topic) throw new Error("Für eine Einordnung fehlen noch Aussagen zu diesem Thema.");
+  st.running = key;
+  st.last.set(key, Date.now());
+  const t0 = Date.now();
+  try {
+    let result: Awaited<ReturnType<typeof assessTopic>>;
+    try {
+      result = await assessTopic(s, subject, topic.title, topic.members, runners.get(sid)?.controller.signal, assessmentOf(full, subject));
+    } catch (e) {
+      (st.failedBasis ??= new Map()).set(key, assessmentInput(topic.members));
+      addClaudeCost(sid, "Einordnung", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e });
+      throw e;
+    }
+    st.failedBasis?.delete(key);
+    addClaudeCost(sid, "Einordnung", result.cost, { startedAt: t0 });
+    if (!getSnapshot(sid)) return;
+    const ids = new Set(topic.members.map((c) => c.id));
+    const keyClaimIds = [...new Set(result.draft.key_claims)].filter(id => ids.has(id)).slice(0, 4);
+    const bearing = keyClaimIds.length ? topic.members.filter(c => keyClaimIds.includes(c.id)) : topic.members;
+    const hasEvidence = bearing.some(c => ["true", "partly", "misleading", "false"].includes(c.verdict));
+    emit(sid, { type: "topic_assessment", assessment: {
+      ...subject,
+      thesis: result.draft.thesis.trim(),
+      points: result.draft.points.map((x) => x.trim()).filter(Boolean),
+      kind: result.draft.kind,
+      who: result.draft.who.trim(),
+      thesisNote: result.draft.thesis_note.trim(),
+      support: hasEvidence ? result.draft.support : "open",
+      supportNote: hasEvidence ? result.draft.support_note.trim() : "Zu den tragenden Aussagen liegt noch kein belastbarer Prüfbefund vor.",
+      keyClaimIds,
+      basis: Object.fromEntries(topic.members.map((c) => [c.id, c.verdict])),
+      // Startzeit des letzten Fakts, vergleichbar mit der Playerposition der Ansicht.
+      through: Math.max(...topic.members.map((c) => c.start)),
+      at: new Date().toISOString(),
+    } });
+  } finally {
+    st.running = undefined;
+  }
+}
+
+/** Für die Anzeige: welches Thema gerade eingeordnet wird. */
+export function assessingSubject(sid: string) {
+  return assessing.get(sid)?.running;
 }
 
 // ---------------------------------------------------------------- Rechercheauftrag

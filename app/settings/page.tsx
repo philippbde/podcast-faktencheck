@@ -137,19 +137,19 @@ export default function SettingsPage() {
         </div>
 
         <div>
-          <label className="text-[13px] font-semibold">Gründlichkeit bei API-Abrechnung</label>
-          <p className="mt-1 text-xs text-ink-2">Im Abo werden Aussagen mit Claude Opus gründlich geprüft. Die Auswahl unten gilt nur für den API-Modus und einen aktivierten API-Ausweichweg. Bei aktiver Kostenbremse verwendet die Prüfung in beiden Modi Sonnet.</p>
+          <label className="text-[13px] font-semibold">Gründlichkeit der Faktenchecks</label>
+          <p className="mt-1 text-xs text-ink-2">Die Auswahl gilt für Abo und API. Bei aktiver Kostenbremse prüft Sonnet.</p>
           <div className="mt-2 grid gap-2 sm:grid-cols-2">
             {(
               [
-                ["fast", "Standard (Claude Sonnet)", "ca. 10 Cent pro geprüfter Aussage"],
-                ["thorough", "Gründlich (Claude Opus)", "ca. 25 Cent pro Aussage, besser bei kniffligen Aussagen"],
+                ["fast", "Standard (Claude Sonnet)", "Gezielte Recherche, mehr Aufwand bei Gruppen, Einwänden und Fachfragen"],
+                ["thorough", "Gründlich (Claude Opus)", "Höherer Denkaufwand und mehr Spielraum für die Quellensuche"],
               ] as const
             ).map(([k, label, hint]) => (
               <button
                 key={k}
                 type="button"
-                disabled={!pub || busy || (sub && !fallback)}
+                disabled={!pub || busy}
                 onClick={() => { setQ(k); setSaved(false); }}
                 className={`rounded-xl border px-3.5 py-2.5 text-left disabled:opacity-50 ${quality === k ? "border-accent bg-accent/10" : "border-line bg-surface"}`}
               >
@@ -158,7 +158,7 @@ export default function SettingsPage() {
               </button>
             ))}
           </div>
-          <p className="mt-1.5 text-xs text-ink-3">Über das Abo kostet das nichts extra. Die Preise gelten nur, wenn über den API-Key abgerechnet wird. Transkription (Deepgram) kostet unter 1 Cent pro Podcast-Minute.</p>
+          <p className="mt-1.5 text-xs text-ink-3">Im Abo zählt jede Prüfung zum Nutzungslimit. Über die API fallen Kosten für Tokens und Websuchen an. Transkription (Deepgram) kostet unter 1 Cent pro Podcast-Minute.</p>
         </div>
 
         <button disabled={busy || !pub} className="inline-flex items-center gap-2 rounded-full bg-ink px-5 py-2.5 text-[13px] font-medium text-bg disabled:opacity-50">
