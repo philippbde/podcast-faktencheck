@@ -15,6 +15,11 @@ export interface Settings {
   useSubscriptionAux?: boolean;
   /** Nur auf ausdrücklichen Wunsch nach Abo-Fehlern die kostenpflichtige API nutzen. */
   subscriptionApiFallback: boolean;
+  /**
+   * Vorbereitet, nicht in der Oberfläche: Grundlage der Kostenbremse. Standard "paid" (bezahlter Betrag,
+   * Abo zählt 0 $). "list" rechnet mit dem Listenpreis aller Aufrufe, auch über das Abo.
+   */
+  throttleBasis?: "paid" | "list";
 }
 
 const FILE = path.join(process.cwd(), "data", "settings.json");

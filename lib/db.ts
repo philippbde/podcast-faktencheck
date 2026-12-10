@@ -7,6 +7,9 @@ import type { Claim, ConversationContext, TopicAssessment, Op, Session, SessionL
 import { legacyReportTitle, applyOp, resolveSpeaker, voiceOf } from "./tree";
 import { publish, publishResync } from "./bus";
 import { DEMO_ID, seedDemo } from "./seed";
+import { migrateAnalytics, opEvents, recordCall, safely, structureEvents, withCause, type CallRefs } from "./analytics";
+import { getSettings } from "./settings";
+import type { Spend } from "./claude";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -126,6 +129,8 @@ function migrate(d: DatabaseSync) {
   try { d.exec("ALTER TABLE sessions ADD COLUMN audio_offset REAL NOT NULL DEFAULT 0"); } catch {}
   try { d.exec("ALTER TABLE sessions ADD COLUMN audio_file TEXT NOT NULL DEFAULT ''"); } catch {}
   try { d.exec("ALTER TABLE segments ADD COLUMN words TEXT"); } catch {}
+  // Aufruf- und Ereignisprotokoll (lib/analytics.ts); übernimmt alte `usage`-Zeilen einmalig.
+  safely(() => migrateAnalytics(d), undefined);
 }
 
 type Row = Record<string, unknown>;
@@ -305,6 +310,8 @@ export function deleteSession(id: string) {
 export function persistOp(sessionId: string, op: Op) {
   const d = db();
   if (op.type === "interim") return; // flüchtig, nur für die Anzeige
+  // Überschriebene Werte (altes Urteil, alter Fakttext, Nutzerkorrekturen …) vorher protokollieren.
+  safely(() => opEvents(d, sessionId, op), undefined);
   switch (op.type) {
     case "add_segment": {
       const x = op.segment;
@@ -416,10 +423,12 @@ export function persistOp(sessionId: string, op: Op) {
 }
 
 /** Schreibt eine umgebaute Gliederung (Kontrolldurchgang) und schickt allen Ansichten den neuen Stand. */
-export function saveStructure(sessionId: string, next: Snapshot) {
+export function saveStructure(sessionId: string, next: Snapshot, merges?: { from: string; into: string }[]) {
   const d = db();
   d.exec("BEGIN IMMEDIATE");
   try {
+    // Umgehängte, zusammengeführte und neu gewichtete Fakten protokollieren (vor dem Überschreiben).
+    safely(() => structureEvents(d, sessionId, next.claims, merges), undefined);
     const move = d.prepare("UPDATE claims SET aspect_id = ?, research_group = ?, aside = ? WHERE session_id = ? AND id = ?");
     for (const c of next.claims) move.run(c.aspectId, c.researchGroup ?? "", c.aside ? 1 : 0, sessionId, c.id);
     for (const [table, rows] of [["claims", next.claims], ["aspects", next.aspects], ["topics", next.topics]] as const) {
@@ -447,6 +456,11 @@ export function applyAndPublish(sessionId: string, op: Op) {
   publish(sessionId, op);
 }
 
+/** Wie applyAndPublish, aber als Korrektur des Nutzers protokolliert (Ereignisprotokoll). */
+export function applyUserOp(sessionId: string, op: Op) {
+  withCause({ actor: "user" }, () => applyAndPublish(sessionId, op));
+}
+
 // ---------------------------------------------------------------- Verbrauch
 
 export interface UsageRow {
@@ -458,20 +472,66 @@ export interface UsageRow {
   usd: number;
 }
 
-export function recordUsage(sessionId: string, rows: UsageRow[]) {
-  const d = db();
-  const s = d.prepare("SELECT title FROM sessions WHERE id = ?").get(sessionId) as { title: string } | undefined;
-  const ins = d.prepare(
-    "INSERT INTO usage (session_id, session_title, at, purpose, service, model, quantity, unit, usd) VALUES (?,?,?,?,?,?,?,?,?)",
-  );
-  const at = new Date().toISOString();
-  for (const r of rows) if (r.usd > 0 || r.quantity > 0) ins.run(sessionId, s?.title ?? "?", at, r.purpose, r.service, r.model, r.quantity, r.unit, r.usd);
+/** Kennung des Builds; Prompts sind Code, deshalb ist sie zugleich die Prompt-Version. */
+// Next ersetzt `process.env.APP_COMMIT` beim Build (next.config.ts); ohne Build bleibt es leer.
+const APP_VERSION = process.env ? process.env.APP_COMMIT ?? "" : "";
+
+function callContext(sessionId: string) {
+  const s = db().prepare("SELECT title, mode, throttle FROM sessions WHERE id = ?").get(sessionId) as { title: string; mode: string; throttle: string } | undefined;
+  const st = getSettings();
+  const config = {
+    checkQuality: st.checkQuality,
+    threshold: st.autoCheckThreshold,
+    useSubscription: st.useSubscription,
+    useSubscriptionAux: st.useSubscriptionAux ?? st.useSubscription,
+    apiFallback: st.subscriptionApiFallback,
+    throttle: s?.throttle ?? "",
+  };
+  const configKey = [
+    st.checkQuality === "thorough" ? "Gründlich" : "Standard",
+    `Schwelle ${st.autoCheckThreshold}`,
+    st.useSubscription ? "Abo" : "API",
+    s?.throttle === "on" ? "Bremse" : "",
+  ].filter(Boolean).join(" · ");
+  return { sessionTitle: s?.title ?? "?", sessionMode: s?.mode ?? "", config, configKey, version: APP_VERSION };
 }
 
-/** Bisherige Claude-Kosten einer Folge (Tokens + Websuchen, ohne Deepgram). */
-export function claudeCostOf(sessionId: string): number {
-  const r = db().prepare("SELECT COALESCE(SUM(usd),0) usd FROM usage WHERE session_id = ? AND service IN ('Claude','Websuche')").get(sessionId) as { usd: number };
+/** Bucht einen Claude-Aufruf ins Aufrufprotokoll (nie mit Ausnahme). */
+export function recordClaudeCall(sessionId: string, stage: string, spends: Spend[], trace: { startedAt?: number; error?: unknown; refs?: CallRefs } = {}): string | undefined {
+  return safely(() => recordCall(db(), { sessionId, stage, spends, startedAt: trace.startedAt, error: trace.error, refs: trace.refs, ...callContext(sessionId) }), undefined);
+}
+
+/** Älterer Weg für Einzelposten (heute nur noch Deepgram); jede Zeile wird ein Aufruf im Protokoll. */
+export function recordUsage(sessionId: string, rows: UsageRow[]) {
+  for (const r of rows) {
+    if (!(r.usd > 0 || r.quantity > 0)) continue;
+    if (r.service === "Deepgram") {
+      safely(() => recordCall(db(), { sessionId, stage: r.purpose, deepgram: { model: r.model, minutes: r.quantity, usd: r.usd }, ...callContext(sessionId) }), undefined);
+    } else {
+      const abo = r.model.endsWith("(Abo)");
+      const spend: Spend = r.unit === "Suchen"
+        ? { model: abo ? "claude-websuche (Abo)" : "claude-websuche", tokens: 0, tokensUsd: 0, searches: r.quantity, searchUsd: r.usd }
+        : { model: r.model, tokens: r.quantity, tokensUsd: r.usd, searches: 0, searchUsd: 0 };
+      recordClaudeCall(sessionId, r.purpose, [spend]);
+    }
+  }
+}
+
+/**
+ * Bisherige Claude-Kosten einer Folge (Tokens + Websuchen, ohne Deepgram), Grundlage der Kostenbremse.
+ * Standard ist wie bisher der bezahlte Betrag. `throttleBasis: "list"` (vorbereitet, nicht in der
+ * Oberfläche) rechnet stattdessen mit dem Listenpreis, also auch Abo-Aufrufe ein.
+ */
+export function claudeCostOf(sessionId: string, basis: "paid" | "list" = getSettings().throttleBasis ?? "paid"): number {
+  const col = basis === "list" ? "COALESCE(p.list_usd, p.paid_usd)" : "p.paid_usd";
+  const r = db().prepare(`SELECT COALESCE(SUM(${col}),0) usd FROM ai_call_parts p JOIN ai_calls c ON c.id = p.call_id WHERE c.session_id = ? AND p.service = 'Claude'`).get(sessionId) as { usd: number };
   return r.usd;
+}
+
+/** Listenpreis aller Claude-Aufrufe einer Folge (Abo eingerechnet); `known` = Anteil mit bekanntem Listenpreis. */
+export function claudeListCostOf(sessionId: string): { usd: number; complete: boolean } {
+  const r = db().prepare(`SELECT COALESCE(SUM(p.list_usd),0) usd, COUNT(*) n, COUNT(p.list_usd) known FROM ai_call_parts p JOIN ai_calls c ON c.id = p.call_id WHERE c.session_id = ? AND p.service = 'Claude'`).get(sessionId) as { usd: number; n: number; known: number };
+  return { usd: r.usd, complete: r.n === r.known };
 }
 
 export interface UsageReport {
@@ -486,6 +546,8 @@ export interface SessionUsage {
   id: string;
   usd: number;
   claudeUsd: number;
+  /** Listenpreis der Claude-Aufrufe (Abo eingerechnet); complete = für alle Aufrufe bekannt */
+  claudeList: { usd: number; complete: boolean };
   untracked: number;
   byPurpose: { purpose: string; usd: number; calls: number; aboTokens: number }[];
   byService: { service: string; model: string; unit: string; quantity: number; usd: number }[];
@@ -495,29 +557,29 @@ export interface SessionUsage {
 export function sessionUsage(sessionId: string): SessionUsage | null {
   const d = db();
   const s = d.prepare("SELECT cost_usd FROM sessions WHERE id = ?").get(sessionId) as { cost_usd: number } | undefined;
-  const byPurpose = d.prepare("SELECT purpose, SUM(usd) usd, COUNT(*) calls, SUM(CASE WHEN unit='Tokens' AND model LIKE '% (Abo)' THEN quantity ELSE 0 END) aboTokens FROM usage WHERE session_id = ? GROUP BY purpose ORDER BY usd DESC").all(sessionId) as SessionUsage["byPurpose"];
+  const byPurpose = d.prepare("SELECT purpose, SUM(usd) usd, COUNT(DISTINCT call_id) calls, SUM(CASE WHEN unit='Tokens' AND model LIKE '% (Abo)' THEN quantity ELSE 0 END) aboTokens FROM usage_rows WHERE session_id = ? GROUP BY purpose ORDER BY usd DESC").all(sessionId) as SessionUsage["byPurpose"];
   const byService = d
-    .prepare("SELECT service, model, unit, SUM(quantity) quantity, SUM(usd) usd FROM usage WHERE session_id = ? GROUP BY service, model, unit ORDER BY usd DESC, quantity DESC")
+    .prepare("SELECT service, model, unit, SUM(quantity) quantity, SUM(usd) usd FROM usage_rows WHERE session_id = ? GROUP BY service, model, unit ORDER BY usd DESC, quantity DESC")
     .all(sessionId) as SessionUsage["byService"];
   if (!s && !byPurpose.length) return null;
   const tracked = byPurpose.reduce((n, p) => n + p.usd, 0);
   const untracked = Math.max(0, (s?.cost_usd ?? 0) - tracked);
-  return { id: sessionId, usd: tracked + untracked, claudeUsd: claudeCostOf(sessionId), untracked, byPurpose, byService };
+  return { id: sessionId, usd: tracked + untracked, claudeUsd: claudeCostOf(sessionId), claudeList: claudeListCostOf(sessionId), untracked, byPurpose, byService };
 }
 
 export function usageReport(): UsageReport {
   const d = db();
   const byService = d
-    .prepare("SELECT service, model, unit, SUM(quantity) quantity, SUM(usd) usd FROM usage GROUP BY service, model, unit ORDER BY usd DESC")
+    .prepare("SELECT service, model, unit, SUM(quantity) quantity, SUM(usd) usd FROM usage_rows GROUP BY service, model, unit ORDER BY usd DESC")
     .all() as UsageReport["byService"];
-  const byPurpose = d.prepare("SELECT purpose, SUM(usd) usd, COUNT(*) calls, SUM(CASE WHEN unit='Tokens' AND model LIKE '% (Abo)' THEN quantity ELSE 0 END) aboTokens FROM usage GROUP BY purpose ORDER BY usd DESC").all() as UsageReport["byPurpose"];
-  const byDay = d.prepare("SELECT substr(at,1,10) day, SUM(usd) usd FROM usage GROUP BY day ORDER BY day DESC LIMIT 30").all() as UsageReport["byDay"];
+  const byPurpose = d.prepare("SELECT purpose, SUM(usd) usd, COUNT(DISTINCT call_id) calls, SUM(CASE WHEN unit='Tokens' AND model LIKE '% (Abo)' THEN quantity ELSE 0 END) aboTokens FROM usage_rows GROUP BY purpose ORDER BY usd DESC").all() as UsageReport["byPurpose"];
+  const byDay = d.prepare("SELECT substr(at,1,10) day, SUM(usd) usd FROM usage_rows GROUP BY day ORDER BY day DESC LIMIT 30").all() as UsageReport["byDay"];
   // Sitzungen: erfasster Verbrauch plus Altbestand (vor der Aufschlüsselung nur als Summe gespeichert)
   const tracked = new Map(
-    (d.prepare("SELECT session_id id, MAX(session_title) title, SUM(usd) usd FROM usage GROUP BY session_id").all() as { id: string; title: string; usd: number }[]).map((r) => [r.id, r]),
+    (d.prepare("SELECT session_id id, MAX(session_title) title, SUM(usd) usd FROM usage_rows GROUP BY session_id").all() as { id: string; title: string; usd: number }[]).map((r) => [r.id, r]),
   );
   const parts = new Map<string, { purpose: string; usd: number }[]>();
-  for (const r of d.prepare("SELECT session_id id, purpose, SUM(usd) usd FROM usage GROUP BY session_id, purpose ORDER BY usd DESC").all() as { id: string; purpose: string; usd: number }[]) {
+  for (const r of d.prepare("SELECT session_id id, purpose, SUM(usd) usd FROM usage_rows GROUP BY session_id, purpose ORDER BY usd DESC").all() as { id: string; purpose: string; usd: number }[]) {
     if (!parts.has(r.id)) parts.set(r.id, []);
     parts.get(r.id)!.push({ purpose: r.purpose, usd: r.usd });
   }

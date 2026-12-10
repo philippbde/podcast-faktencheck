@@ -1,5 +1,6 @@
 import { analyzeSpeakers, analyzeChunk, assessTopic, checkClaim, checkClaims, friendlyError, researchContext, reviewOutline, writeOverview, type Analysis, type Review, type Spend } from "./claude";
-import { applyAndPublish, claudeCostOf, getSnapshot, recordUsage, savedTranscript, saveTranscript, saveStructure, type UsageRow } from "./db";
+import { applyAndPublish, claudeCostOf, getSnapshot, recordClaudeCall, recordUsage, savedTranscript, saveTranscript, saveStructure, type UsageRow } from "./db";
+import { withCause, type CallRefs } from "./analytics";
 import { listenerCount, publish } from "./bus";
 import { bootedAt, statsOf, traceAnalysis, traceAudio, traceCall } from "./debugstats";
 import { DEEPGRAM_USD_PER_MIN, DeepgramLive, transcribeFile, transcribeUrl, type RawSegment } from "./deepgram";
@@ -62,8 +63,8 @@ function bumpCost(sid: string, usd: number) {
   if (s) emit(sid, { type: "session_meta", patch: { costUsd: s.session.costUsd + usd } });
 }
 
-/** Claude-Verbrauch (Tokens + Websuchen) erfassen und der Folge anrechnen. */
-function addClaudeCost(sid: string, purpose: Exclude<UsageRow["purpose"], "Transkription">, spends: Spend[] = [], trace?: { startedAt?: number; error?: unknown }) {
+/** Claude-Verbrauch (Tokens + Websuchen) erfassen und der Folge anrechnen. Gibt die ID im Aufrufprotokoll zurück. */
+function addClaudeCost(sid: string, purpose: Exclude<UsageRow["purpose"], "Transkription">, spends: Spend[] = [], trace?: { startedAt?: number; error?: unknown; refs?: CallRefs }): string | undefined {
   const abo = spends.some((x) => x.model.endsWith("(Abo)"));
   const api = spends.some((x) => !x.model.endsWith("(Abo)"));
   traceCall(sid, {
@@ -77,14 +78,21 @@ function addClaudeCost(sid: string, purpose: Exclude<UsageRow["purpose"], "Trans
     searches: spends.reduce((n, x) => n + x.searches, 0),
     error: trace?.error === undefined ? undefined : trace.error instanceof Error ? trace.error.message : String(trace.error),
   });
-  const rows: UsageRow[] = [];
-  for (const x of spends) {
-    rows.push({ purpose, service: "Claude", model: x.model, quantity: x.tokens, unit: "Tokens", usd: x.tokensUsd });
-    if (x.searches) rows.push({ purpose, service: "Websuche", model: x.model.endsWith("(Abo)") ? "Claude-Websuche (Abo)" : "Claude-Websuche", quantity: x.searches, unit: "Suchen", usd: x.searchUsd });
-  }
-  recordUsage(sid, rows);
-  bumpCost(sid, rows.reduce((n, r) => n + r.usd, 0));
+  // Aufrufprotokoll (lib/analytics.ts): getrennte Tokenarten, Listenpreis, Weg, Dauer, Bezug
+  const callId = recordClaudeCall(sid, purpose, spends, trace);
+  bumpCost(sid, spends.reduce((n, x) => n + x.tokensUsd + x.searchUsd, 0));
   maybeThrottle(sid);
+  return callId;
+}
+
+/** Bezug eines Aufrufs auf einen Gesprächsausschnitt (für Kosten je Gesprächsstunde). */
+function spanOf(segs: { start: number; end: number }[]): CallRefs {
+  return segs.length ? { spanFrom: segs[0].start, spanTo: segs[segs.length - 1].end } : {};
+}
+
+function checkRefs(s: Snapshot, ids: string[]): CallRefs {
+  const c = s.claims.find((x) => x.id === ids[0]);
+  return { claimIds: ids, topicId: c?.aspectId, researchGroup: c?.researchGroup };
 }
 
 // ---------------------------------------------------------------- Kostenbremse
@@ -301,9 +309,9 @@ async function reviewNow(r: Runner, due: number): Promise<boolean> {
   r.reviewingSince = t0;
   try {
     const { review: found, cost } = await reviewOutline(s, segs, signal);
-    addClaudeCost(sid, "Kontrollgang", cost, { startedAt: t0 });
+    const callId = addClaudeCost(sid, "Kontrollgang", cost, { startedAt: t0, refs: spanOf(segs) });
     signal.throwIfAborted();
-    applyReview(sid, found, segs);
+    withCause({ stage: "Kontrollgang", callId }, () => applyReview(sid, found, segs));
     meta(sid, { reviewedUntil: segs[segs.length - 1].end });
     r.reviewRetryAt = undefined;
     refreshOverview(sid, false);
@@ -311,7 +319,7 @@ async function reviewNow(r: Runner, due: number): Promise<boolean> {
   } catch (e) {
     if (signal.aborted) throw e;
     // Die Kontrolle ist eine Zugabe: Sie darf weder das Mithören noch den Abschluss aufhalten.
-    addClaudeCost(sid, "Kontrollgang", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e });
+    addClaudeCost(sid, "Kontrollgang", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e, refs: spanOf(segs) });
     console.error("[pipeline] Kontrolle der Gliederung fehlgeschlagen", e);
     r.reviewRetryAt = Date.now() + 120_000;
     return false;
@@ -349,7 +357,7 @@ function commitStructure(sid: string, plan: Restructure, before?: Snapshot) {
   const kept = new Map(next.claims.map((c) => [c.id, c]));
   const dropped = q.waiting.filter((job) => job.sid === sid && (!kept.has(job.claimId) || (job.auto && kept.get(job.claimId)!.aside)));
   q.waiting = q.waiting.filter((job) => !dropped.includes(job));
-  saveStructure(sid, next);
+  saveStructure(sid, next, plan.merges);
   scheduleAssessments(sid);
   for (const job of dropped) {
     const c = kept.get(job.claimId);
@@ -420,16 +428,16 @@ export async function detailOutline(sid: string, scope: OutlineScope, wish: stri
         try {
           result = mode === "review" ? await reviewOutline(current, chunk, signal) : await reviewOutline(current, chunk, signal, false, { scope: label, wish, mode });
         } catch (e) {
-          addClaudeCost(sid, "Kontrollgang", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e });
+          addClaudeCost(sid, "Kontrollgang", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e, refs: { ...spanOf(chunk), topicId: scope.aspectId ?? scope.topicId, detail: mode } });
           throw e;
         }
         if (!getSnapshot(sid)) return;
-        addClaudeCost(sid, "Kontrollgang", result.cost, { startedAt: t0 });
+        const callId = addClaudeCost(sid, "Kontrollgang", result.cost, { startedAt: t0, refs: { ...spanOf(chunk), topicId: scope.aspectId ?? scope.topicId, detail: mode } });
         const before = getSnapshot(sid)!;
         const topics = new Set(before.topics.map((x) => x.id));
         const aspects = new Set(before.aspects.map((x) => x.id));
         const places = new Map(before.claims.map((c) => [c.id, c.aspectId]));
-        applyReview(sid, result.review, chunk, scope);
+        withCause({ stage: "Kontrollgang", callId, detail: mode }, () => applyReview(sid, result.review, chunk, scope));
         if (mode === "review" && chunk.length) meta(sid, { reviewedUntil: Math.max(getSnapshot(sid)!.session.reviewedUntil ?? 0, chunk[chunk.length - 1].end) });
         const after = getSnapshot(sid)!;
         added.topics += after.topics.filter((x) => !topics.has(x.id)).length;
@@ -461,8 +469,8 @@ async function reweigh(sid: string) {
     const opening = s.segments.filter((seg) => seg.end - s.segments[0].start <= 180);
     const { review: found, cost } = await reviewOutline(s, opening, undefined, true);
     if (!getSnapshot(sid)) return;
-    addClaudeCost(sid, "Gewichtung", cost, { startedAt: t0 });
-    commitStructure(sid, { moves: [], merges: [], contexts: [], weights: found.weights.map((w) => ({ claimId: w.claim, aside: w.aside })) });
+    const callId = addClaudeCost(sid, "Gewichtung", cost, { startedAt: t0 });
+    withCause({ stage: "Gewichtung", callId }, () => commitStructure(sid, { moves: [], merges: [], contexts: [], weights: found.weights.map((w) => ({ claimId: w.claim, aside: w.aside })) }));
     if (found.profile?.trim()) meta(sid, { profile: found.profile.trim().slice(0, 600) });
   } catch (e) {
     if (getSnapshot(sid)) addClaudeCost(sid, "Gewichtung", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e });
@@ -516,11 +524,11 @@ async function analyze(sid: string, segs: Segment[], final: boolean, signal: Abo
   try {
     res = await analyzeChunk(s, segs, before, final, signal, refine);
   } catch (e) {
-    addClaudeCost(sid, "Gliederung", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e });
+    addClaudeCost(sid, "Gliederung", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e, refs: { ...spanOf(segs), detail: refine ? "refine" : final ? "final" : undefined } });
     traceAnalysis(sid, { at: Date.now(), ms: Date.now() - t0, segments: segs.length, audioSec, error: e instanceof Error ? e.message : String(e) });
     throw e;
   }
-  addClaudeCost(sid, "Gliederung", res.cost, { startedAt: t0 });
+  addClaudeCost(sid, "Gliederung", res.cost, { startedAt: t0, refs: { ...spanOf(segs), detail: refine ? "refine" : final ? "final" : undefined } });
   traceAnalysis(sid, { at: Date.now(), ms: Date.now() - t0, segments: segs.length, audioSec });
   signal.throwIfAborted();
   // Historische Ergänzungen dürfen Live-Kontext, Zusammenfassungen und Stimmen nicht zurücksetzen.
@@ -1207,7 +1215,7 @@ async function runCheck(sid: string, ids: string[], signal: AbortSignal, through
   try {
     const { results, cost } = ids.length > 1 ? await checkClaims(s, ids, fast, signal)
       : await checkClaim(s, ids[0], fast, signal).then(({ result, cost }) => ({ results: new Map([[ids[0], result]]), cost }));
-    addClaudeCost(sid, "Faktencheck", cost, { startedAt: t0 });
+    addClaudeCost(sid, "Faktencheck", cost, { startedAt: t0, refs: checkRefs(s, ids) });
     if (signal.aborted) return;
     for (const claimId of ids) {
       const original = s.claims.find(c => c.id === claimId)!;
@@ -1227,7 +1235,7 @@ async function runCheck(sid: string, ids: string[], signal: AbortSignal, through
       emit(sid, { type: "set_check", claimId, ...result, checkedAt: new Date().toISOString() });
     }
   } catch (e) {
-    addClaudeCost(sid, "Faktencheck", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e });
+    addClaudeCost(sid, "Faktencheck", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e, refs: checkRefs(s, ids) });
     if (signal.aborted) return;
     const msg = friendlyError(e);
     console.error("[check]", ids, e);
@@ -1566,11 +1574,11 @@ export async function assessSubject(sid: string, subject: ConversationSubject, h
       result = await assessTopic(s, subject, topic.title, topic.members, runners.get(sid)?.controller.signal, assessmentOf(full, subject));
     } catch (e) {
       (st.failedBasis ??= new Map()).set(key, assessmentInput(topic.members));
-      addClaudeCost(sid, "Einordnung", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e });
+      addClaudeCost(sid, "Einordnung", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e, refs: { topicId: subject.ownerId, researchGroup: subject.researchGroup, claimIds: topic.members.map((c) => c.id) } });
       throw e;
     }
     st.failedBasis?.delete(key);
-    addClaudeCost(sid, "Einordnung", result.cost, { startedAt: t0 });
+    addClaudeCost(sid, "Einordnung", result.cost, { startedAt: t0, refs: { topicId: subject.ownerId, researchGroup: subject.researchGroup, claimIds: topic.members.map((c) => c.id) } });
     if (!getSnapshot(sid)) return;
     const ids = new Set(topic.members.map((c) => c.id));
     const keyClaimIds = [...new Set(result.draft.key_claims)].filter(id => ids.has(id)).slice(0, 4);

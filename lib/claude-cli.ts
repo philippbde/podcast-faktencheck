@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Spend } from "./claude";
+import { shortHash, type RequestInfo } from "./calltrace";
 
 /**
  * Claude über das Abo: ruft die lokal angemeldete Claude-Code-CLI (`claude -p`) auf.
@@ -54,16 +55,45 @@ interface ModelUsage {
   cacheReadInputTokens?: number;
   cacheCreationInputTokens?: number;
   webSearchRequests?: number;
+  costUSD?: number;
 }
 
-/** Verbrauch je Modell; Dollar bleiben 0, weil das Abo zahlt. */
-function spendsOf(modelUsage: Record<string, ModelUsage> | undefined): Spend[] {
-  return Object.entries(modelUsage ?? {}).map(([model, u]) => ({
+export interface CliResultEvent {
+  modelUsage?: Record<string, ModelUsage>;
+  total_cost_usd?: number;
+  duration_ms?: number;
+  duration_api_ms?: number;
+  num_turns?: number;
+}
+
+/**
+ * Verbrauch je Modell; Dollar bleiben 0, weil das Abo zahlt.
+ * Die CLI meldet neben dem angefragten Modell auch interne Hilfsmodelle (z. B. Haiku, das für WebFetch
+ * Seiten zusammenfasst). Sie werden als Hilfsmodell desselben Aufrufs markiert, nicht als eigene Prüfung.
+ */
+export function spendsOf(r: CliResultEvent | null | undefined, run: RequestInfo & { runId?: string; fetches?: number } = {}): Spend[] {
+  const entries = Object.entries(r?.modelUsage ?? {});
+  const requested = run.model ?? "";
+  const byOutput = [...entries].sort((a, b) => (b[1].outputTokens ?? 0) - (a[1].outputTokens ?? 0));
+  const main = entries.find(([m]) => requested && (m === requested || m.startsWith(requested)))?.[0] ?? byOutput[0]?.[0];
+  const request = { ...run, durationMs: r?.duration_ms ?? run.durationMs, durationApiMs: r?.duration_api_ms, turns: r?.num_turns, totalCostUsd: r?.total_cost_usd };
+  delete (request as { fetches?: number }).fetches;
+  return entries.map(([model, u]) => ({
     model: `${model} (Abo)`,
     tokens: (u.inputTokens ?? 0) + (u.outputTokens ?? 0) + (u.cacheReadInputTokens ?? 0) + (u.cacheCreationInputTokens ?? 0),
     tokensUsd: 0,
     searches: u.webSearchRequests ?? 0,
     searchUsd: 0,
+    via: "Abo" as const,
+    input: u.inputTokens ?? 0,
+    output: u.outputTokens ?? 0,
+    cacheRead: u.cacheReadInputTokens ?? 0,
+    cacheWrite: u.cacheCreationInputTokens ?? 0,
+    fetches: model === main ? run.fetches ?? 0 : 0,
+    turns: model === main ? r?.num_turns ?? 0 : 0,
+    helper: model !== main,
+    cliCostUsd: u.costUSD,
+    request,
   }));
 }
 
@@ -134,6 +164,15 @@ export function runClaudeCli(opts: {
     const limit = opts.timeoutMs ?? 5 * 60_000;
     const timer = setTimeout(() => finish(new CliError(`Claude-Abo: keine Antwort nach ${Math.round(limit / 60_000)} Minuten.`)), limit);
 
+    const startedAt = Date.now();
+    let fetches = 0;
+    const runInfo = (): RequestInfo & { runId: string; fetches: number } => ({
+      runId: `cli_${startedAt.toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+      model: opts.model, effort: opts.effort ?? "medium", maxTurns: opts.maxTurns, tools: opts.tools,
+      systemChars: opts.system.length, promptChars: opts.prompt.length, systemHash: shortHash(opts.system),
+      durationMs: Date.now() - startedAt, fetches,
+    });
+
     const handle = (line: string) => {
       if (!line.trim()) return;
       let ev: Record<string, unknown>;
@@ -149,7 +188,10 @@ export function runClaudeCli(opts: {
       }
       if (ev.type === "assistant") {
         const content = (ev.message as { content?: { type: string; id: string; name?: string; input?: { url?: string } }[] })?.content ?? [];
-        for (const b of content) if (b.type === "tool_use" && b.name) pendingTools.set(b.id, { name: b.name, url: b.input?.url });
+        for (const b of content) if (b.type === "tool_use" && b.name) {
+          pendingTools.set(b.id, { name: b.name, url: b.input?.url });
+          if (b.name === "WebFetch") fetches++;
+        }
       }
       if (ev.type === "user") {
         const content = (ev.message as { content?: { type: string; tool_use_id: string; is_error?: boolean; content?: unknown }[] })?.content;
@@ -187,8 +229,8 @@ export function runClaudeCli(opts: {
     child.on("error", (e) => finish(new CliError(`Claude Code lässt sich nicht starten (${e.message}).`)));
     child.on("close", (code) => {
       handle(buf);
-      const r = result as (Record<string, unknown> & { modelUsage?: Record<string, ModelUsage> }) | null;
-      const cost = spendsOf(r?.modelUsage);
+      const r = result as (Record<string, unknown> & CliResultEvent) | null;
+      const cost = spendsOf(r, runInfo());
       if (failure) return finish(new CliError(failure, cost));
       if (!r) return finish(new CliError(`Claude Code hat nichts geliefert (Exit ${code}). ${stderr.trim().slice(-300)}`, cost));
       if (r.is_error || r.subtype !== "success") {

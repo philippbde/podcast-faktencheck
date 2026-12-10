@@ -1,4 +1,4 @@
-import { applyAndPublish, getSnapshot } from "@/lib/db";
+import { applyUserOp, getSnapshot } from "@/lib/db";
 import { reweighSession } from "@/lib/pipeline";
 import { claudeReady } from "@/lib/settings";
 
@@ -13,7 +13,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const body = (await req.json().catch(() => ({}))) as { focus?: unknown };
   const focus = typeof body.focus === "string" ? body.focus.trim().slice(0, 600) : "";
   if (focus === (s.session.focus ?? "")) return Response.json({ ok: true });
-  applyAndPublish(id, { type: "session_meta", patch: { focus } });
+  applyUserOp(id, { type: "session_meta", patch: { focus } });
   if (claudeReady(undefined, "aux")) void reweighSession(id);
   return Response.json({ ok: true });
 }
