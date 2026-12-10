@@ -1,4 +1,3 @@
-import Anthropic from "@anthropic-ai/sdk";
 import { getSettings } from "./settings";
 
 /** Ein Rate-Limit aus den `anthropic-ratelimit-*`-Headern: Obergrenze pro Minute, Rest, Zeitpunkt des Auffüllens. */
@@ -80,14 +79,6 @@ export const recordingFetch: typeof fetch = async (input, init) => {
   return res;
 };
 
-/** Winzige Anfrage (1 Token Ausgabe), damit Limits auch vor dem ersten Check sichtbar sind. Kostet Bruchteile eines Cents. */
-async function probe(model: string) {
-  const key = getSettings().anthropicKey;
-  if (!key) return;
-  const c = new Anthropic({ apiKey: key, maxRetries: 0, timeout: 20_000, fetch: recordingFetch });
-  await c.messages.create({ model, max_tokens: 1, output_config: { effort: "low" }, messages: [{ role: "user", content: "." }] }).catch(() => {});
-}
-
 async function deepgramBalances(): Promise<LimitsReport["deepgram"]> {
   const k = getSettings().deepgramKey;
   if (!k) return null;
@@ -114,11 +105,7 @@ async function deepgramBalances(): Promise<LimitsReport["deepgram"]> {
 }
 
 export async function limitsReport(models: string[]): Promise<LimitsReport> {
-  const stale = models.filter((m) => {
-    const l = state.models.get(m);
-    return !l || Date.now() - l.at > 10 * 60_000;
-  });
-  const [, deepgram] = await Promise.all([Promise.all(stale.map(probe)), deepgramBalances()]);
+  const deepgram = await deepgramBalances();
   return {
     anthropic: {
       models: models.map((m) => state.models.get(m)).filter((x): x is ModelLimits => !!x),

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { getSettings } from "./settings";
 
 /** Ein transkribierter Abschnitt, unabhängig vom Anbieter. */
@@ -6,6 +7,8 @@ export interface RawSegment {
   start: number;
   end: number;
   text: string;
+  /** Startzeit jedes Worts (Sekunden) */
+  words?: number[];
 }
 
 const BASE = "https://api.deepgram.com/v1/listen";
@@ -120,12 +123,29 @@ function toSegment(ws: DgWord[]): RawSegment {
     start: ws[0].start,
     end: ws.at(-1)!.end,
     text: ws.map((w) => w.punctuated_word ?? w.word).join(" "),
+    words: ws.map((w) => Math.round(w.start * 100) / 100),
   };
 }
 
 /** Leseabschnitte: eine Aussage pro Sprecher bis zur nächsten Sprechpause. */
 export function wordsToSegments(words: DgWord[], before?: DgWord): RawSegment[] {
   return groupWords(smoothSpeakers(words, before)).map(toSegment);
+}
+
+/** Lokal gespeicherte Folge an Deepgram hochladen – dieselbe Datei, die auch der Player abspielt. */
+export async function transcribeFile(file: string, type: string, signal?: AbortSignal): Promise<{ segments: RawSegment[]; duration: number }> {
+  const qs = new URLSearchParams(COMMON);
+  const body = await fs.openAsBlob(file, { type });
+  const res = await fetch(`${BASE}?${qs}`, {
+    method: "POST",
+    headers: { Authorization: `Token ${key()}`, "Content-Type": type || "audio/mpeg" },
+    body,
+    signal,
+  });
+  if (!res.ok) throw new Error(`Deepgram-Fehler ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  const data = await res.json();
+  const words: DgWord[] = data?.results?.channels?.[0]?.alternatives?.[0]?.words ?? [];
+  return { segments: wordsToSegments(words), duration: data?.metadata?.duration ?? 0 };
 }
 
 /** Vorab aufgenommene Datei per URL transkribieren (Deepgram lädt die Datei selbst). */

@@ -42,8 +42,9 @@ export class CliError extends Error {
 export interface CliRun {
   text: string;
   structured: unknown;
-  /** Namen der Werkzeuge, die Claude aufgerufen hat (z. B. WebSearch, WebFetch) */
+  /** Namen erfolgreich zurückgekehrter Werkzeuge (z. B. WebSearch, WebFetch) */
   toolUses: string[];
+  sourceUrls: string[];
   cost: Spend[];
 }
 
@@ -66,12 +67,26 @@ function spendsOf(modelUsage: Record<string, ModelUsage> | undefined): Spend[] {
   }));
 }
 
+/** WebSearch liefert Treffer je nach CLI-Version als Objekte, JSON-Text oder Markdown-Links. */
+function collectSearchUrls(value: unknown, urls: Set<string>) {
+  if (typeof value === "string") {
+    for (const match of value.matchAll(/https?:\/\/[^\s<>"'\]\\]+/gi)) {
+      let url = match[0];
+      if (url.endsWith(")") && url.split(")").length > url.split("(").length) url = url.slice(0, -1);
+      urls.add(url);
+    }
+  } else if (value && typeof value === "object") {
+    for (const item of Object.values(value)) collectSearchUrls(item, urls);
+  }
+}
+
 export function runClaudeCli(opts: {
   prompt: string;
   system: string;
   model: string;
   tools: string[];
   schema?: object;
+  maxTurns: number;
   effort?: "low" | "medium" | "high";
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -88,6 +103,7 @@ export function runClaudeCli(opts: {
     "--setting-sources", "",
     "--strict-mcp-config",
     "--disable-slash-commands",
+    "--max-turns", String(opts.maxTurns),
     "--effort", opts.effort ?? "medium",
   ];
   if (opts.schema) args.push("--json-schema", JSON.stringify(opts.schema));
@@ -98,6 +114,8 @@ export function runClaudeCli(opts: {
     let buf = "";
     let stderr = "";
     const toolUses: string[] = [];
+    const pendingTools = new Map<string, { name: string; url?: string }>();
+    const sourceUrls = new Set<string>();
     let result: Record<string, unknown> | null = null;
     let failure: string | null = null;
     let done = false;
@@ -130,14 +148,35 @@ export function runClaudeCli(opts: {
         child.kill("SIGTERM");
       }
       if (ev.type === "assistant") {
-        const content = (ev.message as { content?: { type: string; name?: string }[] })?.content ?? [];
-        for (const b of content) if (b.type === "tool_use" && b.name && b.name !== "StructuredOutput") toolUses.push(b.name);
+        const content = (ev.message as { content?: { type: string; id: string; name?: string; input?: { url?: string } }[] })?.content ?? [];
+        for (const b of content) if (b.type === "tool_use" && b.name) pendingTools.set(b.id, { name: b.name, url: b.input?.url });
+      }
+      if (ev.type === "user") {
+        const content = (ev.message as { content?: { type: string; tool_use_id: string; is_error?: boolean; content?: unknown }[] })?.content;
+        if (Array.isArray(content)) for (const b of content) {
+          const tool = pendingTools.get(b.tool_use_id);
+          if (b.type !== "tool_result" || !tool) continue;
+          if (!b.is_error) {
+            toolUses.push(tool.name);
+            if (tool.name === "WebFetch") {
+              if (tool.url) sourceUrls.add(tool.url);
+              const finalUrl = (ev.tool_use_result as { url?: string } | undefined)?.url;
+              if (finalUrl) sourceUrls.add(finalUrl);
+            }
+            if (tool.name === "WebSearch") {
+              collectSearchUrls(ev.tool_use_result, sourceUrls);
+              collectSearchUrls(b.content, sourceUrls);
+            }
+          }
+          pendingTools.delete(b.tool_use_id);
+        }
       }
       if (ev.type === "result") result = ev;
     };
 
-    child.stdout.on("data", (d: Buffer) => {
-      buf += d.toString("utf8");
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      buf += chunk;
       let i;
       while ((i = buf.indexOf("\n")) >= 0) {
         handle(buf.slice(0, i));
@@ -156,7 +195,7 @@ export function runClaudeCli(opts: {
         const msg = typeof r.result === "string" && r.result ? r.result : String(r.subtype ?? "Fehler");
         return finish(new CliError(`Claude-Abo: ${msg.slice(0, 300)}`, cost));
       }
-      finish(null, { text: typeof r.result === "string" ? r.result : "", structured: r.structured_output, toolUses, cost });
+      finish(null, { text: typeof r.result === "string" ? r.result : "", structured: r.structured_output, toolUses, sourceUrls: [...sourceUrls], cost });
     });
 
     child.stdin.end(opts.prompt);

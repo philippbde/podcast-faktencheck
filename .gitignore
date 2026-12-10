@@ -13,3 +13,6 @@ tsconfig.tsbuildinfo
 # Alte Sicherungskopien
 .backup-vor-drosselung/
 *.bak
+
+# Heruntergeladene Episoden
+data/audio/

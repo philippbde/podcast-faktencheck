@@ -2,8 +2,11 @@
 import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FileText, List, Play, Quote, RefreshCw, Search, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
-import type { Claim, ConversationTopic, ConversationSubject, Snapshot, TopicReview } from "@/lib/types";
+import type { Claim, ConversationTopic, ConversationSubject, Snapshot, Support, TopicReview } from "@/lib/types";
 import {
+  assessedMembers,
+  assessmentOf,
+  assessmentStale,
   aspectsOf,
   claimsOfAspect,
   claimsOfTopic,
@@ -557,7 +560,7 @@ function ConversationTopicFromClaims({ s, members }: { s: Snapshot; members: Cla
   return topic && <ConversationTopicCard s={s} card={topic} />;
 }
 
-function ClaimRows({ s, members, centralId, through }: { s: Snapshot; members: Claim[]; centralId?: string | null; through?: number }) {
+function ClaimRows({ s, members, centralId, keyIds, through }: { s: Snapshot; members: Claim[]; centralId?: string | null; keyIds?: string[]; through?: number }) {
   const sid = useSessionId();
   const notify = useStore(x => x.notify);
   const row = (member: Claim) => (
@@ -565,6 +568,7 @@ function ClaimRows({ s, members, centralId, through }: { s: Snapshot; members: C
             <span aria-hidden="true" className="absolute -left-[5px] top-4 size-2 rounded-full ring-2 ring-surface" style={{ background: verdictColor(member.verdict) }} />
             <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-ink-3">
               {centralId === member.id && <strong className="text-ink">Kernaussage</strong>}
+              {keyIds?.includes(member.id) && <span className="rounded-full border border-accent/40 px-2 py-0.5 font-medium text-accent">Trägt die These</span>}
               <VerdictBadge v={member.verdict} /><TimeButton t={member.start} />
               <Relevance value={member.checkworthiness} showLabel={false} />
               {s.session.source !== "demo" && member.verdict !== "pending" && member.verdict !== "not_checkable" && (
@@ -589,10 +593,103 @@ function ClaimRows({ s, members, centralId, through }: { s: Snapshot; members: C
   );
 }
 
+const SUPPORT: Record<Support, { label: string; color: string }> = {
+  strong: { label: "Gut gestützt", color: "var(--ok)" },
+  partial: { label: "Teilweise gestützt", color: "var(--warn)" },
+  weak: { label: "Kaum gestützt", color: "var(--unsup)" },
+  contradicted: { label: "Widerlegt", color: "var(--bad)" },
+  open: { label: "Noch offen", color: "var(--ink-3)" },
+};
+
+const SUPPORT_LEVEL: Record<Support, number> = { open: 0, contradicted: 1, weak: 2, partial: 3, strong: 4 };
+
+/** Wie gut die Fakten die These tragen, als Skala mit vier Stufen. */
+function SupportMeter({ v }: { v: Support }) {
+  const { label, color } = SUPPORT[v];
+  const level = SUPPORT_LEVEL[v];
+  return <span className="flex items-center gap-2" title={`Tragen die Fakten die These? ${label}`}>
+    <span className="flex w-28 shrink-0 gap-[2px]" aria-hidden>
+      {[1, 2, 3, 4].map(i => <span key={i} className="h-2 flex-1 first:rounded-l-full last:rounded-r-full" style={{ background: i <= level ? color : "var(--line)" }} />)}
+    </span>
+    <span className="font-semibold" style={{ color }}>{label}</span>
+  </span>;
+}
+
+/** Ein Satz dazu, ob die genannten Fakten stimmen, live aus den Urteilen. */
+function factsLine(members: Claim[]) {
+  const st = stats(members.map(c => c.verdict));
+  const checked = st.ok + st.warn + st.bad + st.unsup;
+  const rest = members.length - checked;
+  const tail = rest ? `, ${rest} noch nicht geprüft` : "";
+  if (!checked) return "Noch nichts geprüft.";
+  if (st.bad) return `${st.bad} von ${checked} geprüften Fakten ${st.bad === 1 ? "ist" : "sind"} falsch${tail}.`;
+  if (st.warn) return `${st.warn} von ${checked} geprüften Fakten nur teilweise richtig oder irreführend${tail}.`;
+  if (st.unsup) return `${st.ok} von ${checked} geprüften Fakten stimmen, ${st.unsup} unbelegt${tail}.`;
+  return `Alle ${checked} geprüften Fakten stimmen${tail}.`;
+}
+
+/** Laufende Einordnung des Gesprächsthemas: These des Beitrags, stimmen die Fakten, tragen sie die These? */
+function Assessment({ s, card, through }: { s: Snapshot; card: ConversationTopic; through?: number }) {
+  const notify = useStore(x => x.notify);
+  const [busy, setBusy] = useState(false);
+  const stored = assessmentOf(s, card);
+  // Im Mitlauf nichts vorwegnehmen, was erst später im Gespräch fällt.
+  const a = stored && stored.through <= (through ?? Infinity) + 1 ? stored : undefined;
+  const members = assessedMembers(card.members);
+  const stale = !!a && assessmentStale(a, members);
+  const keyClaims = a ? a.keyClaimIds.map(id => s.claims.find(c => c.id === id)).filter((c): c is Claim => !!c) : [];
+  const brokenKey = keyClaims.filter(c => c.verdict === "false" || c.verdict === "misleading");
+  const canRun = s.session.source !== "demo" && members.length >= 2;
+
+  async function run() {
+    setBusy(true);
+    try {
+      const response = await fetch(`/api/sessions/${s.session.id}/assessment`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ subject: { ownerId: card.ownerId, researchGroup: card.researchGroup }, through: Number.isFinite(through) ? through : undefined }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Die Einordnung ist fehlgeschlagen.");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Die Einordnung ist fehlgeschlagen.");
+    } finally { setBusy(false); }
+  }
+
+  return <section className="mt-3 rounded-xl border border-accent/30 bg-surface-2/50 px-3 py-2" aria-label="Einordnung des Beitrags">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="text-xs font-semibold text-ink-2">{a?.kind === "report" ? "Kernaussage der Meldung" : "These des Beitrags"}{a?.who ? <span className="font-normal text-ink-3"> · {a.who}</span> : null}</h3>
+      {canRun && <button type="button" disabled={busy} onClick={() => void run()} className="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] text-ink-2 hover:border-accent hover:text-accent disabled:opacity-60">
+        <RefreshCw size={11} className={busy ? "animate-spin" : ""} />{busy ? "Ordnet ein …" : a ? "Neu einordnen" : "Jetzt einordnen"}
+      </button>}
+    </div>
+    {a ? <>
+      <p className="mt-1 text-sm font-medium leading-snug text-pretty">{a.thesis}</p>
+      <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-1.5 text-xs">
+        <span className="flex items-center gap-2 whitespace-nowrap" title={factsLine(members)}>
+          <span className="text-ink-3">Fakten</span>
+          <VerdictBar st={stats(members.map(c => c.verdict))} className="!h-2 !w-28 shrink-0" />
+          <StatCounts st={stats(members.map(c => c.verdict))} className="!flex-nowrap" />
+        </span>
+        <span className="flex items-center gap-2 whitespace-nowrap">
+          <span className="text-ink-3">These</span>
+          <SupportMeter v={a.support} />
+        </span>
+      </div>
+      {brokenKey.map(c => <p key={c.id} className="mt-1 text-xs" style={{ color: verdictColor(c.verdict) }}>Tragender Fakt {VERDICT_LABEL[c.verdict].toLowerCase()}: {findingOf(c) || c.text}</p>)}
+      {a.supportNote && <p className="mt-1 text-xs text-ink-2">{a.supportNote}</p>}
+      {(!!a.points?.length || a.thesisNote) && <details className="mt-1 text-xs text-ink-2">
+        <summary className="cursor-pointer text-ink-3 hover:text-ink">Argumentationslinie</summary>
+        {!!a.points?.length && <ol className="mt-1 list-decimal space-y-0.5 pl-5 marker:text-ink-3">{a.points.map((x, i) => <li key={i}>{x}</li>)}</ol>}
+        {a.thesisNote && <p className="mt-1">{a.thesisNote}</p>}
+      </details>}
+      {stale && <p className="mt-1 text-[11px] text-ink-3">Seitdem gibt es neue Aussagen oder Prüfergebnisse{s.session.status === "running" ? ", die Einordnung wird gleich aktualisiert" : ""}.</p>}
+    </> : <p className="mt-1 text-xs text-ink-3">{busy ? "Die Einordnung wird geschrieben …" : members.length < 2 ? "Die Einordnung erscheint, sobald mindestens zwei Aussagen zum Thema erfasst sind." : s.session.status === "running" ? "Die Einordnung wird gleich geschrieben." : "Noch keine Einordnung – „Jetzt einordnen“ schreibt sie."}</p>}
+  </section>;
+}
+
 const tickerAnchor = (card: ConversationTopic) => "ticker-" + encodeURIComponent(subjectKey(card));
 
 function ConversationTopicCard({ s, card, through, pinned = false }: { s: Snapshot; card: ConversationTopic; through?: number; pinned?: boolean }) {
-  const notify = useStore(x => x.notify);
   // Gezählt wird das Wesentliche; geprüftes Beiwerk zählt mit.
   const main = card.members.filter(c => !c.aside || hasResult(c));
   const done = main.filter(hasResult).length;
@@ -612,20 +709,10 @@ function ConversationTopicCard({ s, card, through, pinned = false }: { s: Snapsh
       </div>
       <h3 className="mt-2 text-xs font-semibold text-ink-2">Kontext aus dem Gespräch</h3>
       <p className="text-sm text-ink-2">{card.context || "Für diesen Gesprächsgegenstand liegt noch keine Beschreibung vor."}</p>
-      {card.central ? <div className="mt-2 border-l-2 border-accent pl-3">
-        <h3 className="text-xs font-semibold">Themenaussage</h3>
-        <p className="text-sm">{card.central.text}</p>
-        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
-          <VerdictBadge v={card.central.verdict} /><TimeButton t={card.central.start} />
-          {s.session.source !== "demo" && card.central.verdict !== "pending" && <button className="rounded-full border border-line px-2 py-1" onClick={() => void requestCheck(s.session.id, card.central!.id, notify, { through })}>
-            {hasResult(card.central) ? "Themenaussage erneut prüfen" : "Themenaussage prüfen"}
-          </button>}
-        </div>
-        {findingOf(card.central) && <p className="mt-1 text-xs text-ink-2">{findingOf(card.central)}</p>}
-      </div> : null}
+      <Assessment s={s} card={card} through={through} />
       <p className="mt-2 text-xs text-ink-3">{done} von {main.length} Aussagen geprüft · {pending} in Prüfung · {main.filter(isOpenClaim).length} offen</p>
     </div>
-    <div className="p-4"><ClaimRows s={s} members={card.members} centralId={card.central?.id} through={through} /></div>
+    <div className="p-4"><ClaimRows s={s} members={card.members} centralId={card.central?.id} keyIds={assessmentOf(s, card)?.keyClaimIds} through={through} /></div>
   </article>;
 }
 

@@ -55,3 +55,11 @@ test('live start researches supplied notes but leaves an empty live session with
   const withNotes = await start({ source: 'live', notes: 'Meine Sendung' });
   assert.deepEqual(withNotes.calls, ['save', { research: 's_test', notes: 'Meine Sendung' }]);
 });
+
+test('RSS show notes and publication date supply context without a research call', async () => {
+  const { session, calls } = await start({ source: 'episode', title: 'Folge', sourceUrl: 'https://show.test/e',
+    audioUrl: 'https://audio.test/e.mp3', feedDescription: 'Ein Gespräch mit dem Gast.', feedDate: '2021-01-30' });
+  assert.match(session.contextNotes, /Veröffentlicht laut Feed: 2021-01-30/);
+  assert.match(session.contextNotes, /Ein Gespräch mit dem Gast/);
+  assert.deepEqual(calls, ['save', { episode: 's_test' }]);
+});

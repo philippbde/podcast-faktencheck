@@ -64,7 +64,7 @@ export function Overview({ s }: { s: Snapshot }) {
               <span>Sobald die ersten Aussagen gefallen sind, entsteht hier die Übersicht.</span>
             ) : (
               <>
-                {overview && <span>Stand: bis {fmtTime(overview.through)}{running && (s.session.throttle === "on" ? ", wird wegen der Kostenbremse erst zum Abschluss automatisch fortgeschrieben" : ", wird nach jedem Kontrollgang fortgeschrieben")}.</span>}
+                {overview && <span>Stand: bis {fmtTime(overview.through)}{running && (s.session.throttle === "on" || s.session.mode === "complete" ? ", wird zum Abschluss automatisch fortgeschrieben" : ", wird nach mindestens zwölf neuen Gesprächsminuten beim nächsten Kontrollgang aktualisiert")}.</span>}
                 {overview && changed.length > 0 && <span>Seitdem dazugekommen: {changed.join(", ")}.</span>}
                 <button type="button" onClick={() => void writeOverview(id)} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1 font-medium text-ink-2 hover:border-accent hover:text-accent">
                   <RefreshCw size={12} /> {overview ? "Jetzt aktualisieren" : "Übersicht schreiben"}

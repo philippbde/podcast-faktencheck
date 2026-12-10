@@ -11,6 +11,7 @@ interface Episode {
   link: string | null;
   date: string | null;
   duration: string | null;
+  description: string;
 }
 
 export function StartActions({ ready }: { ready: boolean }) {
@@ -48,7 +49,7 @@ export function StartActions({ ready }: { ready: boolean }) {
     const data = await res.json();
     setBusy(false);
     if (!res.ok) return setErr(data.error ?? "Fehler");
-    if (data.kind === "audio") return create({ source: "episode", title: data.title, audioUrl: data.audioUrl, sourceUrl: data.sourceUrl ?? url, mode });
+    if (data.kind === "audio") return create({ source: "episode", title: data.title, audioUrl: data.audioUrl, sourceUrl: data.sourceUrl ?? url, feedDate: data.date, feedDescription: data.description, mode });
     if (!data.episodes.length) return setErr("Im Feed wurden keine Folgen mit Audio gefunden.");
     setFeed(data);
   }
@@ -112,7 +113,7 @@ export function StartActions({ ready }: { ready: boolean }) {
             <div className="mb-1 flex items-center gap-2 text-[13px] font-semibold">
               <BookOpen size={15} /> Kontext zur Folge <span className="font-normal text-ink-3">(optional)</span>
             </div>
-            <p className="mb-2 text-xs text-ink-3">Name der Sendung, Link zur Webseite oder Shownotes, Namen der Hosts – Claude recherchiert daraus ein Dossier, bevor gegliedert wird (ca. 5–10 Cent).</p>
+            <p className="mb-2 text-xs text-ink-3">Name der Sendung, Link zur Webseite oder Shownotes, Namen der Hosts – Mit eigenen Hinweisen beauftragst du eine zusätzliche Recherche. Vorhandene Folgenbeschreibungen aus dem Feed nutzt die App direkt.</p>
             <textarea
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
@@ -139,7 +140,7 @@ export function StartActions({ ready }: { ready: boolean }) {
               <li key={ep.audioUrl}>
                 <button
                   disabled={busy}
-                  onClick={() => create({ source: "episode", title: `${feed.title}: ${ep.title}`, audioUrl: ep.audioUrl, sourceUrl: ep.link ?? url, mode })}
+                  onClick={() => create({ source: "episode", title: `${feed.title}: ${ep.title}`, audioUrl: ep.audioUrl, sourceUrl: ep.link ?? url, feedDate: ep.date, feedDescription: ep.description, mode })}
                   className="flex w-full items-center gap-3 px-1 py-2.5 text-left hover:text-accent disabled:opacity-50"
                 >
                   <span className="min-w-0 flex-1">

@@ -43,9 +43,9 @@ function ThrottleNotice({ id }: { id: string }) {
     notify(p.queued > 0 ? `Kostenbremse aufgehoben. ${p.queued} ausgelassene ${p.queued === 1 ? "Aussage wird" : "Aussagen werden"} jetzt nachgeprüft.` : "Kostenbremse aufgehoben. Es wird wieder wie eingestellt geprüft.");
   }
   return (
-    <span className="flex items-center gap-1.5 rounded-full bg-warn/15 px-3 py-1 text-xs text-ink" title="Diese Folge hat über 2 $ Claude-Kosten. Es wird eine Stufe sparsamer und nur mit Sonnet geprüft. Per Klick prüfen geht weiterhin.">
+    <span className="flex items-center gap-1.5 rounded-full bg-warn/15 px-3 py-1 text-xs text-ink" title="Diese Folge hat über 2 $ Claude-Kosten. Sonnet prüft die Aussagen. Kontrollen und Einordnungen laufen seltener. Per Klick prüfen geht weiterhin.">
       <Gauge size={13} className="shrink-0 text-warn" />
-      {threshold === null ? "Über 2 $: Prüfung gedrosselt, nur Sonnet" : `Über 2 $: nur noch „${levelOf(stricter(threshold)).label}“, nur Sonnet`}
+      {threshold === null ? "Über 2 $: Prüfung gedrosselt, nur Sonnet" : `Über 2 $: „${levelOf(stricter(threshold)).label}“, nur Sonnet`}
       <button onClick={undo} disabled={busy} className="ml-1 font-semibold text-accent hover:underline disabled:opacity-50">
         Rückgängig
       </button>
@@ -104,30 +104,103 @@ function Player({ s }: { s: Snapshot }) {
   const ref = useRef<HTMLAudioElement>(null);
   const seek = useStore((x) => x.seek);
   const follow = s.session.mode === "follow";
+  const offset = s.session.audioOffset ?? 0;
   const lastSent = useRef(-1);
 
-  // Zeitsprünge aus Aussagen/Transkript an den Player geben
+  // Zeitsprünge aus Aussagen/Transkript an den Player geben (Transkriptzeit → Playerzeit)
   useEffect(() => {
     const a = ref.current;
     if (!a || !seek) return;
-    a.currentTime = seek.t;
+    a.currentTime = Math.max(0, seek.t + offset);
     void a.play().catch(() => {});
   }, [seek?.n]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function report(force = false) {
     const a = ref.current;
     if (!a) return;
-    useStore.getState().setPlaybackTime(a.currentTime);
+    // Player und Transkript können versetzt sein (z. B. vorgeschaltete Werbung): alles rechnet in Transkriptzeit
+    const t = Math.max(0, a.currentTime - offset);
+    useStore.getState().setPlaybackTime(t);
     if (!follow) return;
-    if (!force && Math.abs(a.currentTime - lastSent.current) < 5) return;
-    lastSent.current = a.currentTime;
-    void fetch(`/api/sessions/${s.session.id}/position`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ t: a.currentTime }) });
+    if (!force && Math.abs(t - lastSent.current) < 5) return;
+    lastSent.current = t;
+    void fetch(`/api/sessions/${s.session.id}/position`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ t }) });
   }
+
+  // Versatz geändert: Position sofort neu melden
+  useEffect(() => report(true), [offset]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="flex min-w-0 flex-1 items-center gap-2 sm:max-w-xl">
-      <audio ref={ref} src={s.session.audioUrl!} controls preload="metadata" className="h-8 min-w-0 flex-1" onTimeUpdate={() => report()} onSeeking={() => report(true)} onEnded={() => report(true)} onLoadedMetadata={() => report(true)} />
+      <audio ref={ref} src={s.session.audioFile ? `/api/sessions/${s.session.id}/media` : s.session.audioUrl!} controls preload="metadata" className="h-8 min-w-0 flex-1" onTimeUpdate={() => report()} onSeeking={() => report(true)} onEnded={() => report(true)} onLoadedMetadata={() => report(true)} />
+      {(!s.session.audioFile || offset !== 0) && <SyncControl s={s} />}
       {follow && <span className="hidden shrink-0 rounded-full bg-accent/10 px-2 py-0.5 text-[10px] font-semibold text-accent sm:inline">Mitlaufen</span>}
+    </div>
+  );
+}
+
+/** Versatz zwischen Player und Transkript, z. B. wenn beim Abspielen Werbung vorgeschaltet wird, die bei der Transkription fehlte. */
+export async function saveAudioOffset(id: string, offset: number) {
+  const res = await fetch(`/api/sessions/${id}/offset`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ offset }) });
+  if (!res.ok) useStore.getState().notify((await res.json().catch(() => ({}))).error ?? "Abgleich fehlgeschlagen.");
+}
+
+function fmtOffset(o: number) {
+  const r = Math.round(o);
+  return `${r < 0 ? "−" : "+"}${fmtTime(Math.abs(r))}`;
+}
+
+function SyncControl({ s }: { s: Snapshot }) {
+  const [open, setOpen] = useState(false);
+  const syncPick = useStore((x) => x.syncPick);
+  const offset = s.session.audioOffset ?? 0;
+  const id = s.session.id;
+  const nudge = (d: number) => void saveAudioOffset(id, offset + d);
+  return (
+    <div className="relative shrink-0">
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold tabular-nums ${offset || syncPick ? "border-accent text-accent" : "border-line text-ink-3 hover:border-accent hover:text-accent"}`}
+        title="Transkript und Player abgleichen (z. B. wenn vorne Werbung eingespielt wird)"
+        aria-expanded={open}
+      >
+        {syncPick ? "Absatz anklicken …" : offset ? `Versatz ${fmtOffset(offset)}` : "Abgleichen"}
+      </button>
+      {open && (
+        <div className="absolute top-full left-0 z-40 mt-2 w-72 space-y-2.5 rounded-xl border border-line bg-surface p-3 text-xs text-ink-2 shadow-lg sm:right-0 sm:left-auto">
+          <p>Läuft das Transkript dem Ton voraus oder hinterher? Spiele die Folge ab, bis gesprochen wird, und klicke dann im Transkript auf den Absatz, der gerade zu hören ist.</p>
+          <button
+            type="button"
+            onClick={() => {
+              useStore.getState().setSyncPick(!syncPick);
+              useStore.getState().toggleTranscript(true);
+              setOpen(false);
+            }}
+            className="w-full rounded-full bg-ink px-3 py-1.5 font-medium text-bg"
+          >
+            {syncPick ? "Abbrechen" : "Absatz im Transkript wählen"}
+          </button>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-ink-3">Feinabstimmung</span>
+            <span className="flex gap-1">
+              {[-10, -1, 1, 10].map((d) => (
+                <button key={d} type="button" onClick={() => nudge(d)} className="rounded-full border border-line px-2 py-0.5 tabular-nums hover:border-accent hover:text-accent" title={d > 0 ? "Transkript später ansetzen" : "Transkript früher ansetzen"}>
+                  {d > 0 ? `+${d}` : `−${-d}`} s
+                </button>
+              ))}
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span>Versatz: <b className="text-ink tabular-nums">{fmtOffset(offset)}</b></span>
+            {offset !== 0 && (
+              <button type="button" onClick={() => void saveAudioOffset(id, 0)} className="text-ink-3 hover:text-ink hover:underline">
+                Zurücksetzen
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

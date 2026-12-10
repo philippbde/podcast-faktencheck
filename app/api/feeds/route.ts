@@ -6,6 +6,7 @@ export interface FeedEpisode {
   link: string | null;
   date: string | null;
   duration: string | null;
+  description: string;
 }
 
 const decode = (s: string) =>
@@ -122,11 +123,12 @@ async function resolve(u: URL, visited: Set<string>, signal: AbortSignal, depth 
       audioUrl: decode(enc[1]),
       link: link ? webUrl(link, res.url || u.href)?.href ?? null : null,
       date: tag(item, "pubDate"),
+      description: (tag(item, "description") || tag(item, "itunes:summary") || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 1800),
       duration: tag(item, "itunes:duration"),
     };
     // Eine Episodenseite ist bereits eine Auswahl, auch bei älteren Folgen im Feed.
     if (episode.link && pages.has(pageKey(new URL(episode.link)))) {
-      return Response.json({ kind: "audio", title: `${channelTitle}: ${episode.title}`, audioUrl: episode.audioUrl, sourceUrl: episode.link });
+      return Response.json({ kind: "audio", title: `${channelTitle}: ${episode.title}`, audioUrl: episode.audioUrl, sourceUrl: episode.link, date: episode.date, description: episode.description });
     }
     if (episodes.length < 50) episodes.push(episode);
   }

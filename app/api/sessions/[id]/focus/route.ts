@@ -12,6 +12,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (s.session.source === "demo") return Response.json({ error: "In der Demo nicht verfügbar." }, { status: 400 });
   const body = (await req.json().catch(() => ({}))) as { focus?: unknown };
   const focus = typeof body.focus === "string" ? body.focus.trim().slice(0, 600) : "";
+  if (focus === (s.session.focus ?? "")) return Response.json({ ok: true });
   applyAndPublish(id, { type: "session_meta", patch: { focus } });
   if (claudeReady(undefined, "aux")) void reweighSession(id);
   return Response.json({ ok: true });

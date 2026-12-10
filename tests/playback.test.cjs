@@ -11,7 +11,7 @@ function load(file, mocks = {}, extra = {}, suffix = '') {
   }).outputText + suffix, context);
   return context.exports;
 }
-const { playbackAt } = load('lib/playback.ts');
+const { playbackAt, spokenText } = load('lib/playback.ts');
 const snapshot = {
   segments: [{ id: 'later', start: 20, end: 30 }, { id: 'first', start: 0, end: 10 }],
   claims: [
@@ -101,4 +101,13 @@ test('both ticker views render the same scoped card and link the marked original
   assert.match(past, /2 von 2 Aussagen geprüft/);
   assert.doesNotMatch(past, /c_531ipkan/);
   assert.match(past, /<button[^>]*disabled[^>]*>Thema prüfen \(0\)<\/button>/);
+});
+
+test('transcript reveals a paragraph word by word while it is being played', () => {
+  const seg = { text: 'Eins zwei drei vier', start: 10, end: 14, words: [10, 10.5, 12, 13.5] };
+  assert.equal(spokenText(seg, 10.2), 'Eins');
+  assert.equal(spokenText(seg, 12.1), 'Eins zwei drei');
+  assert.equal(spokenText(seg, 14), 'Eins zwei drei vier');
+  // Ohne Wortzeiten gleichmäßig über die Dauer verteilt
+  assert.equal(spokenText({ text: 'a b c d', start: 0, end: 4 }, 2.5), 'a b c');
 });
