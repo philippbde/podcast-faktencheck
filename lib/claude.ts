@@ -753,6 +753,11 @@ export async function checkClaims(s: Snapshot, ids: string[], forceFast = false,
   const complex = grouped || claims.some(c => c.userNote || c.type === "legal" || c.type === "scientific");
   const effort = thorough ? "high" : complex ? "medium" : "low";
   const searchLimit = (thorough ? 5 : 3) + ids.length - 1;
+  const researchBudget = thorough || complex || claims[0].type !== "statistic"
+    ? `Nutze WebSearch oder WebFetch. Ziele auf höchstens ${searchLimit} gezielte Suchen für den gesamten Auftrag.`
+    : `Recherchebudget für den gesamten Auftrag: höchstens ${searchLimit} Suchen mit WebSearch (Modus standard) und höchstens 1 Seitenabruf mit WebFetch. ` +
+      "Suchergebnisse mit Titel, URL und Belegstelle sind gültige Quellen. Rufe eine Seite nur ab, wenn die Suchergebnisse die entscheidende Zahl oder Stelle nicht enthalten oder eine unten genannte frühere Quelle direkt passt, und frage dabei gleich nach allen benötigten Angaben. " +
+      "Keine PDFs oder großen Datentabellen abrufen, wenn eine Meldung oder Webseite denselben Beleg nennt, und dieselbe Seite nicht zweimal.";
   const submit = grouped ? BATCH_SUBMIT : SUBMIT;
   const groupRule = grouped ? "\nRecherchiere gemeinsam. Nutze dieselbe Primärquelle für mehrere Aussagen, soweit sie diese belegt. Gib für jede ID genau ein eigenständiges Urteil mit passenden Quellen im Array results zurück." : "";
   const related = claims[0].researchGroup ? s.claims.filter(c => c.aspectId === claims[0].aspectId && c.researchGroup === claims[0].researchGroup) : [];
@@ -809,7 +814,7 @@ export async function checkClaims(s: Snapshot, ids: string[], forceFast = false,
     async () => {
       const run = await runClaudeCli({
         prompt: user,
-        system: CHECK_SYSTEM + groupRule + `\nNutze WebSearch oder WebFetch. Ziele auf höchstens ${searchLimit} gezielte Suchen für den gesamten Auftrag. Gib das Ergebnis strukturiert ab.` + (ctx ? "\n" + ctx : ""),
+        system: CHECK_SYSTEM + groupRule + `\n${researchBudget} Gib das Ergebnis strukturiert ab.` + (ctx ? "\n" + ctx : ""),
         model, effort,
         maxTurns: searchLimit + 4,
         timeoutMs: (thorough ? 8 : 5) * 60_000,
