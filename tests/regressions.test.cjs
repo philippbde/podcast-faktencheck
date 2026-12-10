@@ -950,7 +950,7 @@ test('claim research receives its original, nearby transcript and neutral group 
 test('context revisions and historical reviews survive SQLite migration, reload and a topic merge', () => {
   const os = require('node:os');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'conversation-context-'));
-  const open = () => load('lib/db.ts', { './tree': tree, './bus': { publish() {} }, './seed': { seedDemo() {} }, './episodefile': { removeEpisodeFile() {} } },
+  const open = () => load('lib/db.ts', { './tree': tree, './bus': { publish() {} }, './seed': { DEMO_ID: 'demo', seedDemo() {} }, './episodefile': { removeEpisodeFile() {} } },
     { process: { cwd: () => dir } });
   let db = open();
   try {

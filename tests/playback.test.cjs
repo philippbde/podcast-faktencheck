@@ -78,7 +78,7 @@ test('both ticker views render the same scoped card and link the marked original
   const { view } = load('components/Levels.tsx', {
     '@/lib/tree': tree, '@/lib/store': { useStore }, 'next/navigation': { useParams: () => ({ id: 's' }) },
     '@/lib/nav': { paths, useGo: () => () => {} }, './Verdict': verdict, './Runtime': {},
-    './CheckLevel': { CheckLevelPicker: () => null }, './Overview': {},
+    './CheckLevel': { CheckLevelPicker: () => null }, './Overview': {}, './RefreshRing': { RefreshRing: () => null, useSchedule: () => null },
   }, {}, '\nexports.view = ConversationTicker;');
   function currentCard(playback) {
     return renderToStaticMarkup(createElement(view, { s, playback })).match(/<article\b[^>]*>([\s\S]*?)<\/article>/)?.[1];
@@ -87,7 +87,7 @@ test('both ticker views render the same scoped card and link the marked original
     const html = currentCard(playback);
     assert.ok(html.includes(central.researchGroup));
     assert.match(html, /Kontext aus dem Gespräch/);
-    assert.match(html, /Thema prüfen \(3\)/);
+    assert.match(html, /Thema prüfen <span[^>]*>\(3\)<\/span>/);
     assert.match(html, /4 von 7 Aussagen geprüft/);
     assert.equal((html.match(/data-claim-id=/g) || []).length, 7);
     assert.doesNotMatch(html, /DeepSeek|Gruppe prüfen/);
@@ -100,7 +100,7 @@ test('both ticker views render the same scoped card and link the marked original
   const past = currentCard(true);
   assert.match(past, /2 von 2 Aussagen geprüft/);
   assert.doesNotMatch(past, /c_531ipkan/);
-  assert.match(past, /<button[^>]*disabled[^>]*>Thema prüfen \(0\)<\/button>/);
+  assert.match(past, /<button[^>]*disabled[^>]*>(?:<svg.*?<\/svg>)?Thema prüfen <span[^>]*>\(0\)<\/span><\/button>/);
 });
 
 test('transcript reveals a paragraph word by word while it is being played', () => {

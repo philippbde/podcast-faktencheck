@@ -150,27 +150,29 @@ export function FilterBar({ s }: { s: Snapshot }) {
   const st = stats(s.claims.map((c) => c.verdict));
   const count = { all: st.total, problems: st.bad + st.warn + st.unsup, open: st.open };
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <FilterIcon size={14} className="text-ink-3" />
-      <div className="flex rounded-full border border-line bg-surface p-0.5" role="radiogroup" aria-label="Filter">
+    <div className="flex flex-wrap items-center gap-2 md:flex-nowrap">
+      <FilterIcon size={14} className="shrink-0 text-ink-3" />
+      <div className="flex h-7 shrink-0 items-center rounded-full border border-line bg-surface p-0.5" role="radiogroup" aria-label="Filter">
         {modes.map(([m, label]) => (
           <button
             key={m}
             role="radio"
             aria-checked={filter.mode === m}
             onClick={() => setFilter({ mode: m })}
-            className={`rounded-full px-3 py-1 text-xs font-medium transition ${filter.mode === m ? "bg-ink text-bg" : "text-ink-2 hover:text-ink"}`}
+            className={`h-full whitespace-nowrap rounded-full px-3 text-xs font-medium transition ${filter.mode === m ? "bg-ink text-bg" : "text-ink-2 hover:text-ink"}`}
           >
-            {label} <span className="opacity-60 tabular-nums">{count[m]}</span>
+            {label} <span className="inline-block min-w-[2ch] text-left opacity-60 tabular-nums">{count[m]}</span>
           </button>
         ))}
       </div>
-      <div className="flex max-w-full flex-wrap items-center rounded-2xl border border-line bg-surface p-0.5" role="radiogroup" aria-label="Sprecher">
+      {/* Viele Stimmen: die Namen scrollen in einer Zeile, statt die Filterzeile umzubrechen. */}
+      <div className="flex h-7 min-w-0 max-w-full items-center rounded-full border border-line bg-surface p-0.5 sm:max-w-[40rem]">
+      <div className="scrollbar-none flex min-w-0 flex-nowrap items-center overflow-x-auto" role="radiogroup" aria-label="Sprecher">
         <button
           role="radio"
           aria-checked={!filter.speakerId}
           onClick={() => setFilter({ speakerId: null })}
-          className={`rounded-full px-3 py-1 text-xs font-medium ${!filter.speakerId ? "bg-surface-2 text-ink" : "text-ink-2 hover:text-ink"}`}
+          className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium ${!filter.speakerId ? "bg-surface-2 text-ink" : "text-ink-2 hover:text-ink"}`}
         >
           Alle Stimmen
         </button>
@@ -180,14 +182,16 @@ export function FilterBar({ s }: { s: Snapshot }) {
             role="radio"
             aria-checked={filter.speakerId === sp.id}
             onClick={() => setFilter({ speakerId: filter.speakerId === sp.id ? null : sp.id })}
-            className={`rounded-full px-3 py-1 text-xs font-medium ${filter.speakerId === sp.id ? "bg-surface-2" : "hover:bg-surface-2/60"}`}
+            className={`max-w-[10rem] shrink-0 truncate rounded-full px-3 py-1 text-xs font-medium ${filter.speakerId === sp.id ? "bg-surface-2" : "hover:bg-surface-2/60"}`}
             style={{ color: `var(--sp${sp.color % 4})` }}
+            title={speakerName(s, sp.id)}
           >
             {speakerName(s, sp.id)}
           </button>
         ))}
+      </div>
         <ReassignSpeakersButton s={s} />
-        <span className="relative">
+        <span className="relative shrink-0">
         <button
           onClick={() => useStore.getState().setOverlay("speakers")}
           className="rounded-full px-2 py-1 text-ink-3 hover:bg-surface-2 hover:text-ink"
@@ -199,14 +203,14 @@ export function FilterBar({ s }: { s: Snapshot }) {
         <Overlays id="speakers" align="left" />
         </span>
       </div>
-      <label className="ml-auto flex items-center gap-1.5 text-xs text-ink-3">
-        Sortieren
+      <label className="ml-auto flex shrink-0 items-center text-xs text-ink-3" title="Sortieren">
+        <span className="sr-only">Sortieren</span>
         <select
           value={sort}
           onChange={(e) => setSort(e.target.value as "time" | "critical")}
-          className="rounded-full border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink-2"
+          className="h-7 w-32 rounded-full xl:w-36 border border-line bg-surface px-2.5 text-xs font-medium text-ink-2"
         >
-          <option value="time">nach Zeit</option>
+          <option value="time">Nach Zeit</option>
           <option value="critical">Kritischste zuerst</option>
         </select>
       </label>
@@ -360,7 +364,7 @@ function ReassignSpeakersButton({ s }: { s: Snapshot }) {
     title={busy ? "Sprecher werden neu zugeordnet …" : "Sprecher anhand des bisherigen Gesprächs neu zuordnen"}
     aria-label="Sprecher neu zuordnen"
     aria-busy={busy}
-    className="rounded-full px-2 py-1 text-ink-3 hover:bg-surface-2 hover:text-ink disabled:opacity-50"
+    className="shrink-0 rounded-full px-2 py-1 text-ink-3 hover:bg-surface-2 hover:text-ink disabled:opacity-50"
     onClick={async () => {
       setBusy(true);
       try {

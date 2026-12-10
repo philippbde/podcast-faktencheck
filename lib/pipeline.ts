@@ -36,6 +36,8 @@ interface Runner {
   reviewRetryAt?: number;
   /** Für die Aktivitätsanzeige */
   analyzingSince?: number;
+  /** Läuft gerade ein Kontrolldurchgang? (Für die Fortschrittsanzeige) */
+  reviewingSince?: number;
   lastAudioAt?: number;
   timer?: ReturnType<typeof setInterval>;
 }
@@ -296,6 +298,7 @@ async function reviewNow(r: Runner, due: number): Promise<boolean> {
   if (!segs || !s) return false;
   const t0 = Date.now();
   r.analyzingSince = t0;
+  r.reviewingSince = t0;
   try {
     const { review: found, cost } = await reviewOutline(s, segs, signal);
     addClaudeCost(sid, "Kontrollgang", cost, { startedAt: t0 });
@@ -314,6 +317,7 @@ async function reviewNow(r: Runner, due: number): Promise<boolean> {
     return false;
   } finally {
     r.analyzingSince = undefined;
+    r.reviewingSince = undefined;
   }
 }
 
@@ -1441,7 +1445,7 @@ function refreshOverview(sid: string, final: boolean) {
 
 // ---------------------------------------------------------------- Einordnung der Gesprächsthemen
 
-interface AssessState { timer?: ReturnType<typeof setTimeout>; running?: string; last: Map<string, number>; failedBasis?: Map<string, string> }
+interface AssessState { timer?: ReturnType<typeof setTimeout>; timerFrom?: number; timerAt?: number; running?: string; last: Map<string, number>; failedBasis?: Map<string, string> }
 const assessing: Map<string, AssessState> = ((g as { __assessing?: Map<string, AssessState> }).__assessing ??= new Map());
 /** Sammelt Änderungen, bevor die Einordnung neu geschrieben wird. */
 const ASSESS_DELAY = 15_000;
@@ -1491,8 +1495,11 @@ function assessableTopics(s: Snapshot) {
 export function scheduleAssessments(sid: string, delay = ASSESS_DELAY) {
   const st = assessStateOf(sid);
   if (st.timer || st.running) return;
+  st.timerFrom = Date.now();
+  st.timerAt = st.timerFrom + delay;
   st.timer = setTimeout(() => {
     st.timer = undefined;
+    st.timerFrom = st.timerAt = undefined;
     void assessNext(sid);
   }, delay);
   st.timer.unref?.();
@@ -1627,6 +1634,74 @@ export function startResearch(sid: string, notes: string) {
 export function researchActivity() {
   const now = Date.now();
   return [...researches.entries()].map(([sid, r]) => ({ sid, title: getSnapshot(sid)?.session.title ?? "?", runningFor: Math.round((now - r.startedAt) / 1000) }));
+}
+
+// ---------------------------------------------------------------- Zeitplan für die Fortschrittskringel
+
+/** Wann sich die regelmäßig überarbeiteten Felder einer Folge als Nächstes aktualisieren. Zeiten in ms (Serveruhr). */
+export interface RefreshSchedule {
+  now: number;
+  /** Nächstes Gliederungsfenster (aktuelles Thema). null = gerade keins geplant */
+  outline: { running: boolean; from: number; at: number } | null;
+  /** Kontrolldurchgang, gemessen in Gesprächssekunden seit dem letzten */
+  review: { running: boolean; done: number; every: number; profile: boolean } | null;
+  /** Einordnungen: gesammelter Lauf, laufendes Thema und letzter Lauf je Thema (subjectKey) */
+  assess: { running: string | null; timerFrom: number | null; timerAt: number | null; last: Record<string, number>; gap: number; delay: number };
+}
+
+/** Klick auf den Kringel am aktuellen Thema: das Gehörte sofort gliedern, ohne aufs volle Fenster zu warten. */
+export function outlineNow(sid: string): { started: boolean; reason?: string } {
+  const r: Runner | undefined = runners.get(sid);
+  if (!r) return { started: false, reason: "Für diese Folge läuft gerade keine Gliederung." };
+  if (r.analyzingSince) return { started: false, reason: "Die Gliederung läuft gerade schon." };
+  if (!r.backlog.some((x) => x.end <= r.gate)) return { started: false, reason: "Seit der letzten Gliederung ist nichts Neues dazugekommen." };
+  r.lastAnalysis = 0;
+  r.retryAt = undefined;
+  void pump(r);
+  return { started: true };
+}
+
+export function refreshSchedule(sid: string): RefreshSchedule | null {
+  const s = getSnapshot(sid);
+  if (!s) return null;
+  const now = Date.now();
+  const r: Runner | undefined = runners.get(sid);
+  let outline: RefreshSchedule["outline"] = null;
+  let review: RefreshSchedule["review"] = null;
+  if (r && s.session.status === "running" && s.session.mode !== "complete") {
+    const reviewing = !!r.reviewingSince;
+    if (r.analyzingSince && !reviewing) outline = { running: true, from: r.analyzingSince, at: r.analyzingSince };
+    else if (!r.ended || r.backlog.length) {
+      const win = !s.topics.length ? FIRST_LISTENING_WINDOW : WINDOW[s.session.mode];
+      const ready = r.backlog.filter((x) => x.end <= r.gate);
+      const span = ready.length ? ready[ready.length - 1].end - ready[0].start : 0;
+      const staleAt = r.lastAnalysis + (s.session.mode === "live" ? 25_000 : 60_000);
+      let at = Math.min(staleAt, now + Math.max(0, win - span) * 1000);
+      if (r.retryAt && r.retryAt > now) at = r.retryAt;
+      outline = { running: false, from: Math.min(r.lastAnalysis, now), at: Math.max(at, now) };
+    }
+    const profile = !s.session.profile;
+    review = {
+      running: reviewing,
+      done: Math.max(0, (s.session.analyzedUntil ?? 0) - (s.session.reviewedUntil ?? 0)),
+      every: profile ? PROFILE_AFTER : s.session.throttle === "on" ? REVIEW_SPAN : REVIEW_EVERY,
+      profile,
+    };
+  }
+  const st = assessing.get(sid);
+  return {
+    now,
+    outline,
+    review,
+    assess: {
+      running: st?.running ?? null,
+      timerFrom: st?.timerFrom ?? null,
+      timerAt: st?.timerAt ?? null,
+      last: Object.fromEntries(st?.last ?? []),
+      gap: ASSESS_GAP,
+      delay: ASSESS_DELAY,
+    },
+  };
 }
 
 // ---------------------------------------------------------------- Statistiken für Nerds

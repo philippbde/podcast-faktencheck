@@ -35,7 +35,7 @@ npm run dev -- --hostname 127.0.0.1
 
 Öffne **http://localhost:3000/onboarding**. Die dauerhaft erreichbare Anleitung führt durch Zugänge, Prüfumfang, die erste Folge und das Lesen der Ergebnisse. Startseite und Einstellungen verlinken sie ebenfalls.
 
-Bei einer leeren Datenbank wird eine Demo angelegt. Ihre vorbereiteten Inhalte veranschaulichen die Oberfläche und sind keine aktuelle Faktenrecherche. Zum Ansehen werden keine API-Zugänge benötigt; eigene Folgen benötigen die folgenden Zugänge.
+Bei einer leeren Datenbank wird eine Demo angelegt: die komplett vorbereitete RONZHEIMER.-Folge mit lokal gespeichertem Ton, Transkript, Themen und Prüfergebnissen. Sie startet im Mitlauf-Modus: Ton abspielen, dann erscheinen Transkript und Aussagen mit der Wiedergabe. Zum Anhören und Ansehen werden keine API-Zugänge benötigt; eigene Folgen benötigen die folgenden Zugänge.
 
 ![Die Einstiegsanleitung führt durch Zugänge, Prüfumfang, die erste Folge und Ergebnisse](docs/images/onboarding.png)
 
@@ -69,7 +69,7 @@ Die App ist für **lokalen Einzelbenutzerbetrieb** ausgelegt und hat keine Benut
 - Sitzungen und Nutzungsdaten liegen in `data/app.db` (SQLite); Einstellungen und Schlüssel in `data/settings.json`. Diese Dateien sind von Git ausgeschlossen.
 - Audio wird an Deepgram übermittelt; Gesprächsinhalte werden für Gliederung und Recherche durch Claude verarbeitet. „Lokal betrieben“ bedeutet nicht „offline verarbeitet“.
 - KI-Urteile, Transkription und Sprecherzuordnung können Fehler enthalten. Quellen, Zeitbezug und Gesprächskontext selbst prüfen. „Ungeprüft“ ist kein Urteil; „unbelegt“ ist kein Beweis für Falschheit.
-- Die Demo enthält illustrative, vorbereitete Recherche. Sie eignet sich zum Kennenlernen, nicht als Quelle aktueller Sachinformationen.
+- Die Demo ist eine echte, vorab verarbeitete RONZHEIMER.-Folge mit lokal gespeichertem Ton. Die Prüfergebnisse stammen aus einem vorbereiteten Lauf und können veraltet sein; sie eignen sich zum Kennenlernen, nicht als Quelle aktueller Sachinformationen. Das Demo-Audio liegt unter `public/demo/`.
 
 ## Wenn etwas nicht klappt
 

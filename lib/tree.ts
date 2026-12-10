@@ -36,6 +36,11 @@ export function voiceOf(x: { speakerId: string; sourceSpeakerId?: string; manual
   return x.manualSpeakerId ?? x.sourceSpeakerId ?? x.speakerId;
 }
 
+/** Folge mit Player, deren Ansicht der Wiedergabe folgen kann: Episoden und die Demo mit Ton. */
+export function followsPlayer(s: Pick<Snapshot, "session">) {
+  return s.session.source === "episode" || (s.session.source === "demo" && !!(s.session.audioFile || s.session.audioUrl));
+}
+
 /** Applies a tree operation to a snapshot without mutating it. IDs stay stable. */
 export function applyOp(s: Snapshot, op: Op): Snapshot {
   switch (op.type) {

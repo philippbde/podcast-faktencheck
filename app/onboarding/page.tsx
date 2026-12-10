@@ -1,4 +1,6 @@
 import { ArrowLeft, ArrowRight, BookOpen, Headphones, KeyRound, SlidersHorizontal } from "lucide-react";
+import { getSnapshot } from "@/lib/db";
+import { DEMO_ID } from "@/lib/seed";
 import { getSettings } from "@/lib/settings";
 import { levelOf } from "@/lib/checklevels";
 
@@ -10,12 +12,24 @@ const card = "scroll-mt-6 rounded-2xl border border-line bg-surface p-5 sm:p-7";
 export default function OnboardingPage() {
   const settings = getSettings();
   const subscription = settings.useSubscription || (settings.useSubscriptionAux ?? settings.useSubscription);
+  const demo = getSnapshot(DEMO_ID);
   return (
     <main className="mx-auto max-w-3xl px-4 py-10 sm:px-6 sm:py-16">
       <a href="/" className="mb-8 inline-flex items-center gap-1.5 text-sm text-ink-2"><ArrowLeft size={14} /> Zur Startseite</a>
       <p className="text-xs font-semibold uppercase tracking-widest text-accent">Erste Schritte</p>
       <h1 className="mt-2 text-3xl font-semibold">Vom Podcast zur überprüfbaren Aussage.</h1>
       <p className="mt-3 text-ink-2">Die App transkribiert Audio, ordnet das Gespräch in Themen und recherchiert prüfbare Aussagen. Hier richtest du deine Zugänge ein und lernst den Ablauf kennen.</p>
+      {demo && (
+        <a href={`/session/${demo.session.id}`} className="mt-6 flex items-center gap-4 rounded-2xl bg-ink px-5 py-4 text-bg transition hover:opacity-95">
+          <span className="grid size-10 shrink-0 place-items-center rounded-full bg-bg/15"><Headphones size={18} /></span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-semibold">Ohne Zugänge starten: Demo anhören</span>
+            <span className="block truncate text-[13px] text-bg/70">{demo.session.title}</span>
+            <span className="mt-0.5 block text-[12px] text-bg/60">Ton starten – Transkript und Prüfergebnisse laufen mit, ohne Zugänge.</span>
+          </span>
+          <ArrowRight size={17} className="shrink-0" />
+        </a>
+      )}
       <nav aria-label="Schritte der Einrichtung" className="my-6 flex flex-wrap gap-2 text-sm">
         {["Zugänge", "Prüfumfang", "Erste Folge", "Ergebnisse"].map((label, i) => <a key={label} href={`#schritt-${i + 1}`} className="rounded-full border border-line px-3 py-1.5 hover:bg-surface-2">{i + 1}. {label}</a>)}
       </nav>
