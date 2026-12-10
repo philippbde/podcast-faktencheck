@@ -1,0 +1,15 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "duration_ms": 41230,
+  "duration_api_ms": 38110,
+  "num_turns": 5,
+  "result": "",
+  "total_cost_usd": 0.1834,
+  "usage": { "input_tokens": 1200, "output_tokens": 2100, "cache_read_input_tokens": 30000, "cache_creation_input_tokens": 8000, "server_tool_use": { "web_search_requests": 2 } },
+  "modelUsage": {
+    "claude-sonnet-5-5": { "inputTokens": 1200, "outputTokens": 2100, "cacheReadInputTokens": 30000, "cacheCreationInputTokens": 8000, "webSearchRequests": 2, "costUSD": 0.1512 },
+    "claude-haiku-5-5": { "inputTokens": 24000, "outputTokens": 900, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "webSearchRequests": 0, "costUSD": 0.0322 }
+  }
+}

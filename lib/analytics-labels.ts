@@ -1,0 +1,23 @@
+/** Anzeigenamen der Qualitätsereignisse (quality_events.kind). Ohne Server-Abhängigkeiten, auch für die Oberfläche. */
+export const QUALITY_LABELS: Record<string, string> = {
+  review_added: "Vom Kontrollgang nachgetragen",
+  review_moved: "Umgehängt",
+  review_merged: "Zusammengeführt",
+  review_removed: "Entfernt",
+  review_aside: "Gewichtung geändert",
+  claim_text: "Fakttext nachgeschärft",
+  user_claim: "Vom Nutzer nachgetragen",
+  user_note: "Einwände",
+  user_speaker: "Sprecher umgehängt",
+  user_merge_speakers: "Stimmen zusammengelegt",
+  user_unmerge_speaker: "Stimmen getrennt",
+  user_rename_speaker: "Sprecher umbenannt",
+  user_segment_kind: "Einspieler markiert",
+  user_focus: "Fokus gesetzt",
+  verdict: "Urteile",
+  recheck_started: "Neuprüfungen",
+  check_failed: "Prüf-Fehlschläge",
+  assessment: "Einordnungen",
+  outline_retry: "Gliederung wiederholt",
+  outline_invalid: "Gliederung ungültig",
+};

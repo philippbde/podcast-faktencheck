@@ -1,4 +1,5 @@
 import { getSettings } from "./settings";
+import { rememberRequest, requestInfoOf } from "./calltrace";
 
 /** Ein Rate-Limit aus den `anthropic-ratelimit-*`-Headern: Obergrenze pro Minute, Rest, Zeitpunkt des Auffüllens. */
 export interface Bucket {
@@ -54,6 +55,7 @@ function modelOf(body: unknown): string | null {
  * So entstehen keine zusätzlichen Anfragen.
  */
 export const recordingFetch: typeof fetch = async (input, init) => {
+  const t0 = Date.now();
   const res = await fetch(input, init);
   try {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -66,7 +68,16 @@ export const recordingFetch: typeof fetch = async (input, init) => {
       if (model && (requests || inputTokens || outputTokens)) {
         state.models.set(model, { model, at: Date.now(), requests, inputTokens, outputTokens });
       }
-      if (res.ok) state.creditEmptyAt = null;
+      if (res.ok) {
+        state.creditEmptyAt = null;
+        // Für das Aufrufprotokoll: Eckdaten der Anfrage (Modell, Aufwand, Größen) dem Verbrauch der Antwort zuordnen.
+        const info = requestInfoOf(init?.body);
+        if (info && (res.headers.get("content-type") ?? "").includes("application/json")) {
+          // Der Client liest den Körper ohnehin vollständig; hier wartet nur die Kopie darauf.
+          const j = (await res.clone().json().catch(() => null)) as { usage?: Parameters<typeof rememberRequest>[0] } | null;
+          if (j?.usage) rememberRequest(j.usage, { ...info, durationMs: Date.now() - t0 });
+        }
+      }
       else if (res.status === 429) state.rateLimitedAt = Date.now();
       else if (res.status === 400) {
         const text = await res.clone().text().catch(() => "");
