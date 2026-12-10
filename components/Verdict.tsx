@@ -32,7 +32,8 @@ export function VerdictBar({ st, className = "" }: { st: Stats; className?: stri
 }
 
 /** Kleine Zähler: ✕ 2  ⚠ 3  ✓ 5 */
-export function StatCounts({ st, className = "" }: { st: Stats; className?: string }) {
+/** `fixed`: alle Urteilsarten immer zeigen (null gedimmt), damit sich die Breite nicht ständig ändert. */
+export function StatCounts({ st, className = "", fixed = false }: { st: Stats; className?: string; fixed?: boolean }) {
   const items: [keyof typeof BUCKET_VAR, number, string, React.ReactNode][] = [
     ["bad", st.bad, "falsch", <X key="x" size={12} strokeWidth={3} />],
     ["warn", st.warn, "teilweise/irreführend", <TriangleAlert key="w" size={12} strokeWidth={2.5} />],
@@ -44,10 +45,10 @@ export function StatCounts({ st, className = "" }: { st: Stats; className?: stri
   return (
     <div className={`flex items-center gap-2.5 flex-wrap text-xs font-medium tabular-nums ${className}`}>
       {items.map(([k, n, label, icon]) =>
-        n > 0 ? (
-          <span key={k} className="inline-flex items-center gap-0.5" style={{ color: BUCKET_VAR[k] }} title={`${n} ${label}`} aria-label={`${n} ${label}`}>
+        n > 0 || (fixed && k !== "notCheckable") ? (
+          <span key={k} className={`inline-flex items-center gap-0.5 ${n ? "" : "opacity-35"}`} style={{ color: BUCKET_VAR[k] }} title={`${n} ${label}`} aria-label={`${n} ${label}`}>
             {icon}
-            {n}
+            <span className={fixed ? "min-w-[2ch]" : ""}>{n}</span>
           </span>
         ) : null,
       )}

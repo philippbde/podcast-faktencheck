@@ -13,7 +13,7 @@ Lokale Webapp (nur ein Nutzer, localhost:3000): Podcasts live (Browser-Tab-Audio
 - Node liegt unter `~/.local/node`: `export PATH="$HOME/.local/node/bin:$PATH"`
 - Dev-Server (Port 3000) startet der Nutzer selbst mit der App `~/Applications/Faktencheck.app` (öffnet auch den Browser). Beenden der App stoppt den Server. Dahinter steckt der launchd-Dienst `de.faktencheck.devserver` (Plist in `~/Library/Application Support/Faktencheck/`, kein Autostart beim Login, Neustart nach Absturz). Log `~/Library/Logs/podcast-faktencheck.log`. Der Dienst läuft `next start` (Produktions-Build, kein HMR): Codeänderungen erst nach `npm run build` und Neustart sichtbar. Neustart bei laufendem Dienst: `launchctl kickstart -k gui/$(id -u)/de.faktencheck.devserver`. Nie selbst aus einer Sitzung starten, denn T3 beendet solche Prozesse beim Schließen der Sitzung. Läuft der Dienst nicht, den Nutzer bitten, die App zu öffnen. Typprüfung: `npx tsc --noEmit`
 - Daten: SQLite über `node:sqlite` in `data/app.db`. Schemaänderungen gehören in `migrate()` in `lib/db.ts` (läuft einmal pro Modul-Load, weil der DB-Handle auf `globalThis` gecacht wird).
-- Die Demo-Folge (`lib/seed.ts`) ist für UI-Tests da und kann zurückgesetzt werden. Testfolgen danach wieder löschen.
+- Die Demo-Folge (`lib/seed.ts` + `lib/demo-episode.json`) ist die vorbereitete RONZHEIMER.-Folge mit lokalem Ton unter `public/demo/`. Sie startet im Mitlauf-Modus (`mode: "follow"`) und öffnet standardmäßig die Live-Ansicht; der Player folgt der Wiedergabe. Sie lässt sich ohne API-Zugänge abspielen und über den Knopf in der Kopfleiste zurücksetzen.
 
 ## Architektur (Kern)
 - `lib/deepgram.ts`: Transkription mit Sprechererkennung (live per WebSocket, Episoden vorab)

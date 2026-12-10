@@ -4,14 +4,15 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import type { Op, Snapshot } from "@/lib/types";
 import { effectiveView, useStore, type View } from "@/lib/store";
-import { singleTopic } from "@/lib/tree";
+import { followsPlayer, singleTopic } from "@/lib/tree";
 import { connectSessionEvents } from "@/lib/session-events";
 import { paths, resolvePath, resolvePendingTransition, restoreScroll, siblingsOf, useGo, useLevel, type Level } from "@/lib/nav";
 import { Breadcrumb, CommandPalette, FilterBar, Notices, PaletteHint } from "./Chrome";
 import { TranscriptPanel } from "./TranscriptPanel";
-import { SessionRuntime } from "./Runtime";
+import { LiveControls, SessionRuntime, SessionStatus } from "./Runtime";
 import { ActivityButton, Overlays } from "./Overlays";
 import { NerdStats } from "./NerdStats";
+import { ReviewRing } from "./RefreshRing";
 
 export function SessionShell({ sessionId, children }: { sessionId: string; children: React.ReactNode }) {
   const { snap, setSnapshot, apply, view, notify, transcriptOpen, toggleTranscript, setPalette, paletteOpen, mergedInto, setConnected, connected } = useStore();
@@ -222,11 +223,13 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
           <div className="h-5 w-px bg-line" />
           <div className="min-w-0 flex-1">
             <div className="truncate text-[13px] font-medium">{snap.session.title}</div>
-            <div className="flex items-center gap-1.5 text-[11px] text-ink-3">
+            <div className="flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-[11px] text-ink-3">
               <span className={`size-1.5 rounded-full ${connected ? "bg-ok" : "bg-bad"}`} />
               {isDemo
-                ? "Demo-Daten · Urteile von Hand angelegt, nicht live geprüft"
+                ? "Demo · vorbereitete Analyse, nicht in dieser Sitzung geprüft"
                 : { running: snap.session.source === "live" ? "Live" : "Wird verarbeitet", done: "Abgeschlossen", error: "Abgebrochen", idle: "Bereit" }[snap.session.status]}
+              {!isDemo && <ReviewRing sid={snap.session.id} active={snap.session.status === "running"} />}
+              {!isDemo && <SessionStatus s={snap} />}
             </div>
           </div>
           <ViewToggle s={snap} />
@@ -234,28 +237,16 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
           <ActivityButton />
           <PaletteHint />
           {isDemo && (
-            <>
-              <button
-                onClick={async () => {
-                  await fetch(`/api/sessions/${sessionId}/simulate`, { method: "POST" });
-                  notify("Live-Simulation läuft: In den nächsten 11 Sekunden kommen neue Aussagen, Prüfungen und Umbauten.");
-                }}
-                className="hidden items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink-2 hover:border-accent hover:text-accent md:flex"
-                title="Spielt Live-Ereignisse ab (neue Aussage, Prüfergebnis, Umbenennung, Zusammenlegung)"
-              >
-                <Sparkles size={13} /> Live simulieren
-              </button>
-              <button
-                onClick={async () => {
-                  await fetch(`/api/sessions/${sessionId}/reset`, { method: "POST" });
-                  window.location.href = paths.session(sessionId);
-                }}
-                className="hidden rounded-full p-2 text-ink-3 hover:bg-surface-2 hover:text-ink md:block"
-                title="Demo zurücksetzen"
-              >
-                <RotateCcw size={14} />
-              </button>
-            </>
+            <button
+              onClick={async () => {
+                await fetch(`/api/sessions/${sessionId}/reset`, { method: "POST" });
+                window.location.href = paths.session(sessionId);
+              }}
+              className="hidden rounded-full p-2 text-ink-3 hover:bg-surface-2 hover:text-ink md:block"
+              title="Demo zurücksetzen"
+            >
+              <RotateCcw size={14} />
+            </button>
           )}
           <ExportMenu id={sessionId} canDelete={!isDemo} />
           <button
@@ -266,16 +257,19 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
             {transcriptOpen ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
           </button>
         </div>
-        <div className="mx-auto flex max-w-[1600px] flex-col gap-2 px-4 pb-2.5 sm:px-6 2xl:flex-row 2xl:items-center">
-          <div className="flex min-w-0 flex-1 items-center gap-1">
-            {up && (
-              <button onClick={() => go(up, "out")} className="rounded-md p-1 text-ink-3 hover:bg-surface-2 hover:text-ink" title="Eine Ebene hoch (Esc)">
-                <ArrowLeft size={16} />
-              </button>
-            )}
-            <Breadcrumb s={snap} />
-          </div>
-          {!(level.kind === "session" && effectiveView(snap, view) === "overview") && <FilterBar s={snap} />}
+        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-x-3 gap-y-2 px-4 pb-2.5 empty:hidden sm:px-6 md:flex-nowrap">
+          {level.kind !== "session" && (
+            <div className="flex min-w-0 max-w-[40%] shrink items-center gap-1">
+              {up && (
+                <button onClick={() => go(up, "out")} className="rounded-md p-1 text-ink-3 hover:bg-surface-2 hover:text-ink" title="Eine Ebene hoch (Esc)">
+                  <ArrowLeft size={16} />
+                </button>
+              )}
+              <Breadcrumb s={snap} />
+            </div>
+          )}
+          {!(level.kind === "session" && effectiveView(snap, view) === "overview") && <div className="min-w-0 flex-1"><FilterBar s={snap} /></div>}
+          <LiveControls s={snap} />
         </div>
         <SessionRuntime s={snap} />
       </div>
@@ -408,7 +402,7 @@ function ViewToggle({ s }: { s: Snapshot }) {
   const cur = effectiveView(s, view);
   const pick = (v: View) => {
     setView(v);
-    if (v === "live" && s.session.source === "episode") useStore.getState().toggleTranscript(true);
+    if (v === "live" && followsPlayer(s)) useStore.getState().toggleTranscript(true);
     if (level.kind !== "session") go(paths.session(s.session.id), "out");
     else window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -429,7 +423,7 @@ function ViewToggle({ s }: { s: Snapshot }) {
           aria-label={label}
           onClick={() => pick(v)}
           className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 transition ${cur === v ? "bg-ink text-bg" : "text-ink-2 hover:text-ink"}`}
-          title={v === "overview" ? "Zusammenfassung, Erkenntnisse und Prüfergebnisse der ganzen Folge" : v === "live" ? s.session.source === "episode" ? "Transkript und Aussagen folgen der Wiedergabeposition" : "Aktuelles Thema und Live-Ticker oben auf der Folgenseite" : "Nur die Themen zum Durchstöbern"}
+          title={v === "overview" ? "Zusammenfassung, Erkenntnisse und Prüfergebnisse der ganzen Folge" : v === "live" ? followsPlayer(s) ? "Transkript und Aussagen folgen der Wiedergabeposition" : "Aktuelles Thema und Live-Ticker oben auf der Folgenseite" : "Nur die Themen zum Durchstöbern"}
         >
           {v === "live" && running && cur !== "live" ? <span className="size-1.5 animate-pulse rounded-full bg-bad" /> : icon}
           <span className="hidden sm:inline">{label}</span>

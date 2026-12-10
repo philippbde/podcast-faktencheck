@@ -18,6 +18,7 @@ import {
   subjectKey,
   findingOf,
   firstStart,
+  followsPlayer,
   hasResult,
   fmtTime,
   matches,
@@ -37,6 +38,7 @@ import { Relevance, StatCounts, VerdictBadge, VerdictBar, verdictColor } from ".
 import { requestCheck } from "./Runtime";
 import { CheckLevelPicker } from "./CheckLevel";
 import { Overview } from "./Overview";
+import { RefreshRing, pollSchedule, useSchedule } from "./RefreshRing";
 
 function useSessionId() {
   return useParams<{ id: string }>().id;
@@ -305,7 +307,7 @@ export function SessionLevel({ s }: { s: Snapshot }) {
   if (sort === "critical") topics.sort((a, b) => statsSeverity(stats(b.claims.map((c) => c.verdict))) - statsSeverity(stats(a.claims.map((c) => c.verdict))));
   else topics.sort((a, b) => firstStart(a.claims) - firstStart(b.claims));
   if (effectiveView(s, view) === "overview") return <Overview s={s} />;
-  if (s.session.source === "episode" && effectiveView(s, view) === "live") {
+  if (followsPlayer(s) && effectiveView(s, view) === "live") {
     return <ConversationTicker s={s} playback />;
   }
   return (
@@ -367,8 +369,7 @@ export function TopicLevel({ s }: { s: Snapshot }) {
   return (
     <>
       <LevelHeader id={topic.id} kicker="Themenbereich" title={topic.title} summary={context?.text || topic.summary} claims={claimsOfTopic(s, topic.id)} />
-      <TopicCheck s={s} topicId={topic.id} members={claimsOfTopic(s, topic.id).filter(c => matches(c, filter))} />
-      <DetailControl key={topic.id} s={s} topicId={topic.id} />
+      <TopicActions key={topic.id} s={s} topicId={topic.id} members={claimsOfTopic(s, topic.id).filter(c => matches(c, filter))} />
       <HistoricalReviews reviews={topic.historicalReviews} />
       <SectionTitle count={aspects.length}>Unterthemen</SectionTitle>
       <div className={grid}>
@@ -453,8 +454,8 @@ function HistoricalReviews({ reviews }: { reviews?: TopicReview[] }) {
   </details>);
 }
 
-function TopicCheck({ s, topicId, members, subject, through }: {
-  s: Snapshot; topicId: string; members: Claim[]; subject?: ConversationSubject; through?: number;
+function TopicCheck({ s, topicId, members, subject, through, grouped = false }: {
+  s: Snapshot; topicId: string; members: Claim[]; subject?: ConversationSubject; through?: number; grouped?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const notify = useStore(x => x.notify);
@@ -474,19 +475,38 @@ function TopicCheck({ s, topicId, members, subject, through }: {
       notify(error instanceof Error ? error.message : "Themenprüfung fehlgeschlagen.");
     } finally { setBusy(false); }
   }
-  return <button type="button" disabled={busy || open.length === 0} onClick={() => void check()} className="shrink-0 rounded-full border border-accent/40 bg-surface px-3 py-1 text-xs font-medium text-accent disabled:opacity-50">
-    {busy ? "Wird vorgemerkt …" : `Thema prüfen (${open.length})`}
+  return <button type="button" disabled={busy || open.length === 0} onClick={() => void check()} title={open.length ? `Die ${open.length} offenen Aussagen dieses Themas gemeinsam prüfen` : "Alle Aussagen sind schon in Prüfung oder geprüft"}
+    className={grouped ? GROUP_BTN + " text-accent" : "shrink-0 rounded-full border border-accent/40 bg-surface px-3 py-1 text-xs font-medium text-accent disabled:opacity-50"}>
+    {busy ? <RefreshCw size={12} className="animate-spin" /> : <Search size={12} />}
+    Thema prüfen{" "}<span className="-ml-1 inline-block min-w-[3.5ch] text-left tabular-nums">({open.length})</span>
   </button>;
 }
 
+/** Ein Knopf innerhalb einer Knopfgruppe (`ActionGroup`). */
+const GROUP_BTN = "inline-flex h-full shrink-0 items-center gap-1.5 whitespace-nowrap px-3 text-xs font-medium hover:bg-surface-2 disabled:opacity-50 disabled:hover:bg-transparent";
+
+/** Zusammengehörige Bedienknöpfe als eine Leiste. */
+function ActionGroup({ children }: { children: React.ReactNode }) {
+  return <div role="group" aria-label="Bearbeiten" className="inline-flex h-7 shrink-0 items-stretch divide-x divide-line overflow-hidden rounded-full border border-line bg-surface empty:hidden">{children}</div>;
+}
+
 /** Auf Wunsch genauer gliedern: ein Bereich oder die ganze Folge, optional mit eigener Vorgabe. */
-export function DetailControl({ s, topicId, aspectId, through }: { s: Snapshot; topicId?: string; aspectId?: string; through?: number }) {
+export function DetailControl({ className = "mb-3", ...p }: DetailProps & { className?: string }) {
+  const { button, panel } = useDetailControl(p);
+  if (!button) return null;
+  return <div className={className}>{button}{panel}</div>;
+}
+
+type DetailProps = { s: Snapshot; topicId?: string; aspectId?: string; through?: number; grouped?: boolean; short?: boolean };
+
+/** Knopf und aufklappbares Feld getrennt, damit der Knopf in einer Leiste stehen und das Feld darunter die volle Breite nutzen kann. */
+function useDetailControl({ s, topicId, aspectId, through, grouped = false, short = false }: DetailProps): { button: React.ReactNode; panel: React.ReactNode } {
   const [open, setOpen] = useState(false);
   const [wish, setWish] = useState("");
   const [mode, setMode] = useState<"finer" | "tidy" | "review">("finer");
   const [busy, setBusy] = useState<"finer" | "tidy" | "review" | null>(null);
   const notify = useStore(x => x.notify);
-  if (s.session.source === "demo" || !s.claims.length) return null;
+  if (s.session.source === "demo" || !s.claims.length) return { button: null, panel: null };
   const whole = !topicId && !aspectId;
   const unreviewed = Math.max(0, s.session.analyzedUntil - (s.session.reviewedUntil ?? 0));
   const reviewSpan = unreviewed >= 30 ? unreviewed : s.session.analyzedUntil;
@@ -516,27 +536,28 @@ export function DetailControl({ s, topicId, aspectId, through }: { s: Snapshot; 
     } finally { setBusy(null); }
   }
 
-  return (
-    <div className="mb-3">
-      <button type="button" disabled={!!busy} aria-expanded={open} onClick={() => setOpen(!open)} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1 text-xs font-medium text-ink-2 hover:border-accent hover:text-accent disabled:opacity-60">
+  const button = (
+      <button type="button" disabled={!!busy} aria-expanded={open} aria-busy={!!busy} title={busy ? (busy === "tidy" ? "Führe zusammen …" : busy === "review" ? "Kontrollgang läuft …" : "Gliedere genauer …") : whole ? "Gliederung der ganzen Folge überarbeiten" : undefined} onClick={() => setOpen(!open)} className={grouped ? `${GROUP_BTN} ${open ? "bg-surface-2 text-ink" : "text-ink-2"}` : "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-line bg-surface px-3 text-xs font-medium text-ink-2 hover:border-ink-3 hover:text-ink disabled:opacity-60"}>
         {busy ? <RefreshCw size={12} className="animate-spin" /> : <Sparkles size={12} />}
-        {busy ? (busy === "tidy" ? "Führe zusammen …" : busy === "review" ? "Kontrollgang läuft …" : "Gliedere genauer …") : whole ? "Gliederung der Folge überarbeiten" : "Gliederung überarbeiten"}
+        {whole && !short ? "Gliederung der Folge überarbeiten" : "Gliederung überarbeiten"}
+        {grouped && <ChevronDown size={12} className={open ? "rotate-180" : ""} />}
       </button>
-      {open && (
-        <div className="mt-2 flex flex-wrap gap-1.5" role="radiogroup" aria-label="Wie überarbeiten?">
+  );
+  const panel = open && (
+    <div className={grouped ? "mt-2 rounded-xl border border-line bg-surface-2/50 p-2.5" : ""}>
+        <div className={`${grouped ? "" : "mt-2 "}flex flex-wrap gap-1.5`} role="radiogroup" aria-label="Wie überarbeiten?">
           {([["finer", "Genauer gliedern", "Feinere Unterthemen, übergangene Einzelheiten nachtragen"], ["tidy", "Zusammenführen", "Was dasselbe Thema ist, zusammenlegen; nur echte Themensprünge bleiben getrennt"], ...(whole ? [["review", "Kontrollgang", "Wie der automatische Kontrolldurchgang, nur sofort: umhängen, Dubletten, Übergangenes, Zusammengehöriges"]] as const : [])] as const).map(([m, label, hint]) => (
             <button key={m} type="button" role="radio" aria-checked={mode === m} title={hint} onClick={() => setMode(m)} className={`rounded-full border px-3 py-1 text-xs font-medium ${mode === m ? "border-ink bg-ink text-bg" : "border-line bg-surface text-ink-2 hover:text-ink"}`}>
               {label}
             </button>
           ))}
         </div>
-      )}
-      {open && mode === "review" && (
+      {mode === "review" && (
         <form className="mt-2" onSubmit={(e) => { e.preventDefault(); void run(); }}>
           <button type="submit" className="rounded-full bg-ink px-3.5 py-1.5 text-[13px] font-medium text-bg">Kontrollgang starten</button>
         </form>
       )}
-      {open && mode !== "review" && (
+      {mode !== "review" && (
         <form className="mt-2 flex flex-col gap-2 sm:flex-row" onSubmit={(e) => { e.preventDefault(); void run(); }}>
           <input
             autoFocus
@@ -549,9 +570,25 @@ export function DetailControl({ s, topicId, aspectId, through }: { s: Snapshot; 
           <button type="submit" className="rounded-full bg-ink px-3.5 py-1.5 text-[13px] font-medium text-bg">Los</button>
         </form>
       )}
-      {open && <p className="mt-1 text-xs text-ink-3">{mode === "review" ? `${unreviewed >= 30 ? `Kontrolliert die noch nicht geprüften ${Math.round(unreviewed / 60) || 1} Minuten` : "Alles ist schon kontrolliert, deshalb geht er das ganze Gespräch noch einmal durch"}, über den API-Key etwa ${cents} Cent.` : mode === "tidy" ? "Geht die Gliederung einmal durch, über den API-Key etwa 5 Cent." : whole ? `Geht das ganze Gespräch noch einmal durch, über den API-Key etwa ${cents} Cent.` : "Geht das Gespräch zu diesem Bereich noch einmal durch."}</p>}
+      <p className="mt-1 text-xs text-ink-3">{mode === "review" ? `${unreviewed >= 30 ? `Kontrolliert die noch nicht geprüften ${Math.round(unreviewed / 60) || 1} Minuten` : "Alles ist schon kontrolliert, deshalb geht er das ganze Gespräch noch einmal durch"}, über den API-Key etwa ${cents} Cent.` : mode === "tidy" ? "Geht die Gliederung einmal durch, über den API-Key etwa 5 Cent." : whole ? `Geht das ganze Gespräch noch einmal durch, über den API-Key etwa ${cents} Cent.` : "Geht das Gespräch zu diesem Bereich noch einmal durch."}</p>
     </div>
   );
+  return { button, panel };
+}
+
+/** Bedienleiste eines Themas: Gliederung überarbeiten und Thema prüfen nebeneinander, das Auswahlfeld darunter. */
+function useTopicActions({ s, topicId, aspectId, members, subject, through }: { s: Snapshot; topicId: string; aspectId?: string; members: Claim[]; subject?: ConversationSubject; through?: number }) {
+  const detail = useDetailControl({ s, through, grouped: true, ...(aspectId ? { aspectId } : { topicId }) });
+  const bar = <ActionGroup>
+    {detail.button}
+    <TopicCheck s={s} topicId={topicId} subject={subject} members={members} through={through} grouped />
+  </ActionGroup>;
+  return { bar, panel: detail.panel };
+}
+
+function TopicActions(p: { s: Snapshot; topicId: string; members: Claim[] }) {
+  const { bar, panel } = useTopicActions(p);
+  return <div className="mb-3"><div className="flex justify-end">{bar}</div>{panel}</div>;
 }
 
 function ConversationTopicFromClaims({ s, members }: { s: Snapshot; members: Claim[] }) {
@@ -611,7 +648,7 @@ function SupportMeter({ v }: { v: Support }) {
     <span className="flex w-28 shrink-0 gap-[2px]" aria-hidden>
       {[1, 2, 3, 4].map(i => <span key={i} className="h-2 flex-1 first:rounded-l-full last:rounded-r-full" style={{ background: i <= level ? color : "var(--line)" }} />)}
     </span>
-    <span className="font-semibold" style={{ color }}>{label}</span>
+    <span className="inline-block min-w-[8.5rem] font-semibold" style={{ color }}>{label}</span>
   </span>;
 }
 
@@ -640,6 +677,19 @@ function Assessment({ s, card, through }: { s: Snapshot; card: ConversationTopic
   const keyClaims = a ? a.keyClaimIds.map(id => s.claims.find(c => c.id === id)).filter((c): c is Claim => !!c) : [];
   const brokenKey = keyClaims.filter(c => c.verdict === "false" || c.verdict === "misleading");
   const canRun = s.session.source !== "demo" && members.length >= 2;
+  const sch = useSchedule(s.session.id, canRun)?.assess;
+  const key = subjectKey(card);
+  // Nächste automatische Einordnung: gesammelt (15 s), je Thema höchstens alle drei Minuten.
+  let ring: { running: boolean; from?: number; at?: number } | null = null;
+  if (sch && canRun) {
+    if (sch.running === key) ring = { running: true };
+    else if (assessmentStale(a, members) && !members.some(c => c.verdict === "pending") && !(s.session.throttle === "on" && s.session.status === "running" && a)) {
+      const last = sch.last[key];
+      const gapAt = last !== undefined ? last + sch.gap : 0;
+      const at = Math.max(sch.timerAt ?? 0, gapAt);
+      if (at) ring = { running: false, from: gapAt >= (sch.timerAt ?? 0) && last !== undefined ? last : sch.timerFrom ?? at - sch.delay, at };
+    }
+  }
 
   async function run() {
     setBusy(true);
@@ -652,23 +702,23 @@ function Assessment({ s, card, through }: { s: Snapshot; card: ConversationTopic
       if (!response.ok) throw new Error(result.error || "Die Einordnung ist fehlgeschlagen.");
     } catch (error) {
       notify(error instanceof Error ? error.message : "Die Einordnung ist fehlgeschlagen.");
-    } finally { setBusy(false); }
+    } finally { setBusy(false); pollSchedule(s.session.id); }
   }
 
-  return <section className="mt-3 rounded-xl border border-accent/30 bg-surface-2/50 px-3 py-2" aria-label="Einordnung des Beitrags">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="text-xs font-semibold text-ink-2">{a?.kind === "report" ? "Kernaussage der Meldung" : "These des Beitrags"}{a?.who ? <span className="font-normal text-ink-3"> · {a.who}</span> : null}</h3>
-      {canRun && <button type="button" disabled={busy} onClick={() => void run()} className="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] text-ink-2 hover:border-accent hover:text-accent disabled:opacity-60">
-        <RefreshCw size={11} className={busy ? "animate-spin" : ""} />{busy ? "Ordnet ein …" : a ? "Neu einordnen" : "Jetzt einordnen"}
+  return <section className="flow-root min-w-0 rounded-xl border border-accent/30 bg-surface-2/50 px-3 py-2" aria-label="Einordnung des Beitrags">
+    {canRun && <span className="float-right ml-2 flex items-center gap-2">
+      {ring && <RefreshRing what={a?.kind === "report" ? "Die Kernaussage" : "Die These"} running={ring.running || busy} from={ring.from} at={ring.at} onRefresh={run} />}
+      {!ring && <button type="button" disabled={busy} aria-busy={busy} onClick={() => void run()} className="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] text-ink-2 hover:border-accent hover:text-accent disabled:opacity-60">
+        <RefreshCw size={11} className={busy ? "animate-spin" : ""} />{a ? "Neu einordnen" : "Jetzt einordnen"}
       </button>}
-    </div>
+    </span>}
     {a ? <>
-      <p className="mt-1 text-sm font-medium leading-snug text-pretty">{a.thesis}</p>
-      <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-1.5 text-xs">
-        <span className="flex items-center gap-2 whitespace-nowrap" title={factsLine(members)}>
+      <Clamp lines={3} className="text-sm font-medium leading-snug text-pretty"><h3 className="mr-1.5 inline text-xs font-semibold text-ink-2">{a?.kind === "report" ? "Kernaussage der Meldung" : "These des Beitrags"}{a?.who ? <span className="font-normal text-ink-3"> · {a.who}</span> : null}{a ? ":" : ""}</h3>{a.thesis}</Clamp>
+      <div className="clear-both mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1" title={factsLine(members)}>
           <span className="text-ink-3">Fakten</span>
           <VerdictBar st={stats(members.map(c => c.verdict))} className="!h-2 !w-28 shrink-0" />
-          <StatCounts st={stats(members.map(c => c.verdict))} className="!flex-nowrap" />
+          <StatCounts fixed st={stats(members.map(c => c.verdict))} className="!flex-nowrap" />
         </span>
         <span className="flex items-center gap-2 whitespace-nowrap">
           <span className="text-ink-3">These</span>
@@ -682,9 +732,48 @@ function Assessment({ s, card, through }: { s: Snapshot; card: ConversationTopic
         {!!a.points?.length && <ol className="mt-1 list-decimal space-y-0.5 pl-5 marker:text-ink-3">{a.points.map((x, i) => <li key={i}>{x}</li>)}</ol>}
         {a.thesisNote && <p className="mt-1">{a.thesisNote}</p>}
       </details>}
-      {stale && <p className="mt-1 text-[11px] text-ink-3">Seitdem gibt es neue Aussagen oder Prüfergebnisse{s.session.status === "running" ? ", die Einordnung wird gleich aktualisiert" : ""}.</p>}
-    </> : <p className="mt-1 text-xs text-ink-3">{busy ? "Die Einordnung wird geschrieben …" : members.length < 2 ? "Die Einordnung erscheint, sobald mindestens zwei Aussagen zum Thema erfasst sind." : s.session.status === "running" ? "Die Einordnung wird gleich geschrieben." : "Noch keine Einordnung – „Jetzt einordnen“ schreibt sie."}</p>}
+      {stale && !ring && s.session.status !== "running" && <p className="mt-1 text-[11px] text-ink-3">Seitdem gibt es neue Aussagen oder Prüfergebnisse.</p>}
+    </> : <p className="text-xs text-ink-3"><h3 className="mr-1.5 inline text-xs font-semibold text-ink-2">These des Beitrags:</h3> {busy ? "Die Einordnung wird geschrieben …" : members.length < 2 ? "Die Einordnung erscheint, sobald mindestens zwei Aussagen zum Thema erfasst sind." : s.session.status === "running" ? "Die Einordnung wird gleich geschrieben." : "Noch keine Einordnung – „Jetzt einordnen“ schreibt sie."}</p>}
   </section>;
+}
+
+/** Wann das nächste Gliederungsfenster das aktuelle Thema fortschreibt. */
+function OutlineRing({ s }: { s: Snapshot }) {
+  const live = s.session.status === "running" && s.session.source !== "demo";
+  const sch = useSchedule(s.session.id, live)?.outline;
+  if (!sch) return null;
+  return <RefreshRing what="Das aktuelle Thema" running={sch.running} from={sch.from} at={sch.at} onRefresh={async () => {
+    const res = await fetch(`/api/sessions/${s.session.id}/schedule`, { method: "POST" });
+    const p = await res.json().catch(() => ({}));
+    pollSchedule(s.session.id);
+    if (!res.ok) throw new Error(p.error || "Die Gliederung ließ sich nicht anstoßen.");
+  }} />;
+}
+
+/**
+ * Text auf wenige Zeilen begrenzt, damit Karten nicht mit jedem Update wachsen und schrumpfen.
+ * Ein Klick klappt den ganzen Text auf und wieder zu.
+ */
+function Clamp({ lines, className = "", children }: { lines: number; className?: string; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [over, setOver] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const check = () => setOver(el.scrollHeight > el.clientHeight + 1);
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [children, open]);
+  return <div
+    ref={ref}
+    className={`${className} ${over || open ? "cursor-pointer" : ""}`}
+    style={open ? undefined : { display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: lines, overflow: "hidden" }}
+    title={over && !open ? "Klicken für den ganzen Text" : undefined}
+    onClick={() => (over || open) && setOpen(!open)}
+  >{children}</div>;
 }
 
 const tickerAnchor = (card: ConversationTopic) => "ticker-" + encodeURIComponent(subjectKey(card));
@@ -695,22 +784,27 @@ function ConversationTopicCard({ s, card, through, pinned = false }: { s: Snapsh
   const done = main.filter(hasResult).length;
   const pending = main.filter(c => c.verdict === "pending").length;
   const link = card.researchGroup ? paths.aspect(s.session.id, card.ownerId) : paths.topic(s.session.id, card.topicId);
+  const { bar, panel } = useTopicActions({ s, topicId: card.topicId, aspectId: card.researchGroup ? card.ownerId : undefined, members: card.members, subject: card, through });
   return <article id={tickerAnchor(card)} className="scroll-mt-[calc(var(--hdr,110px)+180px)] rounded-xl border border-line bg-surface">
-    <div className={pinned ? "sticky top-[var(--hdr,110px)] z-20 max-h-[45dvh] overflow-y-auto rounded-t-xl border-b border-line bg-surface p-4 shadow-sm" : "border-b border-line p-4"}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          {pinned && <p className="text-xs text-ink-3">Aktuell im Gespräch</p>}
+    <div className={pinned ? "@container sticky top-[var(--hdr,110px)] z-20 max-h-[45dvh] overflow-y-auto rounded-t-xl border-b border-line bg-surface px-4 py-3 shadow-sm" : "@container border-b border-line px-4 py-3"}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          {pinned && <p className="flex items-center gap-2 text-xs text-ink-3">Aktuell im Gespräch <OutlineRing s={s} /></p>}
           <Link href={link} className="text-base font-semibold hover:underline">{card.title}</Link>
         </div>
-        <TopicCheck s={s} topicId={card.topicId} subject={card} members={card.members} through={through} />
+        <div className="flex flex-col items-end gap-1">
+          {bar}
+          <span className="text-[11px] text-ink-3 tabular-nums" title={`${done} von ${main.length} Aussagen geprüft, ${pending} in Prüfung, ${main.filter(isOpenClaim).length} offen`}>{done}/{main.length} geprüft · {pending} in Prüfung · {main.filter(isOpenClaim).length} offen</span>
+        </div>
       </div>
-      <div className="mt-2">
-        <DetailControl s={s} through={through} {...(card.researchGroup ? { aspectId: card.ownerId } : { topicId: card.topicId })} />
+      {panel}
+      <div className="mt-2 grid items-start gap-x-4 gap-y-2 @min-[760px]:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+        <div>
+          <h3 className="text-xs font-semibold text-ink-2">Kontext aus dem Gespräch</h3>
+          <Clamp lines={pinned ? 3 : 4} className="text-sm leading-snug text-ink-2">{card.context || "Für diesen Gesprächsgegenstand liegt noch keine Beschreibung vor."}</Clamp>
+        </div>
+        <Assessment s={s} card={card} through={through} />
       </div>
-      <h3 className="mt-2 text-xs font-semibold text-ink-2">Kontext aus dem Gespräch</h3>
-      <p className="text-sm text-ink-2">{card.context || "Für diesen Gesprächsgegenstand liegt noch keine Beschreibung vor."}</p>
-      <Assessment s={s} card={card} through={through} />
-      <p className="mt-2 text-xs text-ink-3">{done} von {main.length} Aussagen geprüft · {pending} in Prüfung · {main.filter(isOpenClaim).length} offen</p>
     </div>
     <div className="p-4"><ClaimRows s={s} members={card.members} centralId={card.central?.id} keyIds={assessmentOf(s, card)?.keyClaimIds} through={through} /></div>
   </article>;
@@ -941,9 +1035,8 @@ function TickerFilter() {
   const essential = useStore((x) => x.essentialFactsOnly);
   const setEssential = useStore((x) => x.setEssentialFactsOnly);
   return (
-    <div className="flex items-center gap-2 text-[11px] text-ink-3">
-      Anzeigen
-      <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Aussagen im Ticker anzeigen">
+    <div className="flex items-center text-[11px] text-ink-3">
+      <div className="flex h-7 items-center rounded-full border border-line bg-surface p-0.5" role="radiogroup" aria-label="Aussagen im Ticker anzeigen">
         {([false, true] as const).map((value) => (
           <button
             key={String(value)}
@@ -952,9 +1045,9 @@ function TickerFilter() {
             aria-checked={essential === value}
             onClick={() => setEssential(value)}
             title={value ? "Nur zeigen, was in diesem Gespräch etwas trägt" : "Alle erkannten Aussagen anzeigen, Beiwerk eingeklappt"}
-            className={`rounded-full border px-2.5 py-1 font-medium transition ${essential === value ? "border-accent bg-accent/10 text-accent" : "border-line text-ink-2 hover:border-ink-3"}`}
+            className={`h-full whitespace-nowrap rounded-full px-2.5 font-medium transition ${essential === value ? "bg-surface-2 text-ink shadow-sm" : "text-ink-3 hover:text-ink"}`}
           >
-            {value ? "Wesentliche Aussagen" : "Alle Aussagen"}
+            {value ? "Wesentliche" : "Alle Aussagen"}
           </button>
         ))}
       </div>
@@ -1138,6 +1231,7 @@ function ConversationTicker({ s, playback = false }: { s: Snapshot; playback?: b
   const essential = useStore(x => x.essentialFactsOnly);
   const notify = useStore(x => x.notify);
   const { current, history } = tickerAt(s, filter, essential, sort, playback ? time : Infinity);
+  const wholeDetail = useDetailControl({ s, short: true });
   const allCards = [...(current ? [current] : []), ...history];
   const jumpTo = (key: string) => {
     setLimit(history.length);
@@ -1145,23 +1239,20 @@ function ConversationTicker({ s, playback = false }: { s: Snapshot; playback?: b
   };
   const lastText = !playback && [s.segments.at(-1)?.text, s.interim?.text].filter(Boolean).join(" ");
   return <section className="mb-6 space-y-3" aria-label={playback ? "Live-Ticker zur Wiedergabe" : "Live-Ticker"}>
-    <div className="flex flex-wrap items-center gap-3">
-      <h2 className="text-sm font-semibold">{playback ? `Live-Ticker · ${fmtTime(time)}` : "Live-Ticker"}</h2>
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      {/* Die Ansicht heißt schon „Live“; sichtbar nur mit der Wiedergabezeit. */}
+      <h2 className={playback ? "text-sm font-semibold tabular-nums" : "sr-only"}>{playback ? `Live-Ticker · ${fmtTime(time)}` : "Live-Ticker"}</h2>
       <TickerFilter />
-      {!playback && <div className="-mb-3"><DetailControl s={s} /></div>}
-      {s.session.source !== "demo" && <span className="ml-auto flex items-center gap-2 text-xs text-ink-3">
-        Automatisch prüfen <CheckLevelPicker compact onSaved={notify} throttledSessionId={s.session.throttle === "on" ? s.session.id : undefined} />
+      {!playback && wholeDetail.button}
+      <select disabled={!allCards.length} aria-label="Zu Thema im Ticker springen" value="" onChange={event => jumpTo(event.target.value)} className="h-7 w-40 rounded-full border border-line bg-surface px-2.5 text-xs font-medium text-ink-2 disabled:opacity-40">
+        <option value="">Springen zu …</option>
+        {allCards.map((card, i) => <option key={tickerAnchor(card)} value={tickerAnchor(card)}>{i === 0 && current ? `Aktuelles Thema: ${card.title}` : card.title}</option>)}
+      </select>
+      {s.session.source !== "demo" && <span className="ml-auto flex items-center gap-2 text-[11px] text-ink-3">
+        <span title="Was automatisch geprüft wird">Prüfen</span> <CheckLevelPicker compact onSaved={notify} throttledSessionId={s.session.throttle === "on" ? s.session.id : undefined} />
       </span>}
     </div>
-    <div className="flex flex-wrap items-center gap-2">
-      {current && <button className="rounded-full border border-line px-3 py-1 text-xs" onClick={() => jumpTo(tickerAnchor(current))}>Zum aktuellen Thema</button>}
-      <label className="text-xs text-ink-3">Zu Thema springen
-        <select aria-label="Zu Thema im Ticker springen" value="" onChange={event => jumpTo(event.target.value)} className="ml-2 max-w-full rounded border border-line bg-surface px-2 py-1 text-ink">
-          <option value="">Thema wählen …</option>
-          {allCards.map(card => <option key={tickerAnchor(card)} value={tickerAnchor(card)}>{card.title}</option>)}
-        </select>
-      </label>
-    </div>
+    {!playback && wholeDetail.panel}
     {current && <ConversationTopicCard key={subjectKey(current)} s={s} card={current} through={playback ? time : undefined} pinned />}
     {history.slice(0, limit).map(card => <ConversationTopicCard key={subjectKey(card)} s={s} card={card} through={playback ? time : undefined} />)}
     {history.length > limit && <button className="text-sm text-accent" onClick={() => setLimit(n => n + 8)}>Weitere Einträge anzeigen</button>}

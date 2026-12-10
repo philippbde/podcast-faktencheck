@@ -3,7 +3,7 @@ import { ArrowDownToLine, Search, X } from "lucide-react";
 import { useParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Snapshot } from "@/lib/types";
-import { claimsOfAspect, claimsOfTopic, fmtTime, segmentSpeakerLabel, speakerName } from "@/lib/tree";
+import { claimsOfAspect, claimsOfTopic, fmtTime, followsPlayer, segmentSpeakerLabel, speakerName } from "@/lib/tree";
 import { effectiveView, isFresh, useStore } from "@/lib/store";
 import { playbackAt, spokenText } from "@/lib/playback";
 import { paths, resolvePath, useGo, useLevel } from "@/lib/nav";
@@ -17,7 +17,7 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
   const go = useGo();
   const playbackTime = useStore((x) => x.playbackTime);
   const view = useStore((x) => x.view);
-  const playback = s.session.source === "episode" && effectiveView(s, view) === "live";
+  const playback = followsPlayer(s) && effectiveView(s, view) === "live";
   const syncPick = useStore((x) => x.syncPick);
   // Beim Abgleichen alle Absätze zeigen, damit man auch den gerade hörbaren findet, wenn das Transkript hinterherhängt
   const upToPlayer = playback && level.kind === "session" && !syncPick;

@@ -81,7 +81,7 @@ export function CheckLevelPicker({ compact = false, onSaved, throttledSessionId 
   }
 
   return (
-    <div className={compact ? "flex flex-wrap gap-1" : "grid gap-2 sm:grid-cols-4"} role="radiogroup" aria-label="Automatisch prüfen">
+    <div className={compact ? "flex h-7 items-center rounded-full border border-line bg-surface p-0.5" : "grid gap-2 sm:grid-cols-4"} role="radiogroup" aria-label="Automatisch prüfen">
       {CHECK_LEVELS.map((l) => {
         const on = eff?.t === l.t;
         const configured = throttled && cur?.t === l.t;
@@ -102,12 +102,12 @@ export function CheckLevelPicker({ compact = false, onSaved, throttledSessionId 
             }
             className={
               compact
-                ? `rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${on ? (throttled ? "border-warn bg-warn/15 text-ink" : "border-accent bg-accent/10 text-accent") : configured ? "border-dashed border-ink-3 text-ink-2" : "border-line text-ink-2 hover:border-ink-3"}`
+                ? `h-full whitespace-nowrap rounded-full px-2.5 text-[11px] font-medium transition ${on ? (throttled ? "bg-warn/15 text-ink" : "bg-surface-2 text-ink shadow-sm") : configured ? "text-ink-2 underline decoration-dashed underline-offset-2" : "text-ink-3 hover:text-ink"}`
                 : `rounded-xl border px-3 py-2.5 text-left transition ${on ? "border-accent bg-accent/10" : "border-line bg-surface hover:border-ink-3"}`
             }
           >
             {compact ? (
-              l.label
+              ({ "Das Wichtigste": "Wichtigstes", "Alles Prüfbare": "Alles" } as Record<string, string>)[l.label] ?? l.label
             ) : (
               <>
                 <span className="block text-[13px] font-medium">{l.label}</span>

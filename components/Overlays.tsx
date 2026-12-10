@@ -1,5 +1,5 @@
 "use client";
-import { Activity as ActivityIcon, BookOpen, Check, ChevronRight, Ear, ExternalLink, ListTree, Loader2, Merge, Receipt, Search, X } from "lucide-react";
+import { BookOpen, Check, ChevronRight, Ear, ExternalLink, ListTree, Loader2, Merge, Receipt, Search, X } from "lucide-react";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { usePathname, useRouter } from "next/navigation";
@@ -142,24 +142,18 @@ export function ActivityButton() {
     <div className="relative">
     <button
       onClick={() => setOverlay("activity")}
-      className="flex items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1.5 text-xs text-ink-3 hover:border-ink-3 hover:text-ink"
+      className="flex h-[30px] items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 text-xs text-ink-3 hover:border-ink-3 hover:text-ink"
       title={idle ? "Gerade läuft nichts – Klick für Details" : `Läuft gerade: ${parts}`}
+      aria-label={idle ? "Aktivität: gerade läuft nichts" : `Aktivität: ${parts}`}
     >
-      {idle ? (
-        <ActivityIcon size={14} />
-      ) : (
-        <>
-          {listening && <Ear size={14} className="text-bad" />}
-          {analyzing && <ListTree size={14} className="animate-pulse text-accent" />}
-          {researching > 0 && (
-            <span className="flex items-center gap-0.5 text-pending">
-              <Search size={13} className="animate-pulse" />
-              <span className="font-medium tabular-nums">{researching}</span>
-            </span>
-          )}
-        </>
-      )}
-      <span className="hidden xl:inline">{idle ? "Aktivität" : parts}</span>
+      {/* Feste Plätze: Zuhören, Gliedern, Recherchen – inaktive bleiben blass statt zu verschwinden. */}
+      <Ear size={14} className={listening ? "text-bad" : "opacity-30"} aria-hidden />
+      <ListTree size={14} className={analyzing ? "animate-pulse text-accent" : "opacity-30"} aria-hidden />
+      <span className={`flex items-center gap-0.5 ${researching ? "text-pending" : "opacity-30"}`} aria-hidden>
+        <Search size={13} className={researching ? "animate-pulse" : ""} />
+        <span className="inline-block min-w-[1.5ch] font-medium tabular-nums">{researching}</span>
+      </span>
+      <span className="hidden xl:inline">Aktivität</span>
     </button>
     <Overlays id="activity" />
     </div>

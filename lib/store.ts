@@ -1,7 +1,7 @@
 "use client";
 import { create } from "zustand";
 import type { Op, Snapshot } from "./types";
-import { applyOp, resolveSpeaker, type Filter, type SortMode } from "./tree";
+import { applyOp, followsPlayer, resolveSpeaker, type Filter, type SortMode } from "./tree";
 
 export interface Notice {
   id: number;
@@ -141,5 +141,7 @@ export function isFresh(fresh: Record<string, number>, id: string) {
 /** Live-Ansicht automatisch, solange die Folge läuft – sonst Stöbern, bis man umschaltet. */
 export function effectiveView(s: Snapshot, view: View | null): View {
   if (view) return view;
+  // Die Demo läuft auch im Zustand „fertig“ im Mitlauf-Modus: Ansicht folgt dem Player.
+  if (s.session.source === "demo" && s.session.mode === "follow" && followsPlayer(s)) return "live";
   return s.session.status === "running" && (s.session.source !== "episode" || s.session.mode === "follow") ? "live" : "browse";
 }

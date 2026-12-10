@@ -6,7 +6,7 @@ import type { RawSegment } from "./deepgram";
 import type { Claim, ConversationContext, TopicAssessment, Op, Session, SessionListItem, Snapshot, Verdict } from "./types";
 import { legacyReportTitle, applyOp, resolveSpeaker, voiceOf } from "./tree";
 import { publish, publishResync } from "./bus";
-import { seedDemo } from "./seed";
+import { DEMO_ID, seedDemo } from "./seed";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -71,6 +71,10 @@ export function db(): DatabaseSync {
     const n = d.prepare("SELECT COUNT(*) AS n FROM sessions").get() as { n: number };
     if (n.n === 0) {
       seedDemo();
+    } else {
+      // Ältere Installationen hatten eine synthetische Demo ohne Ton. Die echte Demo startet im Mitlauf-Modus.
+      const demo = d.prepare("SELECT audio_url, mode FROM sessions WHERE id = ?").get(DEMO_ID) as { audio_url?: string; mode?: string } | undefined;
+      if (demo && (!demo.audio_url || demo.mode !== "follow")) seedDemo();
     }
   }
   if (!migrated) migrate(g.__db);
