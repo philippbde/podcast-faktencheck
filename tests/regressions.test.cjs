@@ -19,6 +19,10 @@ function load(file, mocks, extra = {}) {
   return context.exports;
 }
 const tree = load('lib/tree.ts', {});
+const prices = load('lib/prices.ts', {});
+const calltrace = load('lib/calltrace.ts', {});
+const analytics = load('lib/analytics.ts', { './prices': prices, './analytics-labels': load('lib/analytics-labels.ts', {}) });
+const dbMocks = { './tree': tree, './bus': { publish() {} }, './seed': { DEMO_ID: 'demo', seedDemo() {} }, './episodefile': { removeEpisodeFile() {} }, './analytics': analytics, './settings': { getSettings: () => ({ checkQuality: 'fast', autoCheckThreshold: 0.75, useSubscription: true }) } };
 const flush = () => new Promise(setImmediate);
 function deferred() {
   let resolve, reject;
@@ -44,6 +48,8 @@ function claude(create, parse, options = {}) {
     './settings': { getSettings: () => ({ anthropicKey: 'mock', checkQuality: 'fast', ...options.settings }) },
     './tree': tree,
     './limits': { recordingFetch: undefined },
+    './calltrace': calltrace,
+    './prices': prices,
     './claude-cli': { runClaudeCli: options.cli ?? (() => { throw new Error('CLI im Test nicht erwartet'); }), CliError: Error },
   });
 }
@@ -222,9 +228,10 @@ function pipeline(overrides = {}) {
         if (op.type === 'add_aspect') snap.aspects.push(op.aspect);
       },
       savedTranscript: () => undefined, saveTranscript() {}, ...overrides.db,
-      recordUsage: (_sid, rows) => usage.push(...rows), claudeCostOf: () => 0,
+      recordUsage: (_sid, rows) => usage.push(...rows), recordClaudeCall: () => undefined, claudeCostOf: () => 0,
     },
     './bus': { publish: () => {}, listenerCount: () => 0 },
+    './analytics': { withCause: (_cause, fn) => fn() },
     './debugstats': { bootedAt: 0, statsOf: () => ({ audioChunks: 0, audioBytes: 0, calls: [], analyses: [], ops: 0, opTypes: {}, interims: 0 }), traceAnalysis() {}, traceAudio() {}, traceCall() {} },
     './settings': { claudeReady: () => true, getSettings: () => ({ autoCheckThreshold: .75, checkQuality: 'fast' }) },
     './tree': { ...tree, newId: () => `seg${++nextId}` },
@@ -950,7 +957,7 @@ test('claim research receives its original, nearby transcript and neutral group 
 test('context revisions and historical reviews survive SQLite migration, reload and a topic merge', () => {
   const os = require('node:os');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'conversation-context-'));
-  const open = () => load('lib/db.ts', { './tree': tree, './bus': { publish() {} }, './seed': { DEMO_ID: 'demo', seedDemo() {} }, './episodefile': { removeEpisodeFile() {} } },
+  const open = () => load('lib/db.ts', dbMocks,
     { process: { cwd: () => dir } });
   let db = open();
   try {
@@ -1348,6 +1355,7 @@ test('subscription stream collects URLs only from successful WebSearch and WebFe
   const cli = load('lib/claude-cli.ts', {
     'node:child_process': { spawn: (_bin, argv) => { args = argv; return child; } },
     'node:fs': { existsSync: () => false, mkdirSync() {} },
+    './calltrace': calltrace,
   }, { process: { env: {} } });
   const result = cli.runClaudeCli({ tools: ['WebSearch', 'WebFetch'], model: 'test', system: '', prompt: '', maxTurns: 7 });
   const send = ev => child.stdout.write(JSON.stringify(ev) + '\n');

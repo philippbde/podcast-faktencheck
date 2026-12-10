@@ -425,7 +425,10 @@ function UsageView() {
         </Fold>
       </div>
 
-      <div className="flex gap-3 border-t border-line pt-2 text-[11px] text-ink-3">
+      <div className="flex flex-wrap gap-3 border-t border-line pt-2 text-[11px] text-ink-3">
+        <OLink href="/analytics" className="flex items-center gap-1 hover:text-ink">
+          Auswertung öffnen <ChevronRight size={10} />
+        </OLink>
         <a href="https://console.anthropic.com/settings/billing" target="_blank" rel="noreferrer" className="flex items-center gap-1 hover:text-ink">
           Anthropic-Guthaben <ExternalLink size={10} />
         </a>
@@ -481,6 +484,11 @@ function CurrentSession({ u, snap, throttleUsd }: { u: SessionUsage; snap: Snaps
           </span>
         )}
         {viaAbo && <span>Teilweise über das Claude-Abo (0 $)</span>}
+        {u.claudeList.usd > 0 && (
+          <span title="Was die Claude-Aufrufe dieser Folge über die API kosten würden, auch wenn das Abo zahlt">
+            Listenpreis Claude {u.claudeList.complete ? "" : "≥ "}{usd(u.claudeList.usd)}
+          </span>
+        )}
       </div>
 
       <div className="mt-2.5">

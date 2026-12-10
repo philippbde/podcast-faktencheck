@@ -4,6 +4,8 @@ import { z } from "zod";
 import { getSettings } from "./settings";
 import { recordingFetch } from "./limits";
 import { CliError, runClaudeCli } from "./claude-cli";
+import { takeRequest, type RequestInfo } from "./calltrace";
+import { SEARCH_USD, tokenCost } from "./prices";
 import { contextAt, fmtTime, resolveSpeaker, speakerRun, VERDICT_LABEL } from "./tree";
 import type { Claim, ConversationContext, ConversationSubject, Snapshot, Source, TopicAssessment, Verdict } from "./types";
 
@@ -18,16 +20,6 @@ const checkModel = () => (getSettings().checkQuality === "thorough" ? MODEL_CHEC
 /** Bei einer Ablehnung durch Sicherheitsfilter springt die API selbst auf ein passendes Modell um. */
 const FALLBACK = { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const };
 
-const PRICES: Record<string, [number, number, number]> = {
-  // input, output, cache read ($ pro 1M Tokens)
-  "claude-haiku-5-5": [0.1, 0.5, 0.01],
-  "claude-sonnet-5-5": [2, 10, 0.1],
-  "claude-sonnet-5": [2, 10, 0.2],
-  "claude-opus-5-5": [4, 20, 0.2],
-  "claude-opus-5": [5, 25, 0.5],
-  "claude-opus-4-8": [5, 25, 0.5],
-};
-
 export function client() {
   const key = getSettings().anthropicKey;
   if (!key) throw new Error("Kein Anthropic-API-Key hinterlegt und das Claude-Abo ist nicht eingeschaltet (Einstellungen).");
@@ -41,19 +33,42 @@ export interface Spend {
   tokensUsd: number;
   searches: number;
   searchUsd: number;
+  /** Ab hier nur für das Aufrufprotokoll (lib/analytics.ts); fehlt bei älteren Einträgen. */
+  via?: "API" | "Abo";
+  input?: number;
+  output?: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  fetches?: number;
+  /** Anfragen an das Modell (API: 1 je Spend, CLI: Runden des Laufs beim Hauptmodell) */
+  turns?: number;
+  /** Hilfsmodell desselben Aufrufs (z. B. Haiku für WebFetch in der CLI) */
+  helper?: boolean;
+  /** Von der CLI gemeldete Kosten dieses Modells (`costUSD`) */
+  cliCostUsd?: number;
+  /** Eckdaten der Anfrage bzw. des CLI-Laufs; bei mehreren Modellen eines Laufs dasselbe Objekt */
+  request?: RequestInfo & { runId?: string };
 }
 
 function spendOf(model: string, u: Anthropic.Beta.BetaUsage): Spend {
-  const [i, o, cr] = PRICES[model] ?? PRICES[MODEL_CHECK_THOROUGH];
-  const cw = u.cache_creation_input_tokens ?? 0;
-  const input = (u.input_tokens ?? 0) + cw * 1.25;
+  const split = {
+    input: u.input_tokens ?? 0,
+    output: u.output_tokens ?? 0,
+    cacheRead: u.cache_read_input_tokens ?? 0,
+    cacheWrite: u.cache_creation_input_tokens ?? 0,
+  };
   const searches = u.server_tool_use?.web_search_requests ?? 0;
   return {
     model,
-    tokens: (u.input_tokens ?? 0) + cw + (u.cache_read_input_tokens ?? 0) + (u.output_tokens ?? 0),
-    tokensUsd: (input * i + (u.output_tokens ?? 0) * o + (u.cache_read_input_tokens ?? 0) * cr) / 1e6,
+    tokens: split.input + split.cacheWrite + split.cacheRead + split.output,
+    tokensUsd: tokenCost(model, split),
     searches,
-    searchUsd: searches * 0.01,
+    searchUsd: searches * SEARCH_USD,
+    via: "API",
+    ...split,
+    fetches: u.server_tool_use?.web_fetch_requests ?? 0,
+    turns: 1,
+    request: takeRequest(u),
   };
 }
 

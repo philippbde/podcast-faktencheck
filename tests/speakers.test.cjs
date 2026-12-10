@@ -35,7 +35,8 @@ test('merging and undo preserve independent voices, subsequent speech and chaine
 
 test('SQLite persists provenance and reversible links across snapshots', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'speaker-test-'));
-  const db = load('lib/db.ts', { './tree': tree, './bus': { publish() {} }, './seed': { DEMO_ID: 'demo', seedDemo() {} }, './episodefile': { removeEpisodeFile() {} } }, { process: { cwd: () => dir } });
+  const analytics = load('lib/analytics.ts', { './prices': load('lib/prices.ts'), './analytics-labels': load('lib/analytics-labels.ts') });
+  const db = load('lib/db.ts', { './tree': tree, './bus': { publish() {} }, './seed': { DEMO_ID: 'demo', seedDemo() {} }, './episodefile': { removeEpisodeFile() {} }, './analytics': analytics, './settings': { getSettings: () => ({}) } }, { process: { cwd: () => dir } });
   try {
     db.db().exec("INSERT INTO sessions (id,title,source,created_at) VALUES ('s','Test','live','2026-12-09')");
     for (const id of ['a','b']) db.persistOp('s', { type: 'add_speaker', speaker: sp(id) });

@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowUpRight, Headphones, Loader2, Play, Settings, Sparkles } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, BarChart3, Headphones, Loader2, Play, Settings, Sparkles } from "lucide-react";
 import { claudeReady, getSettings } from "@/lib/settings";
 import { HomeButtons } from "@/components/Overlays";
 import { StartActions } from "@/components/StartActions";
@@ -26,6 +26,9 @@ export default function Home() {
         <div className="ml-auto flex items-center gap-1">
           <HomeButtons />
         </div>
+        <a href="/analytics" className="rounded-full p-2.5 text-ink-3 hover:bg-surface-2 hover:text-ink" title="Auswertung">
+          <BarChart3 size={18} />
+        </a>
         <a href="/settings" className="rounded-full p-2.5 text-ink-3 hover:bg-surface-2 hover:text-ink" title="Einstellungen">
           <Settings size={18} />
         </a>
