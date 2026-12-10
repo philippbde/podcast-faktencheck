@@ -41,10 +41,11 @@ function claude(create, parse, options = {}) {
   return load('lib/claude.ts', {
     '@anthropic-ai/sdk': SDK,
     '@anthropic-ai/sdk/helpers/beta/zod': { betaZodOutputFormat: () => ({}) },
-    './settings': { getSettings: () => ({ anthropicKey: 'mock', checkQuality: 'fast', ...options.settings }) },
+    './settings': { getSettings: () => ({ anthropicKey: 'mock', checkQuality: 'fast', ...options.settings }), llmProviderFor: (s, purpose) => s?.[(purpose === 'aux' ? 'llmProviderAux' : 'llmProvider')] ?? (((purpose === 'aux' ? s?.useSubscriptionAux ?? s?.useSubscription : s?.useSubscription)) ? 'claude-cli' : 'anthropic'), openCodeModelFor: (s, purpose) => (purpose === 'aux' ? s?.opencodeAuxModel ?? s?.opencodeModel : s?.opencodeModel) || 'opencode/deepseek-v4.1-flash-free' },
     './tree': tree,
     './limits': { recordingFetch: undefined },
     './claude-cli': { runClaudeCli: options.cli ?? (() => { throw new Error('CLI im Test nicht erwartet'); }), CliError: Error },
+    './opencode-cli': { runOpenCodeCli: options.openCodeCli ?? (() => { throw new Error('OpenCode im Test nicht erwartet'); }), extractJsonValue: (t) => { const s = String(t).trim(); try { return JSON.parse(s); } catch { const a = Math.min(...[s.indexOf('{'), s.indexOf('[')].filter(i => i >= 0), Infinity); const b = Math.max(s.lastIndexOf('}'), s.lastIndexOf(']')); if (!Number.isFinite(a) || b <= a) return undefined; try { return JSON.parse(s.slice(a, b + 1)); } catch { return undefined; } } } },
   });
 }
 const verdict = { type: 'tool_use', name: 'submit_verdict', id: 'v',
@@ -1366,4 +1367,174 @@ test('subscription stream collects URLs only from successful WebSearch and WebFe
   const run = await result;
   assert.equal(args[args.indexOf('--max-turns') + 1], '7');
   assert.deepEqual(Array.from(run.sourceUrls), ['https://quelle.test/suche', 'https://quelle.test/abruf']);
+});
+
+test('free mode outlines via OpenCode without touching the API or the Claude CLI', async () => {
+  let apiCalls = 0;
+  let cliCalls = 0;
+  let openCodeCalls = 0;
+  const api = claude(async () => { apiCalls++; }, async () => { apiCalls++; }, {
+    settings: { llmProvider: 'anthropic', llmProviderAux: 'opencode', useSubscription: false, useSubscriptionAux: false, opencodeAuxModel: 'opencode/big-pickle' },
+    cli: async () => { cliCalls++; },
+    openCodeCli: async (opts) => {
+      openCodeCalls++;
+      assert.equal(opts.model, 'opencode/big-pickle');
+      assert.equal(opts.web, false);
+      assert.match(opts.system, /JSON-Objekt/);
+      return { text: JSON.stringify(completeAnalysis), structured: completeAnalysis, toolUses: [], sourceUrls: [], cost: [{ model: 'opencode/big-pickle (Free)', tokens: 42, tokensUsd: 0, searches: 0, searchUsd: 0 }] };
+    },
+  });
+  const result = await api.analyzeChunk(snapshot(), [], [], false);
+  assert.equal(openCodeCalls, 1);
+  assert.equal(cliCalls, 0);
+  assert.equal(apiCalls, 0);
+  assert.equal(result.analysis.claims.length, 0);
+  assert.equal(result.cost[0].tokens, 42);
+  assert.equal(result.cost[0].tokensUsd, 0);
+});
+
+test('free mode retries structured output once on invalid JSON shape', async () => {
+  let attempts = 0;
+  const api = claude(async () => { throw new Error('API must not run'); }, undefined, {
+    settings: { llmProviderAux: 'opencode', useSubscriptionAux: false },
+    openCodeCli: async () => {
+      attempts++;
+      const text = attempts === 1 ? '{"claims":"kaputt"}' : JSON.stringify(completeAnalysis);
+      return { text, structured: undefined, toolUses: [], sourceUrls: [], cost: [{ model: 'x (Free)', tokens: 1, tokensUsd: 0, searches: 0, searchUsd: 0 }] };
+    },
+  });
+  const result = await api.analyzeChunk(snapshot(), [], [], false);
+  assert.equal(attempts, 2);
+  assert.equal(result.cost.length, 2);
+});
+
+test('free mode checks claims via webfetch and binds sources to fetched URLs', async () => {
+  let apiCalls = 0;
+  const seen = [];
+  const api = claude(async () => { apiCalls++; }, undefined, {
+    settings: { llmProvider: 'opencode', useSubscription: false },
+    openCodeCli: async (opts) => {
+      seen.push(opts);
+      return { text: JSON.stringify(verdict.input), structured: verdict.input, toolUses: ['webfetch'], sourceUrls: ['https://quelle.test/tabelle'], cost: [{ model: 'x (Free)', tokens: 7, tokensUsd: 0, searches: 0, searchUsd: 0 }] };
+    },
+  });
+  const result = await api.checkClaim(snapshot(), 'c');
+  assert.equal(apiCalls, 0);
+  assert.equal(seen[0].web, true);
+  assert.match(seen[0].system, /bing\.com\/search/);
+  assert.equal(result.result.verdict, 'true');
+  assert.equal(result.result.sources[0].url, 'https://quelle.test/tabelle');
+});
+
+test('free mode rejects invented sources and results without webfetch', async () => {
+  const invented = claude(async () => { throw new Error('API must not run'); }, undefined, {
+    settings: { llmProvider: 'opencode', useSubscription: false },
+    openCodeCli: async () => ({ text: JSON.stringify({ ...verdict.input, sources: [{ title: 'Erfunden', url: 'https://gibt-es.test/nicht', snippet: 'x' }] }), structured: undefined, toolUses: ['webfetch'], sourceUrls: ['https://quelle.test/tabelle'], cost: [] }),
+  });
+  await assert.rejects(invented.checkClaim(snapshot(), 'c'), /Befund/);
+  const noFetch = claude(async () => { throw new Error('API must not run'); }, undefined, {
+    settings: { llmProvider: 'opencode', useSubscription: false },
+    openCodeCli: async () => ({ text: JSON.stringify(verdict.input), structured: verdict.input, toolUses: [], sourceUrls: [], cost: [] }),
+  });
+  await assert.rejects(noFetch.checkClaim(snapshot(), 'c'), /ohne Webrecherche/);
+});
+
+test('free mode failures stay local unless the paid API fallback is explicitly enabled', async () => {
+  let apiCalls = 0;
+  const failing = async () => { throw Object.assign(new Error('Free-Limit'), { cost: [{ model: 'x (Free)', tokens: 3, tokensUsd: 0, searches: 0, searchUsd: 0 }] }); };
+  const api = claude(async () => { apiCalls++; return response([verdict], 1); }, undefined, {
+    settings: { llmProvider: 'opencode', useSubscription: false, subscriptionApiFallback: false },
+    openCodeCli: failing,
+  });
+  await assert.rejects(api.checkClaim(snapshot(), 'c'), /Free-Limit/);
+  assert.equal(apiCalls, 0);
+  const withFallback = claude(async () => { apiCalls++; return response([verdict], 1); }, undefined, {
+    settings: { llmProvider: 'opencode', useSubscription: false, subscriptionApiFallback: true },
+    openCodeCli: failing,
+  });
+  const result = await withFallback.checkClaim(snapshot(), 'c');
+  assert.equal(apiCalls, 1);
+  assert.equal(result.result.verdict, 'true');
+  assert.equal(result.cost.length, 2);
+});
+
+test('OpenCode stream collects text, webfetch URLs (incl. search pages) and zero-cost usage', async () => {
+  const { EventEmitter } = require('node:events');
+  const { PassThrough } = require('node:stream');
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), exitCode: 0 });
+  child.stdin.end = () => {};
+  let args; let written;
+  const oc = load('lib/opencode-cli.ts', {
+    'node:child_process': { spawn: (_bin, argv) => { args = argv; return child; }, execFile: () => {} },
+    'node:fs': { existsSync: () => false, mkdirSync() {}, writeFileSync(_p, data) { written = data; } },
+    'node:os': { homedir: () => '/nonexistent', tmpdir: () => '/tmp' },
+    './claude-cli': { CliError: Error },
+  }, { process: { env: {} } });
+  const result = oc.runOpenCodeCli({ prompt: 'Prüfe das', system: 'System', model: 'opencode/deepseek-v4.1-flash-free', web: true });
+  const send = ev => child.stdout.write(JSON.stringify(ev) + '\n');
+  send({ type: 'text', part: { text: '{"ok":true}' } });
+  send({ type: 'tool_use', part: { tool: 'webfetch', state: { status: 'completed', input: { url: 'https://www.bing.com/search?q=Berlin' }, output: 'Treffer: [Amt] (https://amt.test/bevölkerung)' } } });
+  send({ type: 'tool_use', part: { tool: 'webfetch', state: { status: 'completed', input: { url: 'https://amt.test/bevölkerung' }, output: 'Text' } } });
+  send({ type: 'tool_use', part: { tool: 'webfetch', state: { status: 'error', input: { url: 'https://fehler.test/x' } } } });
+  send({ type: 'step_finish', part: { reason: 'stop', cost: 0, tokens: { input: 100, output: 20, reasoning: 5, cache: { read: 30, write: 2 } } } });
+  child.emit('close', 0);
+  const run = await result;
+  assert.ok(args.includes('--agent') && args.includes('faktencheck'));
+  assert.ok(args.includes('--model') && args.includes('opencode/deepseek-v4.1-flash-free'));
+  assert.match(written, /"webfetch": true/);
+  assert.match(written, /"execute": false/);
+  assert.match(written, /"bash": false/);
+  assert.equal(run.text, '{"ok":true}');
+  assert.equal(JSON.stringify(run.structured), '{"ok":true}');
+  assert.equal(JSON.stringify(run.toolUses), JSON.stringify(['webfetch', 'webfetch']));
+  assert.ok(run.sourceUrls.includes('https://www.bing.com/search?q=Berlin'));
+  assert.ok(run.sourceUrls.includes('https://amt.test/bevölkerung'));
+  assert.ok(!run.sourceUrls.some(u => u.includes('fehler.test')));
+  assert.equal(run.cost.length, 1);
+  assert.equal(run.cost[0].tokens, 157);
+  assert.equal(run.cost[0].tokensUsd, 0);
+  assert.match(run.cost[0].model, /\(Free\)$/);
+});
+
+test('OpenCode free-limit surfaces as a friendly German cost error', async () => {
+  const { EventEmitter } = require('node:events');
+  const { PassThrough } = require('node:stream');
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), exitCode: 0 });
+  child.stdin.end = () => {};
+  child.kill = () => true;
+  const oc = load('lib/opencode-cli.ts', {
+    'node:child_process': { spawn: () => child, execFile: () => {} },
+    'node:fs': { existsSync: () => false, mkdirSync() {}, writeFileSync() {} },
+    'node:os': { homedir: () => '/nonexistent', tmpdir: () => '/tmp' },
+    './claude-cli': { CliError: class CliError extends Error { constructor(m, cost = []) { super(m); this.cost = cost; } } },
+  }, { process: { env: {} } });
+  const result = oc.runOpenCodeCli({ prompt: 'x', system: '', model: 'opencode/big-pickle', web: false });
+  const assertion = require('node:assert/strict').rejects(result, /kostenlose OpenCode-Kontingent ist erreicht/);
+  child.stdout.write(JSON.stringify({ type: 'error', error: { type: 'provider.free-limit', message: 'Free usage limit reached', retryAfterMs: 3_600_000 } }) + '\n');
+  child.emit('close', 1);
+  await assertion;
+});
+
+test('settings resolve providers with legacy fallback and validate free models', () => {
+  const freeModels = Array.from({ length: 12 }, (_, i) => ({ id: `opencode/m${i}`, label: `M${i}` }));
+  freeModels[0] = { id: 'opencode/deepseek-v4.1-flash-free', label: 'DeepSeek' };
+  freeModels[1] = { id: 'opencode/big-pickle', label: 'Big Pickle' };
+  const settingsWith = (saved) => load('lib/settings.ts', {
+    'node:fs': { readFileSync: () => JSON.stringify(saved), mkdirSync() {}, writeFileSync() {} },
+    './opencode-cli': { DEFAULT_FREE_MODEL: 'opencode/deepseek-v4.1-flash-free', FREE_OPENCODE_MODELS: freeModels, isFreeOpenCodeModel: (id) => typeof id === 'string' && freeModels.some(m => m.id === id) },
+  }, { process: { env: {}, cwd: () => '/tmp' } });
+  const legacy = settingsWith({ useSubscription: false, useSubscriptionAux: true, anthropicKey: 'sk-test-1234' });
+  assert.equal(legacy.llmProviderFor(legacy.getSettings(), 'check'), 'anthropic');
+  assert.equal(legacy.llmProviderFor(legacy.getSettings(), 'aux'), 'claude-cli');
+  assert.equal(legacy.claudeReady(legacy.getSettings(), 'check'), true);
+  const free = settingsWith({ llmProvider: 'opencode', llmProviderAux: 'opencode', opencodeModel: 'opencode/big-pickle', opencodeAuxModel: 'kein-modell' });
+  assert.equal(free.llmProviderFor(free.getSettings(), 'check'), 'opencode');
+  assert.equal(free.openCodeModelFor(free.getSettings(), 'check'), 'opencode/big-pickle');
+  // Ungültiges Aux-Modell fällt auf das Faktencheck-Modell zurück.
+  assert.equal(free.openCodeModelFor(free.getSettings(), 'aux'), 'opencode/big-pickle');
+  assert.equal(free.claudeReady(free.getSettings(), 'check'), true);
+  const pub = free.publicSettings();
+  assert.equal(pub.llmProvider, 'opencode');
+  assert.equal(pub.useSubscription, false);
+  assert.equal(pub.opencodeModels.length, 12);
 });

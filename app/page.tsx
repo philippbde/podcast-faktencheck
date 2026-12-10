@@ -56,7 +56,7 @@ export default function Home() {
         <a href="/settings" className="mb-4 flex items-center gap-3 rounded-2xl border border-warn/40 bg-warn/10 px-4 py-3 text-[13px] hover:border-warn">
           <AlertTriangle size={16} className="shrink-0 text-warn" />
           <span>
-            <b>Noch nicht startklar:</b> Es fehlt der Zugang zu {[!claudeReady(st) && "Claude", !st.deepgramKey && "Deepgram"].filter(Boolean).join(" und ")}. Hier einrichten →
+            <b>Noch nicht startklar:</b> Es fehlt der Zugang zu {[!claudeReady(st) && "KI-Modell", !st.deepgramKey && "Deepgram"].filter(Boolean).join(" und ")}. Hier einrichten →
           </span>
         </a>
       )}

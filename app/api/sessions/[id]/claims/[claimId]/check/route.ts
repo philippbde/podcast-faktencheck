@@ -9,7 +9,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const claim = s?.claims.find(c => c.id === claimId);
   if (!s || !claim) return Response.json({ error: "Aussage nicht gefunden" }, { status: 404 });
   if (s.session.source === "demo") return Response.json({ error: "In der Demo werden keine echten Prüfungen gestartet." }, { status: 400 });
-  if (!claudeReady()) return Response.json({ error: "Claude ist nicht erreichbar: Abo in den Einstellungen einschalten oder einen API-Key hinterlegen." }, { status: 400 });
+  if (!claudeReady()) return Response.json({ error: "Das KI-Modell ist nicht erreichbar: Bitte in den Einstellungen Anthropic-API, Claude-Abo oder OpenCode-Free wählen." }, { status: 400 });
   if (body.through !== undefined && (!Number.isFinite(body.through) || claim.start > body.through || body.through < 0)) {
     return Response.json({ error: "Diese Aussage liegt außerhalb der Wiedergabeposition." }, { status: 400 });
   }

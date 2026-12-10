@@ -9,7 +9,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const s = getSnapshot(id);
   if (!s) return Response.json({ error: "Folge nicht gefunden" }, { status: 404 });
   if (s.session.source === "demo") return Response.json({ error: "In der Demo werden keine echten Prüfungen gestartet." }, { status: 400 });
-  if (!claudeReady()) return Response.json({ error: "Claude ist nicht erreichbar: Abo in den Einstellungen einschalten oder einen API-Key hinterlegen." }, { status: 400 });
+  if (!claudeReady()) return Response.json({ error: "Das KI-Modell ist nicht erreichbar: Bitte in den Einstellungen Anthropic-API, Claude-Abo oder OpenCode-Free wählen." }, { status: 400 });
   if (typeof body.segmentId !== "string") return Response.json({ error: "Textstelle fehlt" }, { status: 400 });
   const text = typeof body.text === "string" ? body.text : undefined;
   const r = addUserClaim(id, body.segmentId, text);

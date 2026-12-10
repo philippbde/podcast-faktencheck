@@ -210,7 +210,7 @@ function Panel({ s, close }: { s: Snapshot; close: () => void }) {
           {d.research !== null && <Row k="Recherche" v={`läuft seit ${dur(d.research)}`} />}
           <Row
             k="Prüfregeln"
-            v={`Schwelle ${d.settings.threshold} → effektiv ${d.settings.effectiveThreshold}${d.settings.forceFast ? " · nur Sonnet (Bremse)" : ""} · ${d.settings.checkQuality} · ${d.settings.useSubscription ? "über Abo" : "über API"}`}
+            v={`Schwelle ${d.settings.threshold} → effektiv ${d.settings.effectiveThreshold}${d.settings.forceFast ? " · nur Sonnet (Bremse)" : ""} · ${d.settings.checkQuality} · ${d.settings.llmProvider === "opencode" ? `Free (${d.settings.opencodeModel ?? "OpenCode"})` : d.settings.llmProvider === "claude-cli" || d.settings.useSubscription ? "über Abo" : "über API"}`}
           />
           <Row k="Claude-Kosten" v={`${usd(d.settings.claudeUsd)} von ${usd(d.settings.throttleUsd)} (Bremse) · Folge gesamt ${usd(s.session.costUsd)}`} />
           <div className="mt-1 text-white/50">Claude-Aufrufe (neueste zuerst)</div>

@@ -3,11 +3,18 @@ import { ArrowLeft, Check, ExternalLink, Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { CheckLevelPicker } from "@/components/CheckLevel";
 
+type Provider = "anthropic" | "claude-cli" | "opencode";
+
 interface Pub {
   anthropic: string | null;
   deepgram: string | null;
   autoCheckThreshold: number;
   checkQuality: "fast" | "thorough";
+  llmProvider: Provider;
+  llmProviderAux: Provider;
+  opencodeModel: string;
+  opencodeAuxModel: string;
+  opencodeModels: { id: string; label: string }[];
   useSubscription: boolean;
   useSubscriptionAux: boolean;
   subscriptionApiFallback: boolean;
@@ -20,8 +27,10 @@ export default function SettingsPage() {
   const [deepgramKey, setD] = useState("");
   const [levelMsg, setLevelMsg] = useState("");
   const [quality, setQ] = useState<"fast" | "thorough">("fast");
-  const [sub, setSub] = useState(true);
-  const [subAux, setSubAux] = useState(true);
+  const [prov, setProv] = useState<Provider>("claude-cli");
+  const [provAux, setProvAux] = useState<Provider>("claude-cli");
+  const [freeModel, setFreeModel] = useState("opencode/deepseek-v4.1-flash-free");
+  const [freeAuxModel, setFreeAuxModel] = useState("opencode/deepseek-v4.1-flash-free");
   const [fallback, setFallback] = useState(false);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -36,8 +45,10 @@ export default function SettingsPage() {
       .then((p: Pub) => {
         setPub(p);
         setQ(p.checkQuality);
-        setSub(p.useSubscription);
-        setSubAux(p.useSubscriptionAux);
+        setProv(p.llmProvider);
+        setProvAux(p.llmProviderAux);
+        setFreeModel(p.opencodeModel);
+        setFreeAuxModel(p.opencodeAuxModel);
         setFallback(p.subscriptionApiFallback);
       })
       .catch(() => setError("Die Einstellungen konnten nicht geladen werden. Bitte lade die Seite erneut."));
@@ -52,13 +63,15 @@ export default function SettingsPage() {
       const res = await fetch("/api/settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ anthropicKey, deepgramKey, checkQuality: quality, useSubscription: sub, useSubscriptionAux: subAux, subscriptionApiFallback: fallback }),
+        body: JSON.stringify({ anthropicKey, deepgramKey, checkQuality: quality, llmProvider: prov, llmProviderAux: provAux, opencodeModel: freeModel, opencodeAuxModel: freeAuxModel, useSubscription: prov === "claude-cli", useSubscriptionAux: provAux === "claude-cli", subscriptionApiFallback: fallback }),
       });
       if (!res.ok) throw new Error("Die Einstellungen konnten nicht gespeichert werden. Bitte erneut versuchen.");
       const p: Pub = await res.json();
       setPub(p);
-      setSub(p.useSubscription);
-      setSubAux(p.useSubscriptionAux);
+      setProv(p.llmProvider);
+      setProvAux(p.llmProviderAux);
+      setFreeModel(p.opencodeModel);
+      setFreeAuxModel(p.opencodeAuxModel);
       setFallback(p.subscriptionApiFallback);
       if (!p.errors?.anthropic) setA("");
       if (!p.errors?.deepgram) setD("");
@@ -77,31 +90,58 @@ export default function SettingsPage() {
       </a>
       <h1 className="text-2xl font-semibold">Einstellungen</h1>
       <a href="/onboarding" className="mt-2 inline-block text-sm text-accent underline">Erste Schritte: Hilfe zur Einrichtung</a>
-      <p className="mt-1 text-sm text-ink-2">Die Schlüssel bleiben auf diesem Mac (Datei data/settings.json) und werden nur an Anthropic bzw. Deepgram gesendet. Claude läuft standardmäßig über dein Abo, dafür braucht es keinen Anthropic-Key.</p>
+      <p className="mt-1 text-sm text-ink-2">Die Schlüssel bleiben auf diesem Mac (Datei data/settings.json) und werden nur an Anthropic bzw. Deepgram gesendet. Alternativ läuft die KI über dein Claude-Abo oder kostenlos über OpenCode – ganz ohne Anthropic-Key. Deepgram für die Transkription bleibt davon unberührt.</p>
 
       <form onSubmit={save} className="mt-8 space-y-6">
         {error && <p role="alert" className="text-sm text-bad">{error}</p>}
         <div className="rounded-xl border border-line bg-surface p-4">
-          <label htmlFor="claude-mode" className="text-[13px] font-semibold">Claude-Modus für die ganze App</label>
-          <select id="claude-mode" disabled={!pub || busy} value={sub === subAux ? (sub ? "subscription" : "api") : "mixed"}
-            onChange={(e) => { const abo = e.target.value === "subscription"; setSub(abo); setSubAux(abo); setSaved(false); }}
+          <label htmlFor="claude-mode" className="text-[13px] font-semibold">KI-Modus für die ganze App</label>
+          <select id="claude-mode" disabled={!pub || busy} value={prov === provAux ? prov : "mixed"}
+            onChange={(e) => { const next = e.target.value as Provider; setProv(next); setProvAux(next); setSaved(false); }}
             className="mt-2 block w-full rounded-lg border border-line bg-bg px-3 py-2 text-sm">
-            {sub !== subAux && <option value="mixed" disabled>Bisherige gemischte Einstellung</option>}
-            <option value="subscription">Claude-Abo – alles über Claude Code</option>
+            {prov !== provAux && <option value="mixed" disabled>Gemischte Einstellung (Faktencheck und Gliederung laufen getrennt)</option>}
+            <option value="claude-cli">Claude-Abo – alles über Claude Code</option>
             <option value="api">Anthropic-API – alles über API-Guthaben</option>
+            <option value="opencode">Kostenlos – über OpenCode (freie Modelle, ohne Key)</option>
           </select>
-          <p className="mt-2 text-xs text-ink-3">Gilt für Gliederung, Kontrollgänge, Übersicht, Sprecherzuordnung, Recherche und Faktenchecks. Das Abo kann langsamer sein und unterliegt deinen Abo-Limits. Nach dem Speichern gilt die Auswahl für neue Aufrufe; laufende Aufrufe laufen noch im bisherigen Modus zu Ende.</p>
-          {(sub || subAux) && <label className="mt-3 flex cursor-pointer items-start gap-2 text-xs text-ink-2">
+          <p className="mt-2 text-xs text-ink-3">Gilt für Gliederung, Kontrollgänge, Übersicht, Sprecherzuordnung, Recherche und Faktenchecks. Das Abo kann langsamer sein und unterliegt deinen Abo-Limits; die kostenlosen OpenCode-Modelle haben ein eigenes Kontingent und liefern schwächere Ergebnisse. Nach dem Speichern gilt die Auswahl für neue Aufrufe; laufende Aufrufe laufen noch im bisherigen Modus zu Ende.</p>
+          {(prov !== "anthropic" || provAux !== "anthropic") && <label className="mt-3 flex cursor-pointer items-start gap-2 text-xs text-ink-2">
             <input type="checkbox" checked={fallback} onChange={(e) => setFallback(e.target.checked)} className="mt-0.5 accent-accent" />
-            Bei Abo-Fehlern kostenpflichtig auf die API ausweichen
+            Bei Fehlern im Abo-/Free-Modus kostenpflichtig auf die API ausweichen
           </label>}
-          {(sub || subAux) && !fallback && <p className="mt-1 text-xs text-ink-3">Bei einem Abo-Limit pausiert der betroffene Auftrag. Es wird kein API-Guthaben verwendet.</p>}
+          {(prov !== "anthropic" || provAux !== "anthropic") && !fallback && <p className="mt-1 text-xs text-ink-3">Bei einem Limit pausiert der betroffene Auftrag beziehungsweise meldet den Fehler. Es wird kein API-Guthaben verwendet.</p>}
           {pub?.errors?.subscription && <p className="mt-2 text-xs text-bad">{pub.errors.subscription}</p>}
           {pub?.errors?.subscriptionAux && !pub?.errors?.subscription && <p className="mt-2 text-xs text-bad">{pub.errors.subscriptionAux}</p>}
+          {(prov === "opencode" || provAux === "opencode") && (
+            <div className="mt-4 space-y-3 border-t border-line pt-3">
+              <p className="text-xs text-ink-2">Kostenlose OpenCode-Modelle brauchen die lokal installierte OpenCode-CLI und keinen Schlüssel. Für die Recherche nutzt der Faktencheck das Web über die Suchmaschine – Ergebnisse fallen ohne geöffnete Quelle als „unbelegt“ durch. Transkription (Deepgram) ist ausgenommen und bleibt kostenpflichtig.</p>
+              {prov === "opencode" && (
+                <div>
+                  <label htmlFor="free-model" className="text-xs font-semibold">Free-Modell für Faktenchecks</label>
+                  <select id="free-model" disabled={!pub || busy} value={freeModel} onChange={(e) => { setFreeModel(e.target.value); setSaved(false); }}
+                    className="mt-1 block w-full rounded-lg border border-line bg-bg px-3 py-2 text-sm">
+                    {(pub?.opencodeModels ?? []).map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                  </select>
+                  {pub?.errors?.opencodeModel && <p className="mt-1 text-xs text-bad">{pub.errors.opencodeModel}</p>}
+                </div>
+              )}
+              {provAux === "opencode" && (
+                <div>
+                  <label htmlFor="free-aux-model" className="text-xs font-semibold">Free-Modell für Gliederung, Übersicht &amp; Co.</label>
+                  <select id="free-aux-model" disabled={!pub || busy} value={freeAuxModel} onChange={(e) => { setFreeAuxModel(e.target.value); setSaved(false); }}
+                    className="mt-1 block w-full rounded-lg border border-line bg-bg px-3 py-2 text-sm">
+                    {(pub?.opencodeModels ?? []).map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                  </select>
+                  {pub?.errors?.opencodeAuxModel && <p className="mt-1 text-xs text-bad">{pub.errors.opencodeAuxModel}</p>}
+                </div>
+              )}
+              <p className="text-xs text-ink-3">Die Auswahl oben setzt beide Bereiche gleich. Für eine gemischte Einstellung (zum Beispiel Free nur für die Gliederung, Claude für die Faktenchecks) die Datei <code>data/settings.json</code> von Hand anpassen: <code>llmProviderAux</code> und <code>opencodeAuxModel</code>.</p>
+            </div>
+          )}
         </div>
 
         <KeyField
-          label="Anthropic-API-Key (optional im Abo-Modus)"
+          label="Anthropic-API-Key (optional im Abo-/Free-Modus)"
           status={pub?.anthropic}
           error={pub?.errors?.anthropic}
           value={anthropicKey}
@@ -110,7 +150,7 @@ export default function SettingsPage() {
           help={
             <>
               Unter <Ext href="https://console.anthropic.com/settings/keys">console.anthropic.com → API Keys</Ext> einen Schlüssel erstellen. Das ist ein eigenes Konto, getrennt vom
-              Claude-Abo, und braucht etwas Guthaben (Billing). Nur nötig für den API-Modus oder den ausdrücklich aktivierten API-Ausweichweg.
+              Claude-Abo, und braucht etwas Guthaben (Billing). Nur nötig für den API-Modus oder den ausdrücklich aktivierten API-Ausweichweg. Im Free-Modus brauchst du keinen Schlüssel.
             </>
           }
         />
@@ -158,7 +198,7 @@ export default function SettingsPage() {
               </button>
             ))}
           </div>
-          <p className="mt-1.5 text-xs text-ink-3">Im Abo zählt jede Prüfung zum Nutzungslimit. Über die API fallen Kosten für Tokens und Websuchen an. Transkription (Deepgram) kostet unter 1 Cent pro Podcast-Minute.</p>
+          <p className="mt-1.5 text-xs text-ink-3">Im Abo zählt jede Prüfung zum Nutzungslimit. Über die API fallen Kosten für Tokens und Websuchen an. Im Free-Modus zählt das Kontingent der kostenlosen OpenCode-Modelle; die Gründlichkeit entscheidet dort das gewählte Modell. Transkription (Deepgram) kostet unter 1 Cent pro Podcast-Minute und ist vom Free-Modus ausgenommen.</p>
         </div>
 
         <button disabled={busy || !pub} className="inline-flex items-center gap-2 rounded-full bg-ink px-5 py-2.5 text-[13px] font-medium text-bg disabled:opacity-50">

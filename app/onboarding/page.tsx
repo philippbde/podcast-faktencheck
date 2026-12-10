@@ -1,7 +1,7 @@
 import { ArrowLeft, ArrowRight, BookOpen, Headphones, KeyRound, SlidersHorizontal } from "lucide-react";
 import { getSnapshot } from "@/lib/db";
 import { DEMO_ID } from "@/lib/seed";
-import { getSettings } from "@/lib/settings";
+import { getSettings, llmProviderFor } from "@/lib/settings";
 import { levelOf } from "@/lib/checklevels";
 
 export const dynamic = "force-dynamic";
@@ -11,7 +11,7 @@ const card = "scroll-mt-6 rounded-2xl border border-line bg-surface p-5 sm:p-7";
 
 export default function OnboardingPage() {
   const settings = getSettings();
-  const subscription = settings.useSubscription || (settings.useSubscriptionAux ?? settings.useSubscription);
+  const providerLabel = (p: string) => p === "opencode" ? "kostenlos über OpenCode" : p === "claude-cli" ? "über das Claude-Abo" : "über die Anthropic-API";
   const demo = getSnapshot(DEMO_ID);
   return (
     <main className="mx-auto max-w-3xl px-4 py-10 sm:px-6 sm:py-16">
@@ -37,13 +37,14 @@ export default function OnboardingPage() {
         <section id="schritt-1" className={card} aria-labelledby="zugang-title">
           <KeyRound className="mb-3 text-accent" size={22} />
           <h2 id="zugang-title" className="text-xl font-semibold">1. Zwei Zugänge einrichten</h2>
-          <p className="mt-2 text-sm text-ink-2">Deepgram wandelt Audio in Text um. Claude gliedert das Gespräch und recherchiert die Aussagen. Du brauchst beide Dienste für eigene Folgen.</p>
+          <p className="mt-2 text-sm text-ink-2">Deepgram wandelt Audio in Text um. Die KI gliedert das Gespräch und recherchiert die Aussagen – über dein Claude-Abo, die Anthropic-API oder kostenlos über OpenCode. Deepgram brauchst du in jedem Fall für eigene Folgen.</p>
           <div className="mt-4 space-y-4 text-sm">
             <div><h3 className="font-semibold">Claude: Abo oder API wählen</h3><p className="mt-1 text-ink-2">Mit einem unterstützten Claude-Abo: Claude Code auf dem Rechner installieren, auf dem die App läuft, dort im Terminal <code className="rounded bg-surface-2 px-1">claude</code> starten und anmelden. In den Einstellungen „Claude-Abo“ wählen und speichern. Die App prüft dabei die Anmeldung; Abo-Limits gelten weiterhin.</p></div>
             <div><h3 className="font-semibold">Alternativ: Anthropic-API</h3><p className="mt-1 text-ink-2">Einen API-Key mit verfügbarem Guthaben in den Einstellungen eintragen und „Anthropic-API“ wählen. API-Nutzung wird separat vom Claude-Abo berechnet. Der kostenpflichtige Ausweichweg bei Abo-Fehlern bleibt aus, sofern du ihn nicht ausdrücklich einschaltest.</p></div>
+            <div><h3 className="font-semibold">Oder: kostenlos über OpenCode</h3><p className="mt-1 text-ink-2">OpenCode auf dem Rechner installieren und einmal starten, dann in den Einstellungen „Kostenlos – über OpenCode“ wählen und ein Free-Modell aussuchen. Kein Schlüssel und kein Guthaben nötig; dafür gelten Kontingente der kostenlosen Modelle und die Ergebnisse sind schwächer als bei Claude. Die Transkription über Deepgram bleibt kostenpflichtig.</p></div>
             <div><h3 className="font-semibold">Deepgram: API-Key hinterlegen</h3><p className="mt-1 text-ink-2">Einen Deepgram-Key für die Transkription eintragen und speichern. Die Einstellungen verlinken die Anbieter und zeigen Fehler beim Verbindungstest. Deepgram wird auch im Claude-Abo-Modus separat abgerechnet.</p></div>
           </div>
-          <p className="my-4 rounded-xl bg-surface-2 p-3 text-sm">Aktuell: Claude {subscription ? "mit Abo-Nutzung konfiguriert (Anmeldung in Einstellungen prüfen)" : settings.anthropicKey ? "mit API-Key konfiguriert" : "ohne API-Key"} · Deepgram {settings.deepgramKey ? "Key vorhanden" : "Key fehlt"}.</p>
+          <p className="my-4 rounded-xl bg-surface-2 p-3 text-sm">Aktuell: KI {providerLabel(llmProviderFor(settings, "check"))} (Faktenchecks) · {providerLabel(llmProviderFor(settings, "aux"))} (Gliederung) · Deepgram {settings.deepgramKey ? "Key vorhanden" : "Key fehlt"}.</p>
           <a className={action} href="/settings">Zugänge einrichten <ArrowRight size={15} /></a>
           <p className="mt-3 text-xs text-ink-3">Danach über „Erste Schritte“ hierher zurückkehren. Die Schlüssel bleiben auf dem App-Server; Audio wird zur Transkription an Deepgram gesendet, Gesprächsinhalte werden von Claude verarbeitet. Nutze nur Aufnahmen, die du dafür verwenden darfst.</p>
         </section>

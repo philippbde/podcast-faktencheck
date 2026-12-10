@@ -1,9 +1,10 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
-import { getSettings } from "./settings";
+import { getSettings, llmProviderFor, openCodeModelFor } from "./settings";
 import { recordingFetch } from "./limits";
 import { CliError, runClaudeCli } from "./claude-cli";
+import { extractJsonValue, runOpenCodeCli } from "./opencode-cli";
 import { contextAt, fmtTime, resolveSpeaker, speakerRun, VERDICT_LABEL } from "./tree";
 import type { Claim, ConversationContext, ConversationSubject, Snapshot, Source, TopicAssessment, Verdict } from "./types";
 
@@ -30,7 +31,7 @@ const PRICES: Record<string, [number, number, number]> = {
 
 export function client() {
   const key = getSettings().anthropicKey;
-  if (!key) throw new Error("Kein Anthropic-API-Key hinterlegt und das Claude-Abo ist nicht eingeschaltet (Einstellungen).");
+  if (!key) throw new Error("Kein Anthropic-API-Key hinterlegt. Bitte in den Einstellungen Anthropic-API, Claude-Abo oder OpenCode-Free wählen.");
   return new Anthropic({ apiKey: key, maxRetries: 3, timeout: 5 * 60_000, fetch: recordingFetch });
 }
 
@@ -103,9 +104,44 @@ async function structureViaCli<T extends z.ZodTypeAny>(schema: T, system: string
   return { analysis: parsed.data, cost: run.cost };
 }
 
+/**
+ * Strukturierte Antwort über ein kostenloses OpenCode-Modell: kein JSON-Schema-Zwang
+ * der CLI, also Schema in den Prompt legen, JSON aus der Antwort holen und gegen
+ * Zod prüfen – mit einem Korrekturdurchlauf bei ungültiger Antwort.
+ */
+async function structureViaOpenCode<T extends z.ZodTypeAny>(schema: T, system: string, prompt: string, signal?: AbortSignal, purpose: "check" | "aux" = "aux", label = "Gliederung"): Promise<{ analysis: z.infer<T>; cost: Spend[] }> {
+  const { $schema: _drop, ...json } = z.toJSONSchema(schema) as Record<string, unknown>;
+  const model = openCodeModelFor(getSettings(), purpose);
+  const cost: Spend[] = [];
+  let correction = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    signal?.throwIfAborted();
+    const instruction = `${system}\n\nAntworte ausschließlich mit einem einzigen JSON-Objekt, ohne Markdown-Codeblock und ohne Erklärung. Das Objekt muss exakt diesem Schema folgen:\n${JSON.stringify(json)}\nAlle Felder des Schemas müssen vorhanden sein; für leere Ergebnisse leere Arrays beziehungsweise null verwenden.${correction}`;
+    let run;
+    try {
+      run = await runOpenCodeCli({ prompt, system: instruction, model, web: false, signal, timeoutMs: 3 * 60_000 });
+    } catch (e) {
+      throw Object.assign(e instanceof Error ? e : new Error(String(e)), { cost: [...cost, ...((e as { cost?: Spend[] }).cost ?? [])] });
+    }
+    cost.push(...run.cost);
+    const parsed = schema.safeParse(extractJsonValue(run.text));
+    if (parsed.success) return { analysis: parsed.data, cost };
+    const reason = parsed.error.issues.slice(0, 8).map(issue => `${issue.path.join(".") || "Antwort"}: ${issue.message}`).join("; ");
+    if (attempt === 1) throw new CliError(`${label} unvollständig (ungültige Antwort über OpenCode-Free: ${reason}).`, cost);
+    correction = `\nDeine vorige Antwort war ungültig: ${reason}. Erstelle die Antwort erneut als vollständiges JSON-Objekt nach dem Schema.`;
+  }
+  throw new CliError(`${label} konnte nicht erstellt werden.`, cost);
+}
+
 /** Strukturierte redaktionelle Aufgaben ohne Recherchewerkzeuge. */
 async function editorial<T extends z.ZodTypeAny>(label: string, schema: T, system: string, prompt: string, model: string, maxTokens: number, signal?: AbortSignal) {
-  const sub = await viaSubscription(label, () => structureViaCli(schema, system, prompt, signal, model), signal, "aux");
+  const sub = await viaProvider(
+    label,
+    () => structureViaCli(schema, system, prompt, signal, model),
+    () => structureViaOpenCode(schema, system, prompt, signal, "aux", label),
+    signal,
+    "aux",
+  );
   if (sub.value) return sub.value;
   const cost = [...sub.cost];
   try {
@@ -331,7 +367,13 @@ export async function analyzeChunk(
       : "",
   ].join("\n");
 
-  const sub = await viaSubscription("Gliederung", () => structureViaCli(AnalysisZ, STRUCTURE_SYSTEM, user, signal), signal, "aux");
+  const sub = await viaProvider(
+    "Gliederung",
+    () => structureViaCli(AnalysisZ, STRUCTURE_SYSTEM, user, signal),
+    () => structureViaOpenCode(AnalysisZ, STRUCTURE_SYSTEM, user, signal, "aux", "Gliederung"),
+    signal,
+    "aux",
+  );
   if (sub.value) return sub.value;
 
   const cost = [...sub.cost];
@@ -663,17 +705,28 @@ const CHECK_SYSTEM = `Prüfe Podcast-Aussagen fair anhand öffentlicher Quellen.
 - true: Die gemeinte Aussage stimmt einschließlich vertretbarer Rundung. partly: Nur ein Teil stimmt. misleading: Formal richtig, erzeugt einen falschen Eindruck. false: Auch die plausible Lesart ist widerlegt. unsupported: Nach der Suche fehlen tragfähige Belege für ein Urteil.
 - finding: konkreter Befund in einem kurzen deutschen Satz. reasoning: zwei bis vier Sätze zur geprüften Lesart, zum entscheidenden Beleg und ggf. zum Einwand. Für jedes Urteil nur tatsächlich konsultierte URLs mit Titel und relevanter Belegstelle angeben. Bei unsupported die konkrete Beleglücke nennen. Keine erfundenen Quellen.`;
 
-/** Die API ist nach einem Abo-Fehler nur bei ausdrücklich aktiviertem Ausweichweg erlaubt. */
-async function viaSubscription<T extends { cost: Spend[] }>(label: string, cli: () => Promise<T>, signal?: AbortSignal, purpose: "check" | "aux" = "check"): Promise<{ value: T | null; cost: Spend[] }> {
+/**
+ * Verteiler je Aufgabe: Anthropic-API, Claude-Abo (CLI) oder kostenloses
+ * OpenCode-Modell (CLI). Die API ist nach einem Fehler im Abo-/Free-Modus nur
+ * bei ausdrücklich aktiviertem Ausweichweg und hinterlegtem Key erlaubt.
+ */
+async function viaProvider<T extends { cost: Spend[] }>(
+  label: string,
+  viaClaudeCli: () => Promise<T>,
+  viaOpenCode: () => Promise<T>,
+  signal?: AbortSignal,
+  purpose: "check" | "aux" = "check",
+): Promise<{ value: T | null; cost: Spend[] }> {
   const settings = getSettings();
-  if (!(purpose === "aux" ? settings.useSubscriptionAux ?? settings.useSubscription : settings.useSubscription)) return { value: null, cost: [] };
+  const provider = llmProviderFor(settings, purpose);
+  if (provider === "anthropic") return { value: null, cost: [] };
   try {
-    return { value: await cli(), cost: [] };
+    return { value: await (provider === "opencode" ? viaOpenCode() : viaClaudeCli()), cost: [] };
   } catch (e) {
     if (signal?.aborted) throw e;
     const cost = (e as { cost?: Spend[] }).cost ?? [];
     if (!settings.subscriptionApiFallback || !settings.anthropicKey) throw Object.assign(e instanceof Error ? e : new Error(String(e)), { cost });
-    console.warn(`[abo] ${label} über das Abo fehlgeschlagen, nehme die API:`, e instanceof Error ? e.message : e);
+    console.warn(`[${provider}] ${label} fehlgeschlagen, nehme die API:`, e instanceof Error ? e.message : e);
     return { value: null, cost };
   }
 }
@@ -789,7 +842,10 @@ export async function checkClaims(s: Snapshot, ids: string[], forceFast = false,
   if (ctx) system.push({ type: "text", text: ctx });
   system[system.length - 1].cache_control = { type: "ephemeral" };
 
-  const sub = await viaSubscription(
+  const jsonShape = grouped
+    ? `{"results":[{"claimId":"<ID der Aussage>","verdict":"true|partly|misleading|false|unsupported","finding":"<ein Satz>","confidence":0.0,"reasoning":"<2-4 Sätze>","sources":[{"title":"<Titel>","url":"<URL>","snippet":"<Belegstelle>"}]}]}`
+    : `{"verdict":"true|partly|misleading|false|unsupported","finding":"<ein Satz>","confidence":0.0,"reasoning":"<2-4 Sätze>","sources":[{"title":"<Titel>","url":"<URL>","snippet":"<Belegstelle>"}]}`;
+  const sub = await viaProvider(
     "Faktencheck",
     async () => {
       const run = await runClaudeCli({
@@ -806,6 +862,31 @@ export async function checkClaims(s: Snapshot, ids: string[], forceFast = false,
       try {
         const consulted = new Set(run.sourceUrls.map(sourceUrl).filter((url): url is string => !!url));
         return { results: readResults(run.structured, consulted), cost: run.cost };
+      } catch (e) {
+        throw new CliError(e instanceof Error ? e.message : "Ungültiges Prüfergebnis", run.cost);
+      }
+    },
+    async () => {
+      // Free-Modelle haben kein eigenes Suchwerkzeug: Suche über eine
+      // Suchmaschinen-URL per webfetch, dann die Primärquelle öffnen.
+      // Die Quellenprüfung (readResults) gilt unverändert.
+      const run = await runOpenCodeCli({
+        prompt: user,
+        system: CHECK_SYSTEM + groupRule
+          + `\nNutze das Werkzeug webfetch für die Recherche. Beginne mit einer gezielten Suche über https://www.bing.com/search?q=<URL-codierte Suchbegriffe> und öffne dann die passendste Primärquelle direkt mit webfetch. Ziele auf höchstens ${searchLimit} Suchen für den gesamten Auftrag; öffne danach nur Quellen, die du zitieren willst.`
+          + `\nAntworte ausschließlich mit einem einzigen JSON-Objekt ohne Markdown und ohne Erklärung, exakt in dieser Form: ${jsonShape}`
+          + (ctx ? "\n" + ctx : ""),
+        model: openCodeModelFor(getSettings(), "check"),
+        web: true,
+        timeoutMs: (thorough ? 8 : 5) * 60_000,
+        signal,
+      });
+      if (!run.toolUses.includes("webfetch")) throw new CliError("Prüfergebnis ohne Webrecherche abgelehnt.", run.cost);
+      const value = extractJsonValue(run.text);
+      if (value === undefined) throw new CliError("Prüfergebnis ohne verwertbares JSON abgelehnt.", run.cost);
+      try {
+        const consulted = new Set(run.sourceUrls.map(sourceUrl).filter((url): url is string => !!url));
+        return { results: readResults(value, consulted), cost: run.cost };
       } catch (e) {
         throw new CliError(e instanceof Error ? e.message : "Ungültiges Prüfergebnis", run.cost);
       }
@@ -896,6 +977,7 @@ export async function testAnthropic(key: string) {
 
 /** Übersetzt typische API-Fehler in verständliche deutsche Hinweise. */
 export function friendlyError(e: unknown): string {
+  if (e instanceof CliError && /kostenlose OpenCode-Kontingent/i.test(e.message)) return `${e.message} Alternativ in den Einstellungen ein anderes Modell oder Claude wählen.`;
   if (e instanceof Anthropic.AuthenticationError) return "Der Anthropic-Key ist ungültig – bitte in den Einstellungen erneuern.";
   if (e instanceof Anthropic.RateLimitError) return "Anthropic meldet zu viele Anfragen – bitte kurz warten und erneut prüfen.";
   if (e instanceof Anthropic.BadRequestError && /credit balance/i.test(e.message))
@@ -919,7 +1001,7 @@ const RESEARCH_SYSTEM = `Du bereitest Hintergrundwissen zu einer Podcast-Folge v
 
 export async function researchContext(s: Snapshot, notes: string, signal?: AbortSignal): Promise<{ dossier: string; cost: Spend[] }> {
   const task = `Podcast/Folge in der App: ${s.session.title}${s.session.sourceUrl ? `\nFeed/Quelle: ${s.session.sourceUrl}` : ""}\nAufgenommen/angelegt am ${new Date(s.session.createdAt).toLocaleDateString("de-DE")}\n\nRechercheauftrag des Nutzers (Notizen, Titel, Links):\n${notes}`;
-  const sub = await viaSubscription(
+  const sub = await viaProvider(
     "Recherche",
     async () => {
       const run = await runClaudeCli({
@@ -927,6 +1009,22 @@ export async function researchContext(s: Snapshot, notes: string, signal?: Abort
         system: RESEARCH_SYSTEM.replace("mit web_fetch", "mit WebFetch").replace("mit web_search", "mit WebSearch"),
         model: MODEL_CHECK_FAST, effort: "low", maxTurns: 6,
         tools: ["WebSearch", "WebFetch"],
+        signal,
+      });
+      const dossier = run.text.trim();
+      if (!dossier) throw new CliError("Die Recherche hat kein Ergebnis geliefert.", run.cost);
+      return { dossier, cost: run.cost };
+    },
+    async () => {
+      const run = await runOpenCodeCli({
+        prompt: task,
+        system: RESEARCH_SYSTEM
+          .replace("mit web_fetch", "mit webfetch (URL direkt abrufen)")
+          .replace("mit web_search", "mit webfetch über eine Suchmaschinen-URL (z. B. https://www.bing.com/search?q=<URL-codierte Suchbegriffe>)")
+          + "\nAntworte nur mit dem Dossier, ohne Einleitung.",
+        model: openCodeModelFor(getSettings(), "aux"),
+        web: true,
+        timeoutMs: 5 * 60_000,
         signal,
       });
       const dossier = run.text.trim();

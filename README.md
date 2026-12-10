@@ -48,6 +48,7 @@ In **Einstellungen** werden eingegebene Schlüssel vor dem Speichern getestet. D
 | **Deepgram** | API-Key mit verfügbarem Guthaben eintragen. Wird auch im Claude-Abo-Modus separat abgerechnet. |
 | **Claude-Abo** | Claude Code installieren, im Terminal `claude` starten und anmelden. In der App „Claude-Abo“ wählen und speichern. Abo-Limits gelten weiterhin. |
 | **Anthropic-API** | Alternativ „Anthropic-API“ wählen und einen API-Key mit Guthaben hinterlegen. Die API wird separat vom Claude-Abo abgerechnet. |
+| **OpenCode (kostenlos)** | OpenCode installieren und einmal starten, dann „Kostenlos – über OpenCode“ wählen und ein Free-Modell aussuchen. Kein Schlüssel nötig; Kontingente und schwächere Ergebnisse beachten. Für Faktenchecks und Recherche läuft die Webrecherche über die Suchmaschine (Bing) per Direktabruf – Urteile ohne geöffnete Quelle gelten als „unbelegt“. Deepgram für die Transkription ist ausgenommen und bleibt kostenpflichtig. |
 
 Die Moduswahl gilt für neue Aufrufe der App. Laufende Aufrufe enden in ihrem bisherigen Modus. Ein automatischer kostenpflichtiger Rückfall vom Abo auf die API ist standardmäßig deaktiviert und muss ausdrücklich aktiviert werden.
 

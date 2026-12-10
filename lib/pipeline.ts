@@ -5,7 +5,7 @@ import { bootedAt, statsOf, traceAnalysis, traceAudio, traceCall } from "./debug
 import { DEEPGRAM_USD_PER_MIN, DeepgramLive, transcribeFile, transcribeUrl, type RawSegment } from "./deepgram";
 import { downloadEpisode, episodeFile } from "./episodefile";
 import { stricter } from "./checklevels";
-import { claudeReady, getSettings } from "./settings";
+import { claudeReady, getSettings, llmProviderFor, openCodeModelFor } from "./settings";
 import { assessedMembers, assessmentOf, assessmentStale, centralClaim, conversationTopic, isOpenClaim, subjectKey, tickerAt, sameSubject, subjectOf, subjectTopicId, claimsOfTopic, newId, researchGroupKey, speakerRun, resolveSpeaker, restructure, type Restructure } from "./tree";
 import type { Claim, ConversationSubject, Op, Segment, Session, Snapshot } from "./types";
 
@@ -1750,6 +1750,9 @@ export function debugInfo(sid: string) {
     research: researches.has(sid) ? now - researches.get(sid)!.startedAt : null,
     settings: {
       useSubscription: settings.useSubscription,
+      llmProvider: llmProviderFor(settings, "check"),
+      llmProviderAux: llmProviderFor(settings, "aux"),
+      opencodeModel: openCodeModelFor(settings, "check"),
       checkQuality: settings.checkQuality,
       threshold: settings.autoCheckThreshold,
       effectiveThreshold: eff.threshold,
