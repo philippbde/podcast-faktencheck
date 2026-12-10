@@ -17,6 +17,8 @@ function load(file, mocks) {
   return context.exports;
 }
 const tree = load('lib/tree.ts', {});
+const prices = load('lib/prices.ts', {});
+const calltrace = load('lib/calltrace.ts', {});
 function claude(settings, answer) {
   const calls = [];
   const api = load('lib/claude.ts', {
@@ -25,6 +27,8 @@ function claude(settings, answer) {
     './settings': { getSettings: () => ({ anthropicKey: '', checkQuality: 'fast', useSubscription: true, ...settings }) },
     './limits': { recordingFetch: undefined },
     './tree': tree,
+    './calltrace': calltrace,
+    './prices': prices,
     './claude-cli': {
       CliError: Error,
       runClaudeCli: async (opts) => { calls.push(opts); return { structured: answer(opts), toolUses: ['WebSearch'], sourceUrls: [], cost: [] }; },
