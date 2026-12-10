@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Claim, ConversationContext, Op, Session, SessionListItem, Snapshot, Verdict } from "./types";
 import { legacyReportTitle, applyOp, resolveSpeaker, voiceOf } from "./tree";
-import { publish } from "./bus";
+import { publish, publishResync } from "./bus";
 import { seedDemo } from "./seed";
 
 const SCHEMA = `
@@ -96,11 +96,16 @@ function migrate(d: DatabaseSync) {
     } catch {}
   }
   try { d.exec("ALTER TABLE sessions ADD COLUMN current_topic_id TEXT"); } catch {}
+  try { d.exec("ALTER TABLE sessions ADD COLUMN reviewed_until REAL NOT NULL DEFAULT 0"); } catch {}
+  for (const col of ["profile", "focus", "overview"]) {
+    try { d.exec(`ALTER TABLE sessions ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`); } catch {}
+  }
   if (d.prepare("PRAGMA table_info(topics)").all().some(col => col.name === "review")) {
     d.exec(`INSERT OR IGNORE INTO historical_reviews (session_id,topic_id,original_topic_id,review)
       SELECT session_id,id,id,review FROM topics WHERE review IS NOT NULL AND review != ''`);
   }
   try { d.exec("ALTER TABLE claims ADD COLUMN research_group TEXT"); } catch {}
+  try { d.exec("ALTER TABLE claims ADD COLUMN aside INTEGER NOT NULL DEFAULT 0"); } catch {}
   try { d.exec("ALTER TABLE claims ADD COLUMN by_user INTEGER NOT NULL DEFAULT 0"); } catch {}
   try { d.exec("ALTER TABLE claims ADD COLUMN user_note TEXT NOT NULL DEFAULT ''"); } catch {}
   try {
@@ -109,6 +114,17 @@ function migrate(d: DatabaseSync) {
 }
 
 type Row = Record<string, unknown>;
+
+/** Übersichten im alten Format (vor den Abschnitten) gelten als nicht vorhanden. */
+function parseOverview(raw: unknown): Session["overview"] {
+  if (typeof raw !== "string" || !raw) return undefined;
+  try {
+    const o = JSON.parse(raw);
+    return Array.isArray(o?.sections) ? o : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function toSession(r: Row): Session {
   return {
@@ -125,6 +141,10 @@ function toSession(r: Row): Session {
     progress: (r.progress as string) ?? "",
     costUsd: (r.cost_usd as number) ?? 0,
     analyzedUntil: (r.analyzed_until as number) ?? 0,
+    reviewedUntil: (r.reviewed_until as number) ?? 0,
+    profile: (r.profile as string) ?? "",
+    focus: (r.focus as string) ?? "",
+    overview: parseOverview(r.overview),
     contextNotes: (r.context_notes as string) ?? "",
     contextDossier: (r.context_dossier as string) ?? "",
     contextStatus: ((r.context_status as string) ?? "") as Session["contextStatus"],
@@ -152,6 +172,7 @@ function toClaim(r: Row): Claim {
     finding: (r.finding as string) ?? "",
     userNote: (r.user_note as string) || undefined,
     byUser: r.by_user ? true : undefined,
+    aside: r.aside ? true : undefined,
     sources: JSON.parse(r.sources as string),
     checkedAt: (r.checked_at as string) ?? null,
     position: r.position as number,
@@ -264,9 +285,9 @@ export function persistOp(sessionId: string, op: Op) {
     case "add_claim": {
       const c = op.claim;
       d.prepare(
-        `INSERT INTO claims (id,session_id,aspect_id,text,quote,speaker_id,start,segment_id,type,checkworthiness,verdict,confidence,reasoning,sources,checked_at,position,finding,source_speaker_id,by_user,manual_speaker_id,research_group)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      ).run(c.id, sessionId, c.aspectId, c.text, c.quote, resolveSpeaker(getSnapshot(sessionId)!, voiceOf(c)), c.start, c.segmentId, c.type, c.checkworthiness, c.verdict, c.confidence, c.reasoning, JSON.stringify(c.sources), c.checkedAt, c.position, c.finding, c.sourceSpeakerId ?? c.speakerId, c.byUser ? 1 : 0, c.manualSpeakerId ?? null, c.researchGroup ?? "");
+        `INSERT INTO claims (id,session_id,aspect_id,text,quote,speaker_id,start,segment_id,type,checkworthiness,verdict,confidence,reasoning,sources,checked_at,position,finding,source_speaker_id,by_user,manual_speaker_id,research_group,aside)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      ).run(c.id, sessionId, c.aspectId, c.text, c.quote, resolveSpeaker(getSnapshot(sessionId)!, voiceOf(c)), c.start, c.segmentId, c.type, c.checkworthiness, c.verdict, c.confidence, c.reasoning, JSON.stringify(c.sources), c.checkedAt, c.position, c.finding, c.sourceSpeakerId ?? c.speakerId, c.byUser ? 1 : 0, c.manualSpeakerId ?? null, c.researchGroup ?? "", c.aside ? 1 : 0);
       break;
     }
     case "rename":
@@ -339,11 +360,37 @@ export function persistOp(sessionId: string, op: Op) {
       d.prepare("INSERT OR IGNORE INTO speakers (id,session_id,label,name,color) VALUES (?,?,?,?,?)").run(op.speaker.id, sessionId, op.speaker.label, op.speaker.name, op.speaker.color);
       break;
     case "session_meta": {
-      const cols: Record<string, string> = { status: "status", progress: "progress", costUsd: "cost_usd", analyzedUntil: "analyzed_until", title: "title", summary: "summary", contextNotes: "context_notes", contextDossier: "context_dossier", contextStatus: "context_status", throttle: "throttle", currentTopicId: "current_topic_id" };
-      for (const [k, v] of Object.entries(op.patch)) if (cols[k] && v !== undefined) d.prepare(`UPDATE sessions SET ${cols[k]} = ? WHERE id = ?`).run(typeof v === "boolean" ? Number(v) : v as string | number, sessionId);
+      const cols: Record<string, string> = { status: "status", progress: "progress", costUsd: "cost_usd", analyzedUntil: "analyzed_until", reviewedUntil: "reviewed_until", profile: "profile", focus: "focus", overview: "overview", title: "title", summary: "summary", contextNotes: "context_notes", contextDossier: "context_dossier", contextStatus: "context_status", throttle: "throttle", currentTopicId: "current_topic_id" };
+      for (const [k, v] of Object.entries(op.patch)) if (cols[k] && v !== undefined) d.prepare(`UPDATE sessions SET ${cols[k]} = ? WHERE id = ?`).run(typeof v === "boolean" ? Number(v) : typeof v === "object" ? JSON.stringify(v) : v as string | number, sessionId);
       break;
     }
   }
+}
+
+/** Schreibt eine umgebaute Gliederung (Kontrolldurchgang) und schickt allen Ansichten den neuen Stand. */
+export function saveStructure(sessionId: string, next: Snapshot) {
+  const d = db();
+  d.exec("BEGIN IMMEDIATE");
+  try {
+    const move = d.prepare("UPDATE claims SET aspect_id = ?, research_group = ?, aside = ? WHERE session_id = ? AND id = ?");
+    for (const c of next.claims) move.run(c.aspectId, c.researchGroup ?? "", c.aside ? 1 : 0, sessionId, c.id);
+    for (const [table, rows] of [["claims", next.claims], ["aspects", next.aspects], ["topics", next.topics]] as const) {
+      const keep = new Set(rows.map((x) => x.id));
+      const drop = d.prepare(`DELETE FROM ${table} WHERE session_id = ? AND id = ?`);
+      for (const x of d.prepare(`SELECT id FROM ${table} WHERE session_id = ?`).all(sessionId) as { id: string }[]) {
+        if (!keep.has(x.id)) drop.run(sessionId, x.id);
+      }
+    }
+    d.prepare("DELETE FROM conversation_contexts WHERE session_id = ?").run(sessionId);
+    const context = d.prepare("INSERT OR REPLACE INTO conversation_contexts (session_id,owner_id,research_group,at,text,central_claim_id,current) VALUES (?,?,?,?,?,?,?)");
+    for (const c of next.contexts ?? []) context.run(sessionId, c.ownerId, c.researchGroup ?? "", c.at, c.text, c.centralClaimId, Number(c.current));
+    d.prepare("UPDATE sessions SET current_topic_id = ? WHERE id = ?").run(next.session.currentTopicId ?? null, sessionId);
+    d.exec("COMMIT");
+  } catch (e) {
+    d.exec("ROLLBACK");
+    throw e;
+  }
+  publishResync(sessionId);
 }
 
 /** Persistiert und verteilt eine Operation an alle offenen Ansichten. */

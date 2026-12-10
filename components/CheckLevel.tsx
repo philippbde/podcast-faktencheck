@@ -37,7 +37,7 @@ export function useCheckThreshold() {
 }
 
 /**
- * Stufenwahl, speichert sofort. Beim Hochstufen werden schon erkannte Fakten laufender Folgen
+ * Stufenwahl, speichert sofort. Beim Hochstufen werden schon erkannte Aussagen laufender Folgen
  * nachträglich geprüft – das meldet onSaved.
  */
 export function CheckLevelPicker({ compact = false, onSaved, throttledSessionId }: { compact?: boolean; onSaved?: (msg: string) => void; throttledSessionId?: string }) {
@@ -71,7 +71,7 @@ export function CheckLevelPicker({ compact = false, onSaved, throttledSessionId 
       }
       onSaved?.(
         `Automatisch prüfen: ${levelOf(p.autoCheckThreshold).label}.${throttleMessage}` +
-          (queued > 0 ? ` ${queued} bereits erkannte ${queued === 1 ? "Fakt wird" : "Fakten werden"} jetzt nachgeprüft.` : ""),
+          (queued > 0 ? ` ${queued} bereits erkannte ${queued === 1 ? "Aussage wird" : "Aussagen werden"} jetzt nachgeprüft.` : ""),
       );
     } catch {
       onSaved?.("Prüfstufe konnte nicht gespeichert werden. Bitte erneut versuchen.");
@@ -98,7 +98,7 @@ export function CheckLevelPicker({ compact = false, onSaved, throttledSessionId 
                 ? `Gilt gerade wegen der Kostenbremse (über 2 $). Eingestellt ist „${cur?.label}“. Klick hebt die Bremse für diese Folge auf.`
                 : configured
                   ? "So eingestellt, wird in dieser Folge aber wegen der Kostenbremse gerade nicht angewendet. Klick hebt die Bremse auf."
-                  : `${l.hint} · ${l.cost}`
+                  : `${l.hint} · API: ${l.cost}`
             }
             className={
               compact
@@ -112,7 +112,7 @@ export function CheckLevelPicker({ compact = false, onSaved, throttledSessionId 
               <>
                 <span className="block text-[13px] font-medium">{l.label}</span>
                 <span className="block text-xs text-ink-3">{l.hint}</span>
-                <span className="mt-1 block text-xs text-ink-2 tabular-nums">{l.cost}</span>
+                <span className="mt-1 block text-xs text-ink-2 tabular-nums">API: {l.cost}</span>
               </>
             )}
           </button>

@@ -1,5 +1,5 @@
 import { getSnapshot } from "@/lib/db";
-import { aspectsOf, claimsOfAspect as allClaimsOfAspect, findingOf, fmtTime, speakerName, topicsSorted, VERDICT_LABEL } from "@/lib/tree";
+import { aspectsOf, claimsOfAspect as allClaimsOfAspect, findingOf, isProblemVerdict, fmtTime, speakerName, topicsSorted, VERDICT_LABEL } from "@/lib/tree";
 
 export const dynamic = "force-dynamic";
 
@@ -16,9 +16,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     });
   }
 
-  // ?only=problems: nur falsche, irreführende und teilweise richtige Aussagen, ohne leere Themen
+  // ?only=problems: falsche, irreführende, teilweise richtige und unbelegte Aussagen, ohne leere Themen
   const onlyProblems = new URL(req.url).searchParams.get("only") === "problems";
-  const claimsOfAspect = (aspectId: string) => allClaimsOfAspect(s, aspectId).filter((c) => !onlyProblems || ["false", "misleading", "partly"].includes(c.verdict));
+  const claimsOfAspect = (aspectId: string) => allClaimsOfAspect(s, aspectId).filter((c) => !onlyProblems || isProblemVerdict(c.verdict));
 
   const L: string[] = [`# ${s.session.title}`, "", s.session.summary, ""];
   for (const t of topicsSorted(s)) {

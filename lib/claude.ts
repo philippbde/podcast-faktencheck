@@ -4,11 +4,13 @@ import { z } from "zod";
 import { getSettings } from "./settings";
 import { recordingFetch } from "./limits";
 import { CliError, runClaudeCli } from "./claude-cli";
-import { contextAt, fmtTime, resolveSpeaker, speakerRun } from "./tree";
+import { contextAt, fmtTime, resolveSpeaker, speakerRun, VERDICT_LABEL } from "./tree";
 import type { ConversationContext, Snapshot, Source, Verdict } from "./types";
 
 /** Gliederung: Haiku (sehr günstig, läuft oft). Faktencheck: Sonnet, wahlweise Opus. */
 export const MODEL_STRUCTURE = "claude-haiku-5-5";
+/** Kontrolldurchgang durch die Gliederung: seltener, dafür gründlicher. */
+export const MODEL_REVIEW = "claude-sonnet-5-5";
 export const MODEL_CHECK_THOROUGH = "claude-opus-5-5";
 export const MODEL_CHECK_FAST = "claude-sonnet-5-5";
 const checkModel = () => (getSettings().checkQuality === "thorough" ? MODEL_CHECK_THOROUGH : MODEL_CHECK_FAST);
@@ -72,6 +74,7 @@ const AnalysisZ = z.object({
       quote: z.string(),
       type: ClaimTypeZ,
       checkworthiness: z.number(),
+      aside: z.boolean(),
     }),
   ),
   claim_updates: z.array(z.object({ id: z.string(), text: z.string(), quote: z.string(), checkworthiness: z.number() })),
@@ -92,13 +95,28 @@ const AnalysisZ = z.object({
 export type Analysis = z.infer<typeof AnalysisZ>;
 
 /** Gliederung über das Abo: Haiku per `claude -p`, ohne Werkzeuge, Ergebnis als strukturierte Ausgabe. */
-async function structureViaCli<T extends z.ZodTypeAny>(schema: T, system: string, prompt: string, signal?: AbortSignal): Promise<{ analysis: z.infer<T>; cost: Spend[] }> {
+async function structureViaCli<T extends z.ZodTypeAny>(schema: T, system: string, prompt: string, signal?: AbortSignal, model: string = MODEL_STRUCTURE): Promise<{ analysis: z.infer<T>; cost: Spend[] }> {
   const { $schema: _drop, ...json } = z.toJSONSchema(schema) as Record<string, unknown>;
-  const run = await runClaudeCli({ prompt, system, model: MODEL_STRUCTURE, tools: [], schema: json, signal, timeoutMs: 3 * 60_000 });
+  const run = await runClaudeCli({ prompt, system, model, tools: [], schema: json, signal, timeoutMs: 3 * 60_000 });
   const parsed = schema.safeParse(run.structured);
   if (!parsed.success) throw new CliError("Gliederung unvollständig (ungültige Antwort über das Abo).", run.cost);
   return { analysis: parsed.data, cost: run.cost };
 }
+
+/** Was ein Fakt ist – gilt für die laufende Gliederung und den Kontrolldurchgang. */
+const CLAIM_RULES = `- Alles, was du schreibst, ist Deutsch, auch wenn der Podcast englisch ist. "quote" bleibt im Originalwortlaut.
+- Fakten: nur Aussagen, die man mit öffentlichen Quellen prüfen könnte oder die als Tatsache behauptet werden – Zahlen, Ereignisse, Studienergebnisse, Zitate, Rechtslage. Formuliere sie eigenständig verständlich (wer, was, wann), ein Satz. Meinungen und Prognosen nur aufnehmen, wenn sie als Tatsache auftreten, und dann als "opinion"/"forecast" markieren. Keine Doppelungen zu bereits erfassten Fakten.
+- Erfasse ALLE eigenständig prüfbaren Teilbehauptungen, auch kleine Details, Beispiele und sachliche Voraussetzungen. Eine vorhandene Kernaussage, Zusammenfassung oder research_group deckt nicht automatisch die weiteren Fakten desselben Gegenstands ab. Zerlege Aussagen mit unterschiedlichen Belegen oder möglichen Urteilen in eigene Fakten; halte bloße Wiederholungen und Präzisierungen desselben Fakts zusammen. Beispiel: „Der Anbieter veröffentlichte Modell X, es hat 200.000 Token Kontext und erreicht 80 % im Test Y“ ergibt drei Fakten mit gemeinsamer research_group. Auch Funktionsweise, technische Grenzen, Ressourcenbedarf, historische Vergleiche und konkret genannte Vorfälle sind recherchierbar, nicht nur Zahlen und Schlagzeilen.
+- Erfassung und automatische Prüfung sind getrennt: checkworthiness priorisiert nur die spätere Recherche. Lass belegbare Nebendetails niemals wegen geringer Wichtigkeit weg. Erfinde keine Aussage aus einer Frage, einer Vermutung oder einer unvollständigen Transkription; bewahre Unsicherheit und Bedingungen im Fakt. Werbung, Smalltalk und rein persönliche Erlebnisse brauchen keine Fakten.
+- Formuliere den Fakt als die Sache selbst, nicht als Bericht über das Sprechen: Wer im Podcast spricht, zeigt die App ohnehin an. Also „Rund 85 % der Teile humanoider Roboter stammen aus China.“ statt „Klöckner sagt, in seinen Vorträgen betone er, dass 85 % …“ und statt „laut Sprecher/Moderation …“. Rahmungen wie „ich sage gern“, „in meinen Vorträgen“, „ich habe gelesen“ lässt du weg. Eine Zuschreibung gehört nur dann in den Text, wenn sie selbst geprüft werden soll: ein Zitat oder eine Handlung einer Person außerhalb des Gesprächs („Jensen Huang sagte vor dem Kongress, …“) oder eine genannte Quelle für eine Zahl („laut Reuters …“, „laut einer Bain-Studie …“).
+- Nimm Einschränkungen und Präzisierungen des Sprechers in den Fakt auf (Bezugsgröße, Zeitraum, Region, „bei humanoiden Robotern“), denn sie entscheiden, ob die Aussage stimmt. Präzisiert oder korrigiert jemand später einen bereits erfassten Fakt (z. B. „die 85 Prozent beziehe ich auf humanoide Roboter“), lege keinen neuen an, sondern gib in claim_updates die ID des Fakts (aus der <gliederung>, Form [c_…]) mit neuem text, quote und checkworthiness zurück. Sonst ein leeres Array.
+- checkworthiness (0–1): Bewerte den Inhalt, nicht die Rahmung. Hoch (≥ 0,75): konkrete Zahlen, Anteile, Rekorde, Kausalbehauptungen und Ereignisse, die für das Argument tragen und bei denen ein Hörer sich fragt „stimmt das wirklich?“ – erst recht, wenn sie überraschend, zugespitzt oder strittig sind. Mittel (0,4–0,7): belegbare Details am Rande. Niedrig (< 0,4): Allgemeinwissen, Nebensächliches, Anekdoten, persönliche Erlebnisse, Aussagen darüber, was jemand gern sagt oder meint.
+- research_group ist das Gesprächsthema: der fortlaufende Gesprächsstrang, den Hörer im Ticker als eine Karte sehen (kurzer Titel, z. B. „Whoop-Alternativen“ oder „Snowflake · Quartalszahlen Q3 FY27“). Ein Strang entwickelt sich weiter: Neue Aspekte, Beispiele, Produkte, Vergleiche, Zahlen und Einwände zum selben Gegenstand sind Fakten im laufenden Gesprächsthema, kein neues. Kurze Abschweifungen, nach denen das Gespräch zurückkehrt, bleiben ebenfalls darin.
+- Ein neues Gesprächsthema beginnt nur bei einem echten Themensprung, und was als Sprung zählt, folgt der Form des Gesprächs (<gespraechsprofil>): in der Nachrichtenrunde oder im Einordnungsspiel die nächste Meldung, bei Hörerfragen die nächste Frage, im Interview die nächste Frage oder These, in der Debatte der nächste Streitpunkt, im Erklärstück der nächste große Schritt. Im Zweifel weiterführen. Verwende dafür exakt den bisherigen Titel und denselben Aspekt (siehe <laufendes_gespraechsthema>); der Titel darf breit genug sein, um den Strang zu tragen. Auch der ersten passenden Aussage den Titel geben. Bei Einzelthemen null. Jede Teilbehauptung behält ihr eigenes Urteil.
+- Dasselbe gilt eine Ebene höher: Neue Themenbereiche und Unterthemen nur bei einem echten Themensprung; sonst bestehende verwenden, ihre Zusammenfassung (summaries) fortschreiben und den Titel (renames) erweitern, wenn er zu eng geworden ist.
+- segment_id: die ID des Transkript-Abschnitts, in dem die Aussage fällt.
+- aside (Beiwerk): Wesentlich (false) ist, was in diesem Gespräch etwas trägt: worauf eine Einschätzung, These oder Pointe beruht, was die Leitfrage beantwortet oder was ein Hörer dieses Formats nachprüfen will. Beiwerk (true) sind Randdetails, ohne die das Gespräch dasselbe bliebe: Ausschmückungen, Anekdoten, Selbstbezüge, nebenbei Genanntes. Maßstab ist das <gespraechsprofil>; ein <fokus_des_hoerers> geht ihm vor. Auch Beiwerk vollständig erfassen.
+- Zuschnitt: Richte die Themenbereiche nach der Form des Gesprächs (<gespraechsprofil>). Nachrichtenrunde oder Einordnungsspiel: je Meldung ein Themenbereich. Interview: Themenbereiche folgen den Fragen und Thesen des Gasts. Erklärstück: sie folgen den Erklärschritten. Debatte: je Streitpunkt einer.`;
 
 const STRUCTURE_SYSTEM = `Du gliederst Podcast-Gespräche für einen Faktencheck. Die Hörer navigieren in Themenbereichen (new_topics) und Unterthemen (new_aspects). Im Ticker sehen sie konkrete Gesprächsthemen mit Kontext und überprüfbaren Aussagen („Fakten“). Ein benannter research_group ist der Titel dieses Gesprächsthemas, kein weiterer Typ von Aussage.
 
@@ -106,13 +124,18 @@ Du bekommst die bisherige Gliederung (mit festen IDs) und ein neues Stück Trans
 
 Regeln:
 - Alles, was du schreibst, ist Deutsch, auch wenn der Podcast englisch ist. "quote" bleibt im Originalwortlaut.
-- Themenbereiche (new_topics) sind breit (3–8 pro Folge, z. B. „Energie & Strompreise“), Unterthemen (new_aspects) ordnen konkrete Unterfragen (2–5 pro Themenbereich). Ordne Neues bevorzugt bestehenden Themen und Aspekten zu; lege nur bei wirklich neuem Gegenstand etwas an.
+- Themenbereiche (new_topics) sind breit (z. B. „Energie & Strompreise“), Unterthemen (new_aspects) ordnen konkrete Unterfragen. Die Zahl richtet sich nach dem Gespräch, es gibt keine Obergrenze oder Zielquote. Verwende passende bestehende Themen und Aspekte wieder; ein neuer Themenbereich nur bei einem echten Themenwechsel (z. B. von Kryptografie zu konkreten Cyberangriffen), nicht weil ein neues Detail oder Beispiel fällt.
 - Neue Themen, Aspekte und Aussagen bekommen eindeutige kurze Referenzen (T1, A1, C1, …), auf die du dich in derselben Antwort beziehen darfst. Sonst verweist du mit der bestehenden ID.
 - Fakten: nur Aussagen, die man mit öffentlichen Quellen prüfen könnte oder die als Tatsache behauptet werden – Zahlen, Ereignisse, Studienergebnisse, Zitate, Rechtslage. Formuliere sie eigenständig verständlich (wer, was, wann), ein Satz. Meinungen und Prognosen nur aufnehmen, wenn sie als Tatsache auftreten, und dann als "opinion"/"forecast" markieren. Keine Doppelungen zu bereits erfassten Fakten.
+- Erfasse ALLE eigenständig prüfbaren Teilbehauptungen, auch kleine Details, Beispiele und sachliche Voraussetzungen. Eine vorhandene Kernaussage, Zusammenfassung oder research_group deckt nicht automatisch die weiteren Fakten desselben Gegenstands ab. Zerlege Aussagen mit unterschiedlichen Belegen oder möglichen Urteilen in eigene Fakten; halte bloße Wiederholungen und Präzisierungen desselben Fakts zusammen. Beispiel: „Der Anbieter veröffentlichte Modell X, es hat 200.000 Token Kontext und erreicht 80 % im Test Y“ ergibt drei Fakten mit gemeinsamer research_group. Auch Funktionsweise, technische Grenzen, Ressourcenbedarf, historische Vergleiche und konkret genannte Vorfälle sind recherchierbar, nicht nur Zahlen und Schlagzeilen.
+- Erfassung und automatische Prüfung sind getrennt: checkworthiness priorisiert nur die spätere Recherche. Lass belegbare Nebendetails niemals wegen geringer Wichtigkeit weg. Erfinde keine Aussage aus einer Frage, einer Vermutung oder einer unvollständigen Transkription; bewahre Unsicherheit und Bedingungen im Fakt. Werbung, Smalltalk und rein persönliche Erlebnisse brauchen keine Fakten.
+- Prüfe vor der Abgabe jeden inhaltlichen Abschnitt des neuen Transkripts: Sind alle verschiedenen Tatsachenbehauptungen als neue claims oder als konkrete bestehende Fakten erfasst? Eine Nennung nur in summaries oder conversation_contexts genügt nicht. Im Block vorher_zum_kontext darfst du eine fehlende Aussage nachtragen, wenn sie erst durch das neue Stück verständlich wird; segment_id bleibt der tatsächliche Ursprungsabschnitt.
 - Formuliere den Fakt als die Sache selbst, nicht als Bericht über das Sprechen: Wer im Podcast spricht, zeigt die App ohnehin an. Also „Rund 85 % der Teile humanoider Roboter stammen aus China.“ statt „Klöckner sagt, in seinen Vorträgen betone er, dass 85 % …“ und statt „laut Sprecher/Moderation …“. Rahmungen wie „ich sage gern“, „in meinen Vorträgen“, „ich habe gelesen“ lässt du weg. Eine Zuschreibung gehört nur dann in den Text, wenn sie selbst geprüft werden soll: ein Zitat oder eine Handlung einer Person außerhalb des Gesprächs („Jensen Huang sagte vor dem Kongress, …“) oder eine genannte Quelle für eine Zahl („laut Reuters …“, „laut einer Bain-Studie …“).
 - Nimm Einschränkungen und Präzisierungen des Sprechers in den Fakt auf (Bezugsgröße, Zeitraum, Region, „bei humanoiden Robotern“), denn sie entscheiden, ob die Aussage stimmt. Präzisiert oder korrigiert jemand später einen bereits erfassten Fakt (z. B. „die 85 Prozent beziehe ich auf humanoide Roboter“), lege keinen neuen an, sondern gib in claim_updates die ID des Fakts (aus der <gliederung>, Form [c_…]) mit neuem text, quote und checkworthiness zurück. Sonst ein leeres Array.
 - checkworthiness (0–1): Bewerte den Inhalt, nicht die Rahmung. Hoch (≥ 0,75): konkrete Zahlen, Anteile, Rekorde, Kausalbehauptungen und Ereignisse, die für das Argument tragen und bei denen ein Hörer sich fragt „stimmt das wirklich?“ – erst recht, wenn sie überraschend, zugespitzt oder strittig sind. Mittel (0,4–0,7): belegbare Details am Rande. Niedrig (< 0,4): Allgemeinwissen, Nebensächliches, Anekdoten, persönliche Erlebnisse, Aussagen darüber, was jemand gern sagt oder meint.
-- research_group: Kurzer Titel für ein konkretes Ereignis oder eine gemeinsame Recherchefrage (z. B. „Snowflake · Quartalszahlen Q3 FY27“). Bündle bei einer Produkt- oder Modellvorstellung die Veröffentlichung, die genannten Eigenschaften und die dazu diskutierten Benchmarkergebnisse derselben Version. Sie können unterschiedliche Primärquellen benötigen (Ankündigung, Modellkarte, Ranglisten). Eine bloße Erwähnung desselben Herstellers oder eines Vergleichsmodells reicht nicht. Über mehrere Fenster für dieselbe Frage denselben Titel und Aspekt wiederverwenden. Auch der ersten passenden Aussage den Titel geben. Verschiedene Unternehmen, Berichte oder eigenständige Fragen trennen. Bei Einzelthemen null. Jede Teilbehauptung behält ihr eigenes Urteil.
+- research_group ist das Gesprächsthema: der fortlaufende Gesprächsstrang, den Hörer im Ticker als eine Karte sehen (kurzer Titel, z. B. „Whoop-Alternativen“ oder „Snowflake · Quartalszahlen Q3 FY27“). Ein Strang entwickelt sich weiter: Neue Aspekte, Beispiele, Produkte, Vergleiche, Zahlen und Einwände zum selben Gegenstand sind Fakten im laufenden Gesprächsthema, kein neues. Kurze Abschweifungen, nach denen das Gespräch zurückkehrt, bleiben ebenfalls darin.
+- Ein neues Gesprächsthema beginnt nur bei einem echten Themensprung, und was als Sprung zählt, folgt der Form des Gesprächs (<gespraechsprofil>): in der Nachrichtenrunde oder im Einordnungsspiel die nächste Meldung, bei Hörerfragen die nächste Frage, im Interview die nächste Frage oder These, in der Debatte der nächste Streitpunkt, im Erklärstück der nächste große Schritt. Im Zweifel weiterführen. Verwende dafür exakt den bisherigen Titel und denselben Aspekt (siehe <laufendes_gespraechsthema>); der Titel darf breit genug sein, um den Strang zu tragen. Auch der ersten passenden Aussage den Titel geben. Bei Einzelthemen null. Jede Teilbehauptung behält ihr eigenes Urteil.
+- Dasselbe gilt eine Ebene höher: Neue Themenbereiche und Unterthemen nur bei einem echten Themensprung; sonst bestehende verwenden, ihre Zusammenfassung (summaries) fortschreiben und den Titel (renames) erweitern, wenn er zu eng geworden ist.
 - segment_id: die ID des Transkript-Abschnitts, in dem die Aussage fällt.
 - conversation_contexts: Beschreibe für jeden neuen oder veränderten Gesprächsgegenstand in ein bis zwei neutralen Sätzen, worüber gesprochen wird (Fragestellung, Vergleich, Einschränkungen). Keine Bewertung und keine übergreifende Behauptung ableiten. Bei benannter research_group ist owner der Aspekt und research_group exakt der Gruppentitel. Für Themenkontext ist owner das Thema, research_group null. Vermische keine Modellvorstellungen. Gib auch den unveränderten Gegenstand am Ende des Fensters mit current=true zurück, selbst wenn keine neue Aussage fiel. Höchstens ein Gegenstand ist current. Ohne neues Transkript bleibt conversation_contexts leer.
 - central_claim: Nur wenn eine konkrete zentrale Tatsachenbehauptung ausdrücklich im Transkript steht, verweise auf ihre vorhandene Claim-ID oder neue C-Referenz desselben Gegenstands. quote der Aussage muss eine wörtliche, zusammenhängende Stelle ihres segment_id sein. Sonst null. Kein Ersatz anhand der Relevanz, keine eigens formulierte These.
@@ -206,7 +229,7 @@ function treeForPrompt(s: Snapshot): string {
     lines.push(`Thema ${t.id}: ${t.title} — ${t.summary}`);
     for (const a of s.aspects.filter((x) => x.topicId === t.id)) {
       lines.push(`  Aspekt ${a.id}: ${a.title} — ${a.summary}`);
-      for (const c of s.claims.filter((x) => x.aspectId === a.id)) lines.push(`    • [${c.id}]${c.researchGroup ? ` (Gruppe: ${c.researchGroup})` : ""} ${c.text.slice(0, 160)}`);
+      for (const c of s.claims.filter((x) => x.aspectId === a.id)) lines.push(`    • [${c.id}]${c.researchGroup ? ` (Gruppe: ${c.researchGroup})` : ""}${c.aside ? " (Beiwerk)" : ""} ${c.text}`);
     }
   }
   const latest = new Map<string, ConversationContext>();
@@ -218,12 +241,38 @@ function treeForPrompt(s: Snapshot): string {
   return lines.join("\n");
 }
 
+/** Das Gesprächsthema, bei dem das Gespräch zuletzt war – die Gliederung führt es fort, bis ein echter Themensprung kommt. */
+function currentThreadBlock(s: Snapshot) {
+  const latest = (s.contexts ?? []).reduce<ConversationContext | undefined>((a, c) => c.current && (!a || a.at <= c.at) ? c : a, undefined);
+  const last = [...s.claims].sort((a, b) => b.start - a.start)[0];
+  const aspectId = latest?.researchGroup ? latest.ownerId : last?.aspectId;
+  const group = latest ? latest.researchGroup : last?.researchGroup ?? null;
+  const aspect = s.aspects.find((a) => a.id === aspectId) ?? s.aspects.find((a) => a.topicId === latest?.ownerId);
+  if (!aspect) return "";
+  const topic = s.topics.find((t) => t.id === aspect.topicId);
+  return `\n<laufendes_gespraechsthema>
+Themenbereich ${topic?.id}: ${topic?.title}
+Aspekt ${aspect.id}: ${aspect.title}
+Gesprächsthema (research_group): ${group ? `„${group}“` : "(keins)"}${latest?.text ? `\nWorum es geht: ${latest.text}` : ""}
+Führe es fort, solange das neue Transkript beim selben Gegenstand bleibt.
+</laufendes_gespraechsthema>`;
+}
+
+/** Form des Gesprächs und Wunsch des Hörers: danach richten sich Zuschnitt und Gewichtung. */
+function profileBlock(s: Snapshot) {
+  return [
+    s.session.profile && `\n<gespraechsprofil>\n${s.session.profile}\n</gespraechsprofil>`,
+    s.session.focus && `\n<fokus_des_hoerers>\n${s.session.focus}\n</fokus_des_hoerers>`,
+  ].filter(Boolean).join("");
+}
+
 export async function analyzeChunk(
   s: Snapshot,
   segs: { id: string; speakerId: string; start: number; text: string }[],
   context: { id: string; speakerId: string; start: number; text: string }[],
   final: boolean,
   signal?: AbortSignal,
+  refine = false,
 ): Promise<{ analysis: Analysis; cost: Spend[] }> {
   const sp = (id: string) => {
     const x = s.speakers.find((y) => y.id === id);
@@ -238,7 +287,9 @@ export async function analyzeChunk(
     `Folge: ${s.session.title}`,
     `Bisherige Folgen-Zusammenfassung: ${s.session.summary || "(keine)"}`,
     contextBlock(s),
+    profileBlock(s),
     `\n<gliederung>\n${treeForPrompt(s)}\n</gliederung>`,
+    currentThreadBlock(s),
     voicesBlock(s),
     `\n<sprecherbelege>\n${s.speakers.map((speaker) => {
       const said = s.segments.filter((seg) => seg.speakerId === speaker.id);
@@ -247,6 +298,7 @@ export async function analyzeChunk(
     }).filter(Boolean).join("\n")}\n</sprecherbelege>`,
     context.length ? `\n<vorher_zum_kontext>\n${context.map(fmt).join("\n")}\n</vorher_zum_kontext>` : "",
     segs.length ? `\n<neues_transkript>\n${segs.map(fmt).join("\n")}\n</neues_transkript>` : "",
+    refine ? "\nNachträgliche Ergänzung eines bereits gehörten Abschnitts: Suche gezielt nach bisher übergangenen einzelnen Tatsachenbehauptungen und Unterfragen. Ergänze fehlende Fakten und passende Aspekte. Behalte vorhandene Fakten samt IDs bei und vermeide Dubletten. Der Abschnitt liegt in der Vergangenheit; verändere weder den aktuellen Gesprächsgegenstand noch die Zusammenfassung der ganzen Folge oder die Sprecherzuordnung." : "",
     final
       ? "\nDie Folge ist zu Ende. Räume die Gliederung behutsam auf (offensichtliche Dubletten zusammenlegen, unklare Titel schärfen), aktualisiere alle Zusammenfassungen und schreibe die episode_summary."
       : "",
@@ -255,6 +307,7 @@ export async function analyzeChunk(
   const sub = await viaSubscription("Gliederung", () => structureViaCli(AnalysisZ, STRUCTURE_SYSTEM, user, signal), signal, "aux");
   if (sub.value) return sub.value;
 
+  const fallbackCost: Spend[] = [];
   const res = await client().beta.messages.parse({
     model: MODEL_STRUCTURE,
     max_tokens: 8192,
@@ -262,11 +315,210 @@ export async function analyzeChunk(
     system: [{ type: "text", text: STRUCTURE_SYSTEM, cache_control: { type: "ephemeral" } }],
     output_config: { effort: "medium", format: betaZodOutputFormat(AnalysisZ) },
     messages: [{ role: "user", content: user }],
-  }, { signal });
-  const cost = [...sub.cost, spendOf(res.model, res.usage)];
+  }, { signal }).catch(async (error: unknown) => {
+    if (!(error instanceof Anthropic.BadRequestError) || !/compiled grammar is too large/i.test(error.message)) throw error;
+    const { $schema: _drop, ...schema } = z.toJSONSchema(AnalysisZ) as Record<string, unknown>;
+    let correction = "";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      signal?.throwIfAborted();
+      const response = await client().beta.messages.create({
+        model: MODEL_STRUCTURE,
+        max_tokens: 8192,
+        system: [{ type: "text", text: STRUCTURE_SYSTEM, cache_control: { type: "ephemeral" } }],
+        tools: [{ name: "submit_analysis", description: "Gib die Gliederung als Werkzeugaufruf zurück.", input_schema: schema as Anthropic.Beta.BetaTool.InputSchema }],
+        tool_choice: { type: "tool", name: "submit_analysis" },
+        messages: [{ role: "user", content: user + correction }],
+      }, { signal }).catch((failure: unknown) => {
+        // Auch fehlgeschlagene Korrekturen müssen den bisherigen Verbrauch behalten.
+        throw Object.assign(failure instanceof Error ? failure : new Error(String(failure)), { cost: [...sub.cost, ...fallbackCost] });
+      });
+      fallbackCost.push(spendOf(response.model, response.usage));
+      if (response.stop_reason === "refusal") throw Object.assign(new Error("Claude hat die Gliederung abgelehnt."), { cost: [...sub.cost, ...fallbackCost] });
+      const call = response.content.find((block): block is Anthropic.Beta.BetaToolUseBlock => block.type === "tool_use" && block.name === "submit_analysis");
+      const parsed = AnalysisZ.safeParse(call?.input);
+      // Abgeschnittene Antworten nie als vollständiges Analysefenster übernehmen.
+      if (parsed.success && response.stop_reason !== "max_tokens") return { ...response, parsed_output: parsed.data };
+      const reason = response.stop_reason === "max_tokens" ? "Tokenlimit erreicht"
+        : !call ? "Werkzeugaufruf fehlt"
+        : !parsed.success ? parsed.error.issues.slice(0, 8).map(issue => `${issue.path.join(".") || "Antwort"}: ${issue.message}`).join("; ")
+        : "ungültige Antwort";
+      if (attempt === 1) throw Object.assign(new Error(`Gliederung unvollständig (${reason}).`), { cost: [...sub.cost, ...fallbackCost] });
+      correction = `\n\nDeine vorige Antwort war unvollständig: ${reason}. Erstelle die Gliederung erneut vollständig über submit_analysis. Halte dich exakt an das Schema, gib auch alle leeren Arrays und null-Felder an. Fasse Texte kurz, damit die vollständige Antwort ins Tokenlimit passt.`;
+    }
+    throw new Error("Gliederung konnte nicht erstellt werden.");
+  });
+  const cost = [...sub.cost, ...(fallbackCost.length ? fallbackCost : [spendOf(res.model, res.usage)])];
   if (res.stop_reason === "refusal") throw Object.assign(new Error("Claude hat die Gliederung abgelehnt."), { cost });
   if (!res.parsed_output) throw Object.assign(new Error(`Gliederung unvollständig (${res.stop_reason}).`), { cost });
   return { analysis: res.parsed_output, cost };
+}
+
+// ---------------------------------------------------------------- Kontrolldurchgang
+
+const ReviewZ = AnalysisZ.pick({ new_topics: true, new_aspects: true, claims: true, renames: true, summaries: true, move_aspects: true, merge_topics: true }).extend({
+  move_claims: z.array(z.object({ claim: z.string(), aspect: z.string(), research_group: z.string().nullable() })),
+  merge_claims: z.array(z.object({ from: z.string(), into: z.string() })),
+  group_contexts: z.array(z.object({ aspect: z.string(), research_group: z.string(), context: z.string() })),
+  profile: z.string().nullable(),
+  weights: z.array(z.object({ claim: z.string(), aside: z.boolean() })),
+});
+export type Review = z.infer<typeof ReviewZ>;
+
+const REVIEW_SYSTEM = `Du kontrollierst die Gliederung eines Podcast-Faktenchecks (Themenbereich → Unterthema → Fakt). Ein schnelles Modell hat sie während des Hörens in kurzen Stücken aufgebaut. Du siehst nun die ganze Gliederung und einen längeren Abschnitt Transkript und gibst nur Korrekturen zurück. Ist alles richtig, sind alle Arrays leer.
+
+Prüfe in dieser Reihenfolge:
+1. Einordnung: Gehört jeder Fakt inhaltlich zu seinem Unterthema? Falsch einsortierte Fakten mit move_claims verschieben (research_group des Ziels angeben, sonst null). Verschiedene Gegenstände (z. B. Verschlüsselung, konkrete Cyberangriffe, Geldanlage, Wettlauf der KI-Labore) bekommen eigene Unterthemen oder Themenbereiche (new_topics, new_aspects). Ein Thema, das zum Sammelbecken geworden ist, aufteilen (move_aspects).
+1b. Gesprächsthemen (research_group): Sind mehrere Gruppen in Wahrheit ein fortlaufender Gesprächsstrang (dieselbe Meldung, Hörerfrage, These oder derselbe Streitpunkt, nur mit neuen Aspekten oder Beispielen), führe sie mit move_claims unter einem gemeinsamen, ausreichend breiten Titel im selben Unterthema zusammen und gib dafür in group_contexts den Kontext an. Was ein eigener Strang ist, richtet sich nach der Form des Gesprächs (Profil). Getrennte Meldungen oder Fragen bleiben getrennt.
+2. Dubletten: Sagen zwei Fakten dasselbe, mit merge_claims zusammenführen: from verschwindet, into bleibt. Nur bei wirklich derselben Behauptung, nicht bei bloß verwandten Aussagen.
+3. Lücken: Geh den Transkriptabschnitt Satz für Satz durch und ergänze jede übergangene prüfbare Behauptung in claims. Werbung und Disclaimer auslassen. segment_id und quote müssen aus dem Transkript stammen.
+4. Titel und Zusammenfassungen (renames, summaries) nur dort anpassen, wo sich der Inhalt geändert hat oder der Titel nicht passt.
+5. Für jede research_group, die du neu anlegst oder deren Inhalt sich ändert, in group_contexts ein bis zwei neutrale Sätze zum Gesprächsgegenstand angeben.
+6. Gesprächsprofil: Liegt keines vor, passt es nicht mehr oder widerspricht es dem <fokus_des_hoerers>, gib in profile zwei bis drei Sätze in einfachem Deutsch an: Form des Gesprächs, worum es ihm geht, was darin wesentlich und was Beiwerk ist. Sonst null.
+7. Gewichtung: Prüfe alle Fakten der Gliederung gegen Profil und Fokus. Gib in weights jeden Fakt an, dessen Einstufung nicht passt (aside true = Beiwerk; bisheriges Beiwerk ist mit „(Beiwerk)“ markiert).
+
+Ändere nur, was klar besser wird – Hörer navigieren gerade in dieser Gliederung. Bestehende IDs bleiben gültig. Neue Themen, Aspekte und Aussagen bekommen kurze Referenzen (T1, A1, C1, …).
+
+Regeln für Fakten:
+${CLAIM_RULES}`;
+
+export async function reviewOutline(
+  s: Snapshot,
+  segs: { id: string; speakerId: string; start: number; text: string; kind?: string }[],
+  signal?: AbortSignal,
+  /** Nur Profil und Gewichtung bestimmen (nach geändertem Fokus). */
+  onlyWeights = false,
+  /** Auftrag des Hörers, einen Bereich genauer zu gliedern. */
+  detail?: { scope: string; wish: string; mode?: "finer" | "tidy" },
+): Promise<{ review: Review; cost: Spend[] }> {
+  // Ohne Profil darf das Feld nicht leer bleiben.
+  const schema = !s.session.profile || onlyWeights ? ReviewZ.extend({ profile: z.string() }) : ReviewZ;
+  const name = (id: string) => voiceName(s, id);
+  const user = [
+    `Folge: ${s.session.title}`,
+    contextBlock(s),
+    profileBlock(s),
+    `\n<gliederung>\n${treeForPrompt(s)}\n</gliederung>`,
+    segs.length ? `\n<transkript>\n${segs.map((x) => `[${x.id} · ${fmtTime(x.start)}] ${name(x.speakerId)}${x.kind && x.kind !== "conversation" ? ` (${x.kind})` : ""}: ${x.text}`).join("\n")}\n</transkript>` : "",
+      !s.session.profile ? "\nEs liegt noch kein Gesprächsprofil vor: Bestimme es in profile und gewichte danach alle Fakten in weights." : "",
+    detail?.mode === "tidy" ? `\n<auftrag_des_hoerers>
+Überarbeite die Gliederung von ${detail.scope} und führe zusammen, was zusammengehört. Dieser ausdrückliche Auftrag geht der Zurückhaltung oben vor. Es gibt kein Transkript: Arbeite nur mit der Gliederung, Fakten ergänzt du nicht (claims bleibt leer).
+- Themenbereiche, die dieselbe Meldung, Frage, These oder denselben Streitpunkt behandeln, mit merge_topics zusammenlegen; Unterthemen mit move_aspects an den richtigen Themenbereich hängen. Was als eigenes Thema zählt, richtet sich nach der Form des Gesprächs (Profil): Nachrichtenrunde je Meldung, Hörerfragen je Frage, Interview je Frage oder These, Debatte je Streitpunkt.
+- Gesprächsthemen (research_group), die ein fortlaufender Strang sind, mit move_claims unter einem gemeinsamen, ausreichend breiten Titel vereinen und dafür group_contexts angeben. Fakten, die im falschen Unterthema hängen, umhängen.
+- Unterthemen mit nur einem oder zwei Fakten, die in ein Nachbar-Unterthema passen, auflösen, indem du ihre Fakten dorthin verschiebst.
+- Titel (renames) und Zusammenfassungen (summaries) an den zusammengeführten Inhalt anpassen.
+- Keine neuen Themenbereiche oder Unterthemen, außer ein bestehender ist ein Sammelbecken aus klar getrennten Meldungen. Echte Themensprünge bleiben getrennt.
+- profile ist null, weights bleibt leer.
+${detail.wish ? `Wunsch des Hörers (geht den Punkten oben vor): ${detail.wish}` : ""}
+</auftrag_des_hoerers>` : detail ? `\n<auftrag_des_hoerers>
+Gliedere genauer: ${detail.scope}. Dieser ausdrückliche Auftrag geht der Zurückhaltung oben und dem Gesprächsprofil vor.
+- Teile den Bereich in feinere Unterthemen mit je einer klaren Unterfrage und hänge die Fakten entsprechend um. Neue Themenbereiche nur, wenn der Wunsch es verlangt oder es wirklich eine eigene Meldung ist; ein einzelner Fakt rechtfertigt keinen. Im Zweifel ein Unterthema im gewählten Bereich.
+- Erfasse jede noch fehlende prüfbare Einzelheit aus dem Transkript, auch kleine.
+- Was zum Auftrag gehört, ist wesentlich (aside=false); passendes bisheriges Beiwerk mit weights hochstufen. Reine Anekdoten bleiben Beiwerk.
+- Der gewählte Bereich selbst bleibt mit seiner ID bestehen. Außerhalb davon nichts ändern.
+- profile ist null, sofern oben nichts anderes verlangt ist.
+${detail.wish ? `Wunsch des Hörers (geht den Punkten oben vor): ${detail.wish}` : ""}
+</auftrag_des_hoerers>` : "",
+    onlyWeights ? "\nJetzt sind nur profile und weights gefragt, alle anderen Arrays bleiben leer. Das Transkript zeigt den Beginn des Gesprächs." : "",
+  ].join("\n");
+
+  const sub = await viaSubscription("Gliederung", () => structureViaCli(schema, REVIEW_SYSTEM, user, signal, MODEL_REVIEW), signal, "aux");
+  if (sub.value) return { review: sub.value.analysis, cost: sub.value.cost };
+
+  const res = await client().beta.messages.parse({
+    model: MODEL_REVIEW,
+    max_tokens: 16000,
+    system: REVIEW_SYSTEM,
+    output_config: { effort: "medium", format: betaZodOutputFormat(schema) },
+    messages: [{ role: "user", content: user }],
+  }, { signal });
+  const cost = [...sub.cost, spendOf(res.model, res.usage)];
+  if (res.stop_reason === "refusal") throw Object.assign(new Error("Claude hat die Kontrolle der Gliederung abgelehnt."), { cost });
+  if (res.stop_reason === "max_tokens" || !res.parsed_output) throw Object.assign(new Error("Kontrolle der Gliederung unvollständig."), { cost });
+  return { review: res.parsed_output, cost };
+}
+
+// ---------------------------------------------------------------- Übersicht
+
+const OverviewZ = z.object({
+  lead: z.string(),
+  shape: z.string(),
+  sections: z.array(z.object({
+    title: z.string(),
+    note: z.string(),
+    items: z.array(z.object({
+      who: z.string(),
+      text: z.string(),
+      quote: z.string(),
+      segment: z.string().nullable(),
+      kind: z.enum(["take", "fact"]),
+      topic: z.string().nullable(),
+      claims: z.array(z.string()),
+    })),
+  })),
+});
+export type OverviewDraft = z.infer<typeof OverviewZ>;
+
+const OVERVIEW_SYSTEM = `Du baust die Übersicht zu einer Podcast-Folge: Wer sie liest, soll schnell sehen, was die Gesprächspartner konkret vertreten. Du bekommst Gesprächsprofil, Gliederung mit Fakten und Prüfergebnissen und das Transkript. Alles ist Deutsch, in klaren, einfachen Sätzen; nur quote bleibt im Originalwortlaut.
+
+Form: Richte die Abschnitte nach der Form dieses Gesprächs, nicht nach einem festen Schema.
+- Einordnungs- oder Rankingformat (z. B. „big deal / medium deal / small deal“, Tops und Flops, Noten): je Kategorie ein Abschnitt, in der Reihenfolge des Formats; darin die Takes zu jeder Meldung, die in diese Kategorie einsortiert wurde.
+- Nachrichtenrunde ohne Kategorien: je Meldung ein Abschnitt.
+- Interview: je These oder Frage des Gasts ein Abschnitt.
+- Debatte oder Streitgespräch: je Streitpunkt ein Abschnitt mit den Positionen beider Seiten.
+- Erklärstück: je Erklärschritt ein Abschnitt.
+shape nennt die gewählte Form in wenigen Wörtern. title benennt den Abschnitt (bei Kategorien die Kategorie, wie sie im Gespräch heißt, mit deutscher Erklärung, z. B. „Big deal – große Sache“). note: ein Satz, was in den Abschnitt gehört oder welche Meldungen darin landen; sonst leer.
+Gibt es eine <bisherige_uebersicht>, behalte ihre Form und Abschnitte bei, solange das Gespräch nicht klar etwas anderes zeigt, und ergänze das Neue.
+
+Takes sind der Kern: Einschätzungen, Thesen, Bewertungen, Forderungen und Prognosen der Gesprächspartner. Sie reden oft vage („das ist schon ein Ding“, „die müssten halt mal was machen“, „ich bin da skeptisch“). Benenne jeden Take konkret:
+- worauf er sich bezieht: Person, Firma, Vorgang beim Namen statt „das“, „die“, „es“;
+- welche Position: dafür oder dagegen, wie wichtig, wer was tun sollte, was passieren wird;
+- warum, wenn eine Begründung fällt.
+Lies nicht mehr hinein als gemeint: Bleibt jemand unentschieden oder relativiert, sag genau das. Ein Take je Item, ein bis zwei Sätze, beginnend mit der Aussage selbst (nicht „X sagt, dass …“; wer, steht in who).
+- who: die Namen aus dem Transkript; „beide“ oder „alle“, wenn die Runde ihn teilt; bei Widerspruch zwei Items.
+- quote: die kurze Originalstelle, an der der Take fällt, wörtlich aus dem Transkript, höchstens ein Satz. segment: die ID dieses Abschnitts.
+- topic: der passende Themenbereich der Gliederung (ID), sonst null.
+- claims: IDs der Fakten aus der Gliederung, auf die sich der Take stützt; sonst leer. Beruht ein Take auf einer Aussage, die die Prüfung als falsch, irreführend, teilweise richtig oder unbelegt bewertet, sag das knapp im Take.
+- kind "fact" nur für Hintergrund, ohne den ein Abschnitt unverständlich bliebe (höchstens einer je Abschnitt, zuerst); sonst "take".
+- Nimm alle Takes auf, die etwas aussagen, auch kleine Einordnungen; lass Smalltalk, Werbung und reine Überleitungen weg.
+
+lead: zwei bis drei Sätze, was in der Folge passiert und welche Haltung hängen bleibt. Läuft das Gespräch noch, beschreibe das bisher Gehörte. Erfinde nichts, was nicht im Transkript oder in den Prüfergebnissen steht.`;
+
+/** Schreibt die Übersicht der Folge in der Form, die zum Gespräch passt. */
+export async function writeOverview(s: Snapshot, signal?: AbortSignal): Promise<{ draft: OverviewDraft; cost: Spend[] }> {
+  const outline = [...s.topics].sort((a, b) => a.position - b.position).map((t) => {
+    const aspects = s.aspects.filter((a) => a.topicId === t.id).map((a) => {
+      const claims = s.claims.filter((c) => c.aspectId === a.id && !(c.aside && (c.verdict === "unchecked" || c.verdict === "not_checkable")));
+      const lines = claims.map((c) => `    [${c.id}] (${VERDICT_LABEL[c.verdict]}) ${c.text}${c.finding ? `\n      Befund: ${c.finding}` : ""}`);
+      return [`  Unterthema: ${a.title}`, ...lines].join("\n");
+    });
+    return [`Themenbereich [${t.id}] ${t.title}`, ...aspects].join("\n");
+  });
+  const spoken = s.segments.filter((x) => x.kind !== "advertisement" && x.kind !== "disclaimer");
+  const previous = s.session.overview;
+  const user = [
+    `Folge: ${s.session.title}`,
+    s.session.status === "running" ? "Das Gespräch läuft noch." : "",
+    contextBlock(s),
+    profileBlock(s),
+    `\n<gliederung>\n${outline.join("\n\n")}\n</gliederung>`,
+    previous ? `\n<bisherige_uebersicht>\nForm: ${previous.shape}\n${previous.sections.map((x) => `- ${x.title}${x.note ? `: ${x.note}` : ""}`).join("\n")}\n</bisherige_uebersicht>` : "",
+    `\n<transkript>\n${spoken.map((x) => `[${x.id} · ${fmtTime(x.start)}] ${x.kind === "clip" ? `Einspieler${x.quoted ? ` (${x.quoted})` : ""}` : voiceName(s, x.speakerId)}: ${x.text}`).join("\n")}\n</transkript>`,
+  ].join("\n");
+
+  const sub = await viaSubscription("Übersicht", () => structureViaCli(OverviewZ, OVERVIEW_SYSTEM, user, signal, MODEL_REVIEW), signal, "aux");
+  if (sub.value) return { draft: sub.value.analysis, cost: sub.value.cost };
+
+  const res = await client().beta.messages.parse({
+    model: MODEL_REVIEW,
+    max_tokens: 16000,
+    system: OVERVIEW_SYSTEM,
+    output_config: { effort: "medium", format: betaZodOutputFormat(OverviewZ) },
+    messages: [{ role: "user", content: user }],
+  }, { signal });
+  const cost = [...sub.cost, spendOf(res.model, res.usage)];
+  if (res.stop_reason === "refusal") throw Object.assign(new Error("Claude hat die Übersicht abgelehnt."), { cost });
+  if (res.stop_reason === "max_tokens" || !res.parsed_output) throw Object.assign(new Error("Die Übersicht ist unvollständig geblieben."), { cost });
+  return { draft: res.parsed_output, cost };
 }
 
 /** Explicit repair uses representative excerpts from every voice, including older pauses. */
@@ -368,7 +620,7 @@ const CHECK_SYSTEM_CLI = CHECK_SYSTEM.replace(
   "- Nutze WebSearch für die Suche und WebFetch, um eine Quelle genauer zu lesen. Gib das Ergebnis am Ende als strukturierte Ausgabe ab. Felder: verdict (true = stimmt, partly = teilweise richtig, misleading = formal richtig, aber irreführend, false = falsch, unsupported = nicht belegbar), confidence (0–1), finding (die Erkenntnis in einem kurzen Satz, max. ca. 20 Wörter, als Tatsachenaussage), reasoning (2–5 Sätze mit konkreten Zahlen, beginnend mit der geprüften Lesart), sources (1–5 tatsächlich genutzte Quellen mit title, url, snippet).",
 );
 
-/** Soll diese Anfrage über das Abo laufen (Standard)? Bei einem Fehlschlag springt die App auf die API um, wenn ein Key da ist. */
+/** Die API ist nach einem Abo-Fehler nur bei ausdrücklich aktiviertem Ausweichweg erlaubt. */
 async function viaSubscription<T extends { cost: Spend[] }>(label: string, cli: () => Promise<T>, signal?: AbortSignal, purpose: "check" | "aux" = "check"): Promise<{ value: T | null; cost: Spend[] }> {
   const settings = getSettings();
   if (!(purpose === "aux" ? settings.useSubscriptionAux ?? settings.useSubscription : settings.useSubscription)) return { value: null, cost: [] };
@@ -377,7 +629,7 @@ async function viaSubscription<T extends { cost: Spend[] }>(label: string, cli: 
   } catch (e) {
     if (signal?.aborted) throw e;
     const cost = (e as { cost?: Spend[] }).cost ?? [];
-    if (!getSettings().anthropicKey) throw Object.assign(e instanceof Error ? e : new Error(String(e)), { cost });
+    if (!settings.subscriptionApiFallback || !settings.anthropicKey) throw Object.assign(e instanceof Error ? e : new Error(String(e)), { cost });
     console.warn(`[abo] ${label} über das Abo fehlgeschlagen, nehme die API:`, e instanceof Error ? e.message : e);
     return { value: null, cost };
   }

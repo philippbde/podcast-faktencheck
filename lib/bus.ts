@@ -23,3 +23,13 @@ export function subscribe(sessionId: string, fn: (op: Op) => void) {
 export function listenerCount(sessionId: string) {
   return bus.listenerCount(sessionId);
 }
+
+/** Nach größeren Umbauten laden alle offenen Ansichten den ganzen Stand neu. */
+export function publishResync(sessionId: string) {
+  bus.emit(`resync:${sessionId}`);
+}
+
+export function subscribeResync(sessionId: string, fn: () => void) {
+  bus.on(`resync:${sessionId}`, fn);
+  return () => bus.off(`resync:${sessionId}`, fn);
+}

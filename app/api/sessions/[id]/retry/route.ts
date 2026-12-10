@@ -1,5 +1,5 @@
 import { getSnapshot } from "@/lib/db";
-import { retrySession } from "@/lib/pipeline";
+import { refineSession, retrySession } from "@/lib/pipeline";
 import { claudeReady } from "@/lib/settings";
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -9,6 +9,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (s.session.source === "demo") return Response.json({ error: "In der Demo nicht verfügbar." }, { status: 400 });
   if (!claudeReady(undefined, "aux")) return Response.json({ error: "Claude ist nicht erreichbar: Abo in den Einstellungen einschalten oder einen API-Key hinterlegen." }, { status: 400 });
   const body = await req.json().catch(() => ({}));
+  if (body?.refine === true) {
+    return Response.json({ ok: true, queued: refineSession(id) });
+  }
   const t = typeof body?.t === "number" && Number.isFinite(body.t) ? Math.max(0, body.t) : 0;
   const queued = retrySession(id, t);
   return Response.json({ ok: true, queued });

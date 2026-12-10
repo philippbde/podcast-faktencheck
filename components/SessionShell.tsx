@@ -1,9 +1,9 @@
 "use client";
-import { ArrowLeft, BookOpen, LayoutGrid, Loader2, MoreHorizontal, Radio, PanelRightClose, PanelRightOpen, RotateCcw, Sparkles, Text } from "lucide-react";
+import { ArrowLeft, BookOpen, ScrollText, LayoutGrid, Loader2, MoreHorizontal, Radio, PanelRightClose, PanelRightOpen, RotateCcw, Sparkles, Text } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import type { Op, Snapshot } from "@/lib/types";
-import { effectiveView, useStore } from "@/lib/store";
+import { effectiveView, useStore, type View } from "@/lib/store";
 import { singleTopic } from "@/lib/tree";
 import { connectSessionEvents } from "@/lib/session-events";
 import { paths, resolvePath, resolvePendingTransition, restoreScroll, siblingsOf, useGo, useLevel, type Level } from "@/lib/nav";
@@ -14,7 +14,7 @@ import { ActivityButton, Overlays } from "./Overlays";
 import { NerdStats } from "./NerdStats";
 
 export function SessionShell({ sessionId, children }: { sessionId: string; children: React.ReactNode }) {
-  const { snap, setSnapshot, apply, notify, transcriptOpen, toggleTranscript, setPalette, paletteOpen, mergedInto, setConnected, connected } = useStore();
+  const { snap, setSnapshot, apply, view, notify, transcriptOpen, toggleTranscript, setPalette, paletteOpen, mergedInto, setConnected, connected } = useStore();
   const go = useGo();
   const level = useLevel();
   const pathname = usePathname();
@@ -80,7 +80,7 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
     if (op.type === "session_meta" && op.patch.contextStatus === "done") notify("Kontext zur Folge ist recherchiert – fließt ab jetzt in Gliederung und Prüfung ein.");
     const p = resolvePath(s, level, useStore.getState().mergedInto);
     if (op.type === "rename" && (op.id === p.topic?.id || op.id === p.aspect?.id)) {
-      notify(`${op.kind === "topic" ? "Thema" : "Aspekt"} umbenannt in „${op.title}“.`);
+      notify(`${op.kind === "topic" ? "Thema" : "Unterthema"} umbenannt in „${op.title}“.`);
     }
     if (op.type === "merge_topics" && (op.from === p.topic?.id || op.into === p.topic?.id)) {
       const from = s.topics.find((t) => t.id === op.from)?.title;
@@ -89,15 +89,15 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
       if (level.kind === "topic" && level.id === op.from) go(paths.topic(sessionId, op.into), "jump", true);
     }
     if (op.type === "move_aspect" && op.aspectId === p.aspect?.id) {
-      notify(`Dieser Aspekt gehört jetzt zum Thema „${s.topics.find((t) => t.id === op.topicId)?.title}“.`);
+      notify(`Dieses Unterthema gehört jetzt zum Thema „${s.topics.find((t) => t.id === op.topicId)?.title}“.`);
     }
     if (op.type === "set_check" && level.kind === "claim" && level.id === op.claimId) {
       // Nur melden, wenn eine laufende Prüfung endet – nicht beim Start („pending“) oder beim Zurücksetzen
       const wasPending = s.claims.find((c) => c.id === op.claimId)?.verdict === "pending";
       if (wasPending && op.verdict !== "pending") {
         if (op.reasoning.includes("⚠ Die erneute Prüfung ist fehlgeschlagen")) notify("Die erneute Prüfung ist fehlgeschlagen – der letzte Befund bleibt stehen.");
-        else if (op.verdict === "unchecked") notify("Die Prüfung dieses Fakts ist fehlgeschlagen.");
-        else notify("Das Prüfergebnis für diesen Fakt ist da.");
+        else if (op.verdict === "unchecked") notify("Die Prüfung dieser Aussage ist fehlgeschlagen.");
+        else notify("Das Prüfergebnis für diese Aussage ist da.");
       }
     }
   }
@@ -238,10 +238,10 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
               <button
                 onClick={async () => {
                   await fetch(`/api/sessions/${sessionId}/simulate`, { method: "POST" });
-                  notify("Live-Simulation läuft: In den nächsten 11 Sekunden kommen neue Fakten, Prüfungen und Umbauten.");
+                  notify("Live-Simulation läuft: In den nächsten 11 Sekunden kommen neue Aussagen, Prüfungen und Umbauten.");
                 }}
                 className="hidden items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink-2 hover:border-accent hover:text-accent md:flex"
-                title="Spielt Live-Ereignisse ab (neuer Fakt, Prüfergebnis, Umbenennung, Zusammenlegung)"
+                title="Spielt Live-Ereignisse ab (neue Aussage, Prüfergebnis, Umbenennung, Zusammenlegung)"
               >
                 <Sparkles size={13} /> Live simulieren
               </button>
@@ -275,7 +275,7 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
             )}
             <Breadcrumb s={snap} />
           </div>
-          <FilterBar s={snap} />
+          {!(level.kind === "session" && effectiveView(snap, view) === "overview") && <FilterBar s={snap} />}
         </div>
         <SessionRuntime s={snap} />
       </div>
@@ -346,7 +346,7 @@ function ExportMenu({ id, canDelete }: { id: string; canDelete: boolean }) {
           <a className="block rounded-lg px-3 py-2 hover:bg-surface-2" href={`/api/sessions/${id}/export?format=md`}>
             Export als Markdown
           </a>
-          <a className="block rounded-lg px-3 py-2 hover:bg-surface-2" href={`/api/sessions/${id}/export?format=md&only=problems`} title="Nur falsche, irreführende und teilweise richtige Aussagen">
+          <a className="block rounded-lg px-3 py-2 hover:bg-surface-2" href={`/api/sessions/${id}/export?format=md&only=problems`} title="Nur falsche, irreführende, teilweise richtige und unbelegte Aussagen">
             Nur Problematisches (Markdown)
           </a>
           <a className="block rounded-lg px-3 py-2 hover:bg-surface-2" href={`/api/sessions/${id}/export?format=json`}>
@@ -367,7 +367,7 @@ function ExportMenu({ id, canDelete }: { id: string; canDelete: boolean }) {
             <button
               className="block w-full rounded-lg px-3 py-2 text-left text-bad hover:bg-surface-2"
               onClick={async () => {
-                if (!confirm("Diese Folge mit allen Fakten und Prüfungen löschen? Das lässt sich nicht rückgängig machen.")) return;
+                if (!confirm("Diese Folge mit allen Aussagen und Prüfungen löschen? Das lässt sich nicht rückgängig machen.")) return;
                 await fetch(`/api/sessions/${id}`, { method: "DELETE" });
                 window.location.href = "/";
               }}
@@ -406,7 +406,7 @@ function ViewToggle({ s }: { s: Snapshot }) {
   const level = useLevel();
   const go = useGo();
   const cur = effectiveView(s, view);
-  const pick = (v: "live" | "browse") => {
+  const pick = (v: View) => {
     setView(v);
     if (v === "live" && s.session.source === "episode") useStore.getState().toggleTranscript(true);
     if (level.kind !== "session") go(paths.session(s.session.id), "out");
@@ -417,6 +417,7 @@ function ViewToggle({ s }: { s: Snapshot }) {
     <div className="flex items-center rounded-full border border-line bg-surface p-0.5 text-xs font-medium" role="radiogroup" aria-label="Ansicht">
       {(
         [
+          ["overview", "Übersicht", <ScrollText key="o" size={13} />],
           ["live", "Live", <Radio key="r" size={13} />],
           ["browse", "Stöbern", <LayoutGrid key="g" size={13} />],
         ] as const
@@ -425,12 +426,13 @@ function ViewToggle({ s }: { s: Snapshot }) {
           key={v}
           role="radio"
           aria-checked={cur === v}
+          aria-label={label}
           onClick={() => pick(v)}
           className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 transition ${cur === v ? "bg-ink text-bg" : "text-ink-2 hover:text-ink"}`}
-          title={v === "live" ? s.session.source === "episode" ? "Transkript und Fakten folgen der Wiedergabeposition" : "Aktuelles Thema und Live-Ticker oben auf der Folgenseite" : "Nur die Themen zum Durchstöbern"}
+          title={v === "overview" ? "Zusammenfassung, Erkenntnisse und Prüfergebnisse der ganzen Folge" : v === "live" ? s.session.source === "episode" ? "Transkript und Aussagen folgen der Wiedergabeposition" : "Aktuelles Thema und Live-Ticker oben auf der Folgenseite" : "Nur die Themen zum Durchstöbern"}
         >
           {v === "live" && running && cur !== "live" ? <span className="size-1.5 animate-pulse rounded-full bg-bad" /> : icon}
-          {label}
+          <span className="hidden sm:inline">{label}</span>
         </button>
       ))}
     </div>

@@ -149,7 +149,7 @@ export function applyOp(s: Snapshot, op: Op): Snapshot {
 
 // ---------- Urteile ----------
 
-export type Bucket = "ok" | "warn" | "bad" | "unsup" | "open";
+export type Bucket = "ok" | "warn" | "bad" | "unsup" | "open" | "notCheckable";
 
 export function bucket(v: Verdict): Bucket {
   switch (v) {
@@ -162,6 +162,8 @@ export function bucket(v: Verdict): Bucket {
       return "bad";
     case "unsupported":
       return "unsup";
+    case "not_checkable":
+      return "notCheckable";
     default:
       return "open";
   }
@@ -184,11 +186,12 @@ export interface Stats {
   bad: number;
   unsup: number;
   open: number;
+  notCheckable: number;
   total: number;
 }
 
 export function stats(verdicts: Verdict[]): Stats {
-  const st: Stats = { ok: 0, warn: 0, bad: 0, unsup: 0, open: 0, total: verdicts.length };
+  const st: Stats = { ok: 0, warn: 0, bad: 0, unsup: 0, open: 0, notCheckable: 0, total: verdicts.length };
   for (const v of verdicts) st[bucket(v)]++;
   return st;
 }
@@ -212,9 +215,14 @@ export interface Filter {
   speakerId: string | null;
 }
 
+/** Gemeinsame Definition für Übersicht, Filter und Export. */
+export function isProblemVerdict(v: Verdict): boolean {
+  return ["false", "misleading", "partly", "unsupported"].includes(v);
+}
+
 export function matches(c: Claim, f: Filter): boolean {
   if (f.speakerId && c.speakerId !== f.speakerId) return false;
-  if (f.mode === "problems") return ["false", "misleading", "partly"].includes(c.verdict);
+  if (f.mode === "problems") return isProblemVerdict(c.verdict);
   if (f.mode === "open") return ["unchecked", "pending"].includes(c.verdict);
   return true;
 }
@@ -299,7 +307,7 @@ export function tickerAt(s: Snapshot, filter: Filter, essential: boolean, sort: 
   const heard = s.claims.filter(c => c.start <= through && c.verdict !== "not_checkable")
     .sort((a, b) => b.start - a.start || b.position - a.position);
   for (const c of heard) {
-    if (!matches(c, filter) || (essential && (c.checkworthiness < 0.75 || c.type === "opinion" || c.type === "forecast"))) continue;
+    if (!matches(c, filter) || (essential && ((s.session.profile ? c.aside : c.checkworthiness < 0.75) || c.type === "opinion" || c.type === "forecast"))) continue;
     const subject = subjectOf(s, c);
     const card = subject && cardFor(subject);
     if (card) card.members.push(c);
@@ -390,7 +398,102 @@ export function findingOf(c: Claim): string {
   return c.finding || firstSentence(c.reasoning);
 }
 
+/** Was seit dem Schreiben der Übersicht dazugekommen ist (Beiwerk zählt nicht als neu). */
+export function overviewDrift(s: Snapshot) {
+  const basis = s.session.overview?.basis;
+  if (!basis) return { claims: 0, results: 0 };
+  return {
+    claims: s.claims.filter((c) => !c.aside && !(c.id in basis)).length,
+    results: s.claims.filter((c) => c.id in basis && basis[c.id] !== c.verdict && hasResult(c)).length,
+  };
+}
+
 /** Hat die Folge genau ein Thema, überspringt die Oberfläche die Themenebene und zeigt direkt die Aspekte. */
 export function singleTopic(s: Snapshot) {
   return s.topics.length === 1 ? s.topics[0] : null;
+}
+
+export interface Restructure {
+  moves: { claimId: string; aspectId: string; researchGroup: string | null }[];
+  merges: { from: string; into: string }[];
+  contexts: { aspectId: string; researchGroup: string; text: string }[];
+  weights?: { claimId: string; aside: boolean }[];
+}
+
+const checked = (c: Claim) => c.verdict !== "pending" && c.verdict !== "unchecked";
+const own = (c: Claim) => !!c.byUser || !!c.userNote;
+
+/**
+ * Korrekturen des Kontrolldurchgangs: Fakten umhängen, Dubletten zusammenführen, Leergeräumtes entfernen.
+ * `before` ist der Stand vor dem Durchgang; nur was er selbst geleert hat, verschwindet.
+ */
+export function restructure(s: Snapshot, plan: Restructure, before: Snapshot = s): Snapshot {
+  const claims = new Map(s.claims.map((c) => [c.id, c]));
+  const aspectIds = new Set(s.aspects.map((a) => a.id));
+  const carried = new Map<string, string>();
+  for (const m of plan.moves) {
+    const c = claims.get(m.claimId);
+    if (!c || !aspectIds.has(m.aspectId)) continue;
+    const next = { ...c, aspectId: m.aspectId, researchGroup: m.researchGroup?.trim().slice(0, 120) || undefined };
+    if (c.researchGroup && next.researchGroup) {
+      carried.set(subjectKey({ ownerId: next.aspectId, researchGroup: next.researchGroup }), subjectKey({ ownerId: c.aspectId, researchGroup: c.researchGroup }));
+    }
+    claims.set(c.id, next);
+  }
+  const mergedInto = new Map<string, string>();
+  for (const m of plan.merges) {
+    let from = claims.get(m.from);
+    let into = claims.get(m.into);
+    if (!from || !into || from === into) continue;
+    // Eine fertige Prüfung nie gegen eine offene tauschen, Eigenes des Nutzers nie entfernen.
+    if (checked(from) && !checked(into)) [from, into] = [into, from];
+    if (own(from) || (checked(from) && checked(into) && bucket(from.verdict) !== bucket(into.verdict))) continue;
+    claims.delete(from.id);
+    if (into.aside && !from.aside) claims.set(into.id, { ...into, aside: undefined });
+    mergedInto.set(from.id, into.id);
+  }
+  for (const w of plan.weights ?? []) {
+    const c = claims.get(w.claimId);
+    // Selbst Markiertes ist nie Beiwerk.
+    if (c && !c.byUser) claims.set(c.id, { ...c, aside: w.aside || undefined });
+  }
+  const left = [...claims.values()];
+  const had = new Set(before.claims.map((c) => c.aspectId));
+  const aspects = s.aspects.filter((a) => !had.has(a.id) || left.some((c) => c.aspectId === a.id));
+  const hadAspects = new Set(before.aspects.map((a) => a.topicId));
+  const topics = s.topics.filter((t) => !hadAspects.has(t.id) || !!t.historicalReviews?.length || aspects.some((a) => a.topicId === t.id));
+
+  const groups = new Map<string, Claim[]>();
+  for (const c of left) {
+    if (!c.researchGroup) continue;
+    const key = subjectKey({ ownerId: c.aspectId, researchGroup: c.researchGroup });
+    groups.set(key, [...(groups.get(key) ?? []), c]);
+  }
+  const old = s.contexts ?? [];
+  const contexts = old.filter((c) => c.researchGroup ? groups.has(subjectKey(c)) : topics.some((t) => t.id === c.ownerId));
+  const latestEnd = (members: Claim[]) => Math.max(...members.map((c) => s.segments.find((x) => x.id === c.segmentId)?.end ?? c.start));
+  for (const [key, members] of groups) {
+    const { aspectId: ownerId, researchGroup } = members[0];
+    const group = researchGroup!;
+    if (!contexts.some((c) => subjectKey(c) === key)) {
+      for (const c of old.filter((x) => subjectKey(x) === carried.get(key))) contexts.push({ ...c, ownerId, researchGroup: group });
+    }
+    const given = plan.contexts.find((c) => c.aspectId === ownerId && c.researchGroup.trim() === group);
+    if (!given?.text.trim()) continue;
+    const at = latestEnd(members);
+    const same = contexts.findIndex((c) => subjectKey(c) === key && c.at === at);
+    const entry = { ownerId, researchGroup: group, at, text: given.text.trim(), centralClaimId: contexts[same]?.centralClaimId ?? null, current: contexts[same]?.current ?? false };
+    if (same >= 0) contexts[same] = entry;
+    else contexts.push(entry);
+  }
+
+  const current = s.session.currentTopicId;
+  return {
+    ...s,
+    claims: left,
+    aspects,
+    topics,
+    contexts: contexts.map((c) => c.centralClaimId && mergedInto.has(c.centralClaimId) ? { ...c, centralClaimId: mergedInto.get(c.centralClaimId)! } : c),
+    session: { ...s.session, currentTopicId: topics.some((t) => t.id === current) ? current : undefined },
+  };
 }

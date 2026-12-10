@@ -40,7 +40,7 @@ function ThrottleNotice({ id }: { id: string }) {
     const p = await res.json().catch(() => ({}));
     setBusy(false);
     if (!res.ok) return notify(p.error ?? "Konnte die Kostenbremse nicht aufheben.");
-    notify(p.queued > 0 ? `Kostenbremse aufgehoben. ${p.queued} ausgelassene ${p.queued === 1 ? "Fakt wird" : "Fakten werden"} jetzt nachgeprüft.` : "Kostenbremse aufgehoben. Es wird wieder wie eingestellt geprüft.");
+    notify(p.queued > 0 ? `Kostenbremse aufgehoben. ${p.queued} ausgelassene ${p.queued === 1 ? "Aussage wird" : "Aussagen werden"} jetzt nachgeprüft.` : "Kostenbremse aufgehoben. Es wird wieder wie eingestellt geprüft.");
   }
   return (
     <span className="flex items-center gap-1.5 rounded-full bg-warn/15 px-3 py-1 text-xs text-ink" title="Diese Folge hat über 2 $ Claude-Kosten. Es wird eine Stufe sparsamer und nur mit Sonnet geprüft. Per Klick prüfen geht weiterhin.">
@@ -65,7 +65,7 @@ function Status({ s }: { s: Snapshot }) {
     );
   const failedChecks = s.claims.some((c) => c.verdict === "unchecked" && c.reasoning.startsWith("Prüfung fehlgeschlagen:"));
   const retry = failedChecks || s.session.contextStatus === "error" || progress.startsWith("Gliederung pausiert");
-  const parts = [progress, pending ? `${pending} ${pending === 1 ? "Fakt wird" : "Fakten werden"} geprüft` : "", failedChecks ? "Faktenprüfung fehlgeschlagen" : "", s.session.contextStatus === "error" ? "Kontext-Recherche fehlgeschlagen" : ""].filter(Boolean);
+  const parts = [progress, pending ? `${pending} ${pending === 1 ? "Aussage wird" : "Aussagen werden"} geprüft` : "", failedChecks ? "Faktenprüfung fehlgeschlagen" : "", s.session.contextStatus === "error" ? "Kontext-Recherche fehlgeschlagen" : ""].filter(Boolean);
   if (!parts.length) return null;
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-xs text-ink-2">
@@ -106,7 +106,7 @@ function Player({ s }: { s: Snapshot }) {
   const follow = s.session.mode === "follow";
   const lastSent = useRef(-1);
 
-  // Zeitsprünge aus Fakten/Transkript an den Player geben
+  // Zeitsprünge aus Aussagen/Transkript an den Player geben
   useEffect(() => {
     const a = ref.current;
     if (!a || !seek) return;
@@ -306,7 +306,7 @@ function useNoTabAudio() {
   return v;
 }
 
-/** Fakt prüfen lassen (Button „Prüfen“ / „Erneut prüfen“). */
+/** Aussage prüfen lassen (Button „Prüfen“ / „Erneut prüfen“). */
 export async function requestCheck(sessionId: string, claimId: string, notify: (t: string) => void, options: { note?: string; openOnly?: boolean; through?: number } = {}) {
   const res = await fetch(`/api/sessions/${sessionId}/claims/${claimId}/check`, {
     method: "POST",

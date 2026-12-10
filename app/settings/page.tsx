@@ -10,6 +10,7 @@ interface Pub {
   checkQuality: "fast" | "thorough";
   useSubscription: boolean;
   useSubscriptionAux: boolean;
+  subscriptionApiFallback: boolean;
   errors?: Record<string, string>;
 }
 
@@ -21,37 +22,52 @@ export default function SettingsPage() {
   const [quality, setQ] = useState<"fast" | "thorough">("fast");
   const [sub, setSub] = useState(true);
   const [subAux, setSubAux] = useState(true);
+  const [fallback, setFallback] = useState(false);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     fetch("/api/settings")
-      .then((r) => r.json())
+      .then((r) => {
+        if (!r.ok) throw new Error("Die Einstellungen konnten nicht geladen werden. Bitte lade die Seite erneut.");
+        return r.json();
+      })
       .then((p: Pub) => {
         setPub(p);
         setQ(p.checkQuality);
         setSub(p.useSubscription);
         setSubAux(p.useSubscriptionAux);
-      });
+        setFallback(p.subscriptionApiFallback);
+      })
+      .catch(() => setError("Die Einstellungen konnten nicht geladen werden. Bitte lade die Seite erneut."));
   }, []);
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     setSaved(false);
-    const res = await fetch("/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ anthropicKey, deepgramKey, checkQuality: quality, useSubscription: sub, useSubscriptionAux: subAux }),
-    });
-    const p: Pub = await res.json();
-    setPub(p);
-    setSub(p.useSubscription);
-    setSubAux(p.useSubscriptionAux);
-    setBusy(false);
-    if (!p.errors?.anthropic) setA("");
-    if (!p.errors?.deepgram) setD("");
-    setSaved(!Object.keys(p.errors ?? {}).length);
+    setError("");
+    try {
+      const res = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ anthropicKey, deepgramKey, checkQuality: quality, useSubscription: sub, useSubscriptionAux: subAux, subscriptionApiFallback: fallback }),
+      });
+      if (!res.ok) throw new Error("Die Einstellungen konnten nicht gespeichert werden. Bitte erneut versuchen.");
+      const p: Pub = await res.json();
+      setPub(p);
+      setSub(p.useSubscription);
+      setSubAux(p.useSubscriptionAux);
+      setFallback(p.subscriptionApiFallback);
+      if (!p.errors?.anthropic) setA("");
+      if (!p.errors?.deepgram) setD("");
+      setSaved(!Object.keys(p.errors ?? {}).length);
+    } catch {
+      setError("Die Einstellungen konnten nicht gespeichert werden. Bitte erneut versuchen.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -60,11 +76,32 @@ export default function SettingsPage() {
         <ArrowLeft size={14} /> Zurück
       </a>
       <h1 className="text-2xl font-semibold">Einstellungen</h1>
+      <a href="/onboarding" className="mt-2 inline-block text-sm text-accent underline">Erste Schritte: Hilfe zur Einrichtung</a>
       <p className="mt-1 text-sm text-ink-2">Die Schlüssel bleiben auf diesem Mac (Datei data/settings.json) und werden nur an Anthropic bzw. Deepgram gesendet. Claude läuft standardmäßig über dein Abo, dafür braucht es keinen Anthropic-Key.</p>
 
       <form onSubmit={save} className="mt-8 space-y-6">
+        {error && <p role="alert" className="text-sm text-bad">{error}</p>}
+        <div className="rounded-xl border border-line bg-surface p-4">
+          <label htmlFor="claude-mode" className="text-[13px] font-semibold">Claude-Modus für die ganze App</label>
+          <select id="claude-mode" disabled={!pub || busy} value={sub === subAux ? (sub ? "subscription" : "api") : "mixed"}
+            onChange={(e) => { const abo = e.target.value === "subscription"; setSub(abo); setSubAux(abo); setSaved(false); }}
+            className="mt-2 block w-full rounded-lg border border-line bg-bg px-3 py-2 text-sm">
+            {sub !== subAux && <option value="mixed" disabled>Bisherige gemischte Einstellung</option>}
+            <option value="subscription">Claude-Abo – alles über Claude Code</option>
+            <option value="api">Anthropic-API – alles über API-Guthaben</option>
+          </select>
+          <p className="mt-2 text-xs text-ink-3">Gilt für Gliederung, Kontrollgänge, Übersicht, Sprecherzuordnung, Recherche und Faktenchecks. Das Abo kann langsamer sein und unterliegt deinen Abo-Limits. Nach dem Speichern gilt die Auswahl für neue Aufrufe; laufende Aufrufe laufen noch im bisherigen Modus zu Ende.</p>
+          {(sub || subAux) && <label className="mt-3 flex cursor-pointer items-start gap-2 text-xs text-ink-2">
+            <input type="checkbox" checked={fallback} onChange={(e) => setFallback(e.target.checked)} className="mt-0.5 accent-accent" />
+            Bei Abo-Fehlern kostenpflichtig auf die API ausweichen
+          </label>}
+          {(sub || subAux) && !fallback && <p className="mt-1 text-xs text-ink-3">Bei einem Abo-Limit pausiert der betroffene Auftrag. Es wird kein API-Guthaben verwendet.</p>}
+          {pub?.errors?.subscription && <p className="mt-2 text-xs text-bad">{pub.errors.subscription}</p>}
+          {pub?.errors?.subscriptionAux && !pub?.errors?.subscription && <p className="mt-2 text-xs text-bad">{pub.errors.subscriptionAux}</p>}
+        </div>
+
         <KeyField
-          label="Anthropic-API-Key (für API-Modus und Ausweichweg)"
+          label="Anthropic-API-Key (optional im Abo-Modus)"
           status={pub?.anthropic}
           error={pub?.errors?.anthropic}
           value={anthropicKey}
@@ -73,7 +110,7 @@ export default function SettingsPage() {
           help={
             <>
               Unter <Ext href="https://console.anthropic.com/settings/keys">console.anthropic.com → API Keys</Ext> einen Schlüssel erstellen. Das ist ein eigenes Konto, getrennt vom
-              Claude-Abo, und braucht etwas Guthaben (Billing). Nur nötig, wenn das Abo aus ist oder sein Limit erreicht hat.
+              Claude-Abo, und braucht etwas Guthaben (Billing). Nur nötig für den API-Modus oder den ausdrücklich aktivierten API-Ausweichweg.
             </>
           }
         />
@@ -100,19 +137,21 @@ export default function SettingsPage() {
         </div>
 
         <div>
-          <label className="text-[13px] font-semibold">Gründlichkeit der Prüfung</label>
+          <label className="text-[13px] font-semibold">Gründlichkeit bei API-Abrechnung</label>
+          <p className="mt-1 text-xs text-ink-2">Im Abo werden Aussagen mit Claude Opus gründlich geprüft. Die Auswahl unten gilt nur für den API-Modus und einen aktivierten API-Ausweichweg. Bei aktiver Kostenbremse verwendet die Prüfung in beiden Modi Sonnet.</p>
           <div className="mt-2 grid gap-2 sm:grid-cols-2">
             {(
               [
-                ["fast", "Standard (Claude Sonnet)", "ca. 10 Cent pro geprüftem Fakt"],
-                ["thorough", "Gründlich (Claude Opus)", "ca. 25 Cent pro Fakt, besser bei kniffligen Aussagen"],
+                ["fast", "Standard (Claude Sonnet)", "ca. 10 Cent pro geprüfter Aussage"],
+                ["thorough", "Gründlich (Claude Opus)", "ca. 25 Cent pro Aussage, besser bei kniffligen Aussagen"],
               ] as const
             ).map(([k, label, hint]) => (
               <button
                 key={k}
                 type="button"
-                onClick={() => setQ(k)}
-                className={`rounded-xl border px-3.5 py-2.5 text-left ${quality === k ? "border-accent bg-accent/10" : "border-line bg-surface"}`}
+                disabled={!pub || busy || (sub && !fallback)}
+                onClick={() => { setQ(k); setSaved(false); }}
+                className={`rounded-xl border px-3.5 py-2.5 text-left disabled:opacity-50 ${quality === k ? "border-accent bg-accent/10" : "border-line bg-surface"}`}
               >
                 <span className="block text-[13px] font-medium">{label}</span>
                 <span className="block text-xs text-ink-3">{hint}</span>
@@ -122,34 +161,9 @@ export default function SettingsPage() {
           <p className="mt-1.5 text-xs text-ink-3">Über das Abo kostet das nichts extra. Die Preise gelten nur, wenn über den API-Key abgerechnet wird. Transkription (Deepgram) kostet unter 1 Cent pro Podcast-Minute.</p>
         </div>
 
-        <div>
-          <label className="flex cursor-pointer items-start gap-3">
-            <input type="checkbox" checked={sub} onChange={(e) => setSub(e.target.checked)} className="mt-0.5 size-4 accent-accent" />
-            <span>
-              <span className="block text-[13px] font-semibold">Faktenchecks über das Claude-Abo</span>
-              <span className="block text-xs text-ink-3">
-                Faktenchecks laufen über Claude Code auf diesem Mac und zählen gegen die Limits deines Abos statt gegen das API-Guthaben. Ist
-                ein API-Key hinterlegt, springt die App bei erreichtem Abo-Limit automatisch auf die API um.
-              </span>
-            </span>
-          </label>
-          {pub?.errors?.subscription && <p className="mt-1.5 text-xs text-bad">{pub.errors.subscription}</p>}
-        </div>
-
-        <div>
-          <label className="flex cursor-pointer items-start gap-3">
-            <input type="checkbox" checked={subAux} onChange={(e) => setSubAux(e.target.checked)} className="mt-0.5 size-4 accent-accent" />
-            <span>
-              <span className="block text-[13px] font-semibold">Gliederung und Kontextrecherche über das Claude-Abo</span>
-              <span className="block text-xs text-ink-3">Ausgeschaltet: Gliederung, Sprecherzuordnung und Kontextrecherche nutzen den Anthropic-API-Key. Die API-Recherche ist auf wenige Such- und Abrufaufrufe begrenzt; API-Kosten fallen separat an.</span>
-            </span>
-          </label>
-          {pub?.errors?.subscriptionAux && <p className="mt-1.5 text-xs text-bad">{pub.errors.subscriptionAux}</p>}
-        </div>
-
-        <button disabled={busy} className="inline-flex items-center gap-2 rounded-full bg-ink px-5 py-2.5 text-[13px] font-medium text-bg disabled:opacity-50">
+        <button disabled={busy || !pub} className="inline-flex items-center gap-2 rounded-full bg-ink px-5 py-2.5 text-[13px] font-medium text-bg disabled:opacity-50">
           {busy ? <Loader2 size={14} className="animate-spin" /> : saved ? <Check size={14} /> : null}
-          {busy ? "Teste Schlüssel …" : saved ? "Gespeichert" : "Speichern"}
+          {busy ? "Speichere …" : saved ? "Gespeichert" : "Speichern"}
         </button>
       </form>
     </div>

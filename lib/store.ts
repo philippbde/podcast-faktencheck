@@ -8,6 +8,8 @@ export interface Notice {
   text: string;
 }
 
+export type View = "overview" | "live" | "browse";
+
 interface State {
   snap: Snapshot | null;
   /** Für zusammengelegte Themen: alte ID → neue ID */
@@ -29,8 +31,10 @@ interface State {
   essentialFactsOnly: boolean;
   setEssentialFactsOnly(value: boolean): void;
   /** Ansicht der Folgenseite; null = automatisch (live, solange die Folge läuft) */
-  view: "live" | "browse" | null;
-  setView(v: "live" | "browse"): void;
+  view: View | null;
+  setView(v: View): void;
+  /** Folgen, deren Übersicht dieses Fenster gerade schreiben lässt */
+  writingOverview: string[];
   /** Offener Aufklapp-Tab unter der Kopfleiste (erneuter Aufruf mit demselben Wert klappt ihn zu) */
   overlay: "usage" | "activity" | "speakers" | "context" | null;
   setOverlay(o: "usage" | "activity" | "speakers" | "context" | null): void;
@@ -72,6 +76,7 @@ export const useStore = create<State>((set, get) => ({
   setEssentialFactsOnly: (essentialFactsOnly) => set({ essentialFactsOnly }),
   view: null,
   setView: (view) => set({ view }),
+  writingOverview: [],
   overlay: null,
   setOverlay: (overlay) => set((st) => ({ overlay: st.overlay === overlay ? null : overlay })),
   nerds: false,
@@ -129,7 +134,7 @@ export function isFresh(fresh: Record<string, number>, id: string) {
 }
 
 /** Live-Ansicht automatisch, solange die Folge läuft – sonst Stöbern, bis man umschaltet. */
-export function effectiveView(s: Snapshot, view: "live" | "browse" | null): "live" | "browse" {
+export function effectiveView(s: Snapshot, view: View | null): View {
   if (view) return view;
   return s.session.status === "running" && (s.session.source !== "episode" || s.session.mode === "follow") ? "live" : "browse";
 }

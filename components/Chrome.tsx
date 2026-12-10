@@ -148,7 +148,7 @@ export function FilterBar({ s }: { s: Snapshot }) {
     ["open", "Offen"],
   ];
   const st = stats(s.claims.map((c) => c.verdict));
-  const count = { all: st.total, problems: st.bad + st.warn, open: s.claims.filter((c) => ["unchecked", "pending"].includes(c.verdict)).length };
+  const count = { all: st.total, problems: st.bad + st.warn + st.unsup, open: st.open };
   return (
     <div className="flex flex-wrap items-center gap-2">
       <FilterIcon size={14} className="text-ink-3" />
@@ -219,7 +219,7 @@ export function FilterBar({ s }: { s: Snapshot }) {
 
 interface Hit {
   id: string;
-  kind: "Thema" | "Aspekt" | "Fakt";
+  kind: "Thema" | "Unterthema" | "Aussage";
   label: string;
   sub: string;
   href: string;
@@ -238,10 +238,10 @@ export function CommandPalette({ s }: { s: Snapshot }) {
     const topicTitle = (id: string) => s.topics.find((t) => t.id === id)?.title ?? "";
     return [
       ...s.topics.map((t) => ({ id: t.id, kind: "Thema" as const, label: t.title, sub: t.summary, href: paths.topic(sid, t.id) })),
-      ...s.aspects.map((a) => ({ id: a.id, kind: "Aspekt" as const, label: a.title, sub: topicTitle(a.topicId), href: paths.aspect(sid, a.id) })),
+      ...s.aspects.map((a) => ({ id: a.id, kind: "Unterthema" as const, label: a.title, sub: topicTitle(a.topicId), href: paths.aspect(sid, a.id) })),
       ...s.claims.map((c) => ({
         id: c.id,
-        kind: "Fakt" as const,
+        kind: "Aussage" as const,
         label: c.text,
         sub: s.aspects.find((a) => a.id === c.aspectId)?.title ?? "",
         href: paths.claim(sid, c.id),
@@ -252,7 +252,7 @@ export function CommandPalette({ s }: { s: Snapshot }) {
 
   const hits = useMemo(() => {
     const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
-    if (!terms.length) return all.filter((h) => h.kind !== "Fakt").slice(0, 30);
+    if (!terms.length) return all.filter((h) => h.kind !== "Aussage").slice(0, 30);
     return all.filter((h) => terms.every((t) => `${h.label} ${h.sub}`.toLowerCase().includes(t))).slice(0, 40);
   }, [q, all]);
 
@@ -286,7 +286,7 @@ export function CommandPalette({ s }: { s: Snapshot }) {
               if (e.key === "Enter" && hits[sel]) choose(hits[sel]);
               if (e.key === "Escape") setPalette(false);
             }}
-            placeholder="Thema, Aspekt oder Fakt suchen …"
+            placeholder="Thema, Unterthema oder Aussage suchen …"
             className="h-12 min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-ink-3"
           />
           <kbd className="rounded border border-line px-1.5 py-0.5 text-[10px] text-ink-3">Esc</kbd>
@@ -299,7 +299,7 @@ export function CommandPalette({ s }: { s: Snapshot }) {
                 onClick={() => choose(h)}
                 className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left ${i === sel ? "bg-surface-2" : ""}`}
               >
-                <span className="w-12 shrink-0 text-[10px] font-semibold tracking-wide text-ink-3 uppercase">{h.kind}</span>
+                <span className="w-20 shrink-0 text-[10px] font-semibold tracking-wide text-ink-3 uppercase">{h.kind}</span>
                 {h.dot}
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[13px] font-medium">{h.label}</span>

@@ -12,7 +12,7 @@ export function GET() {
 
 /** Speichert Keys erst, nachdem sie erfolgreich getestet wurden. */
 export async function POST(req: Request) {
-  const body = (await req.json()) as { anthropicKey?: string; deepgramKey?: string; autoCheckThreshold?: number; checkQuality?: "fast" | "thorough"; useSubscription?: boolean; useSubscriptionAux?: boolean };
+  const body = (await req.json()) as { anthropicKey?: string; deepgramKey?: string; autoCheckThreshold?: number; checkQuality?: "fast" | "thorough"; useSubscription?: boolean; useSubscriptionAux?: boolean; subscriptionApiFallback?: boolean };
   const errors: Record<string, string> = {};
   const patch: Record<string, unknown> = {};
   const a = body.anthropicKey?.trim();
@@ -41,15 +41,17 @@ export async function POST(req: Request) {
     if (next < before) queued = checkBacklog(next);
   }
   if (body.checkQuality === "fast" || body.checkQuality === "thorough") patch.checkQuality = body.checkQuality;
+  if (typeof body.subscriptionApiFallback === "boolean") patch.subscriptionApiFallback = body.subscriptionApiFallback;
+  const auth = body.useSubscription === true || body.useSubscriptionAux === true ? await cliAuthStatus() : null;
   if (body.useSubscription === false) patch.useSubscription = false;
   if (body.useSubscription === true) {
-    const st = await cliAuthStatus();
+    const st = auth!;
     if (st.ok) patch.useSubscription = true;
     else errors.subscription = `${st.error} Im Terminal einmal „claude“ starten und mit dem Abo anmelden.`;
   }
   if (body.useSubscriptionAux === false) patch.useSubscriptionAux = false;
   if (body.useSubscriptionAux === true) {
-    const st = await cliAuthStatus();
+    const st = auth!;
     if (st.ok) patch.useSubscriptionAux = true;
     else errors.subscriptionAux = `${st.error} Im Terminal einmal „claude“ starten und mit dem Abo anmelden.`;
   }

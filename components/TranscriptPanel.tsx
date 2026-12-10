@@ -51,7 +51,7 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
       const res = await fetch(`/api/sessions/${sid}/claims`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ segmentId: editing.id, text: editing.text }) });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) notify(data.error ?? "Prüfung konnte nicht gestartet werden.");
-      else notify(data.existing ? "Zu dieser Stelle gibt es schon einen Fakt." : "Wird geprüft – der Fakt erscheint beim passenden Aspekt.");
+      else notify(data.existing ? "Zu dieser Stelle gibt es schon eine Aussage." : "Wird geprüft – die Aussage erscheint im passenden Unterthema.");
       if (res.ok) setEditing(null);
     } finally {
       setSending(false);
@@ -90,7 +90,7 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
 
   const live = s.session.source === "live" && s.session.status === "running";
 
-  // Bei Ebenenwechsel: Fakt-Detail zeigt seine Stelle. Live folgen alle anderen Ebenen dem Gespräch,
+  // Bei Ebenenwechsel: Aussage-Detail zeigt seine Stelle. Live folgen alle anderen Ebenen dem Gespräch,
   // sonst springt das Transkript zur ersten markierten Stelle.
   const scopeKey = scopeClaims.map((c) => c.id).join();
   useEffect(() => {
@@ -164,7 +164,7 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playback, playingSeg]);
-  // Live und nicht im Fakt-Detail: nach 10 s ohne Scrollen (und Maus nicht über dem Transkript) wieder mitlaufen
+  // Live und nicht im Aussage-Detail: nach 10 s ohne Scrollen (und Maus nicht über dem Transkript) wieder mitlaufen
   useEffect(() => {
     if (follow || !live || activeSeg) return;
     const t = setInterval(() => {
@@ -221,7 +221,7 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
               onClick={() => c && go(paths.claim(sid, c.id), "jump")}
               className={`group relative rounded-lg px-3 ${cont ? "pt-0 pb-1.5" : "pt-2 pb-1.5"} text-[13px] leading-relaxed transition ${c ? "cursor-pointer hover:bg-surface-2" : ""} ${x.id === activeSeg || x.id === playingSeg ? "bg-accent/10" : hl ? "bg-surface-2/80" : ""} ${dimmed ? "opacity-55" : ""} ${flashId === x.id ? "flash" : ""} ${isFresh(fresh, x.id) ? "is-fresh" : ""}`}
             >
-              {c && <span className="absolute top-2.5 bottom-2.5 left-0.5 w-[3px] rounded-full" style={{ background: verdictColor(c.verdict) }} title="Enthält einen geprüften Fakt" />}
+              {c && <span className="absolute top-2.5 bottom-2.5 left-0.5 w-[3px] rounded-full" style={{ background: verdictColor(c.verdict) }} title="Enthält eine geprüfte Aussage" />}
               {!cont && <div className="mb-0.5 flex items-center gap-2 text-[11px]">
                 <button
                   type="button"

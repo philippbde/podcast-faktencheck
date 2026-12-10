@@ -23,8 +23,36 @@ export interface Source {
   snippet?: string;
 }
 
+/** Übersicht der Folge. Ihre Form richtet sich nach dem Gespräch (z. B. Kategorien eines Einordnungsspiels).
+ * Urteile stehen nicht darin, sie kommen live aus den Fakten. */
+export interface OverviewItem {
+  /** Wer das vertritt (Namen aus dem Gespräch, „beide“ …) */
+  who: string;
+  /** Der Take, konkret benannt: worauf er sich bezieht, welche Position, welche Begründung */
+  text: string;
+  /** Kurze Originalstelle, an der er fällt */
+  quote: string;
+  segmentId: string | null;
+  /** "take" = Einschätzung, These, Forderung, Prognose; "fact" = nötiger Hintergrund */
+  kind: "take" | "fact";
+  topicId: string | null;
+  claimIds: string[];
+}
+
+export interface Overview {
+  lead: string;
+  /** Form der Übersicht in wenigen Wörtern, z. B. „Einordnungsspiel: big, medium, small deal“ */
+  shape: string;
+  sections: { title: string; note: string; items: OverviewItem[] }[];
+  /** Stand der Urteile je Fakt, auf dem der Text beruht */
+  basis: Record<string, Verdict>;
+  /** Bis zu dieser Sekunde des Gesprächs reicht die Übersicht */
+  through: number;
+}
+
 export interface Session {
   currentTopicId?: string;
+  overview?: Overview;
   id: string;
   title: string;
   source: "demo" | "live" | "episode";
@@ -40,6 +68,12 @@ export interface Session {
   costUsd: number;
   /** Analyse ist bis zu dieser Sekunde gelaufen */
   analyzedUntil: number;
+  /** Bis hierhin hat der Kontrolldurchgang die Gliederung geprüft (Sekunden). */
+  reviewedUntil?: number;
+  /** Was für ein Gespräch das ist und was darin wesentlich ist (vom Kontrolldurchgang bestimmt). */
+  profile?: string;
+  /** Eigener Fokus des Nutzers; geht dem Profil vor und wird nie überschrieben. */
+  focus?: string;
   /** Rechercheauftrag des Nutzers: Notizen, Titel, Links zur Sendung/Folge */
   contextNotes: string;
   /** Von Claude recherchiertes Kontext-Dossier (fließt in Gliederung und Faktencheck ein) */
@@ -122,6 +156,8 @@ export interface Claim {
   segmentId: string | null;
   type: ClaimType;
   checkworthiness: number;
+  /** Beiwerk: erfasst, aber eingeklappt und nicht automatisch geprüft. */
+  aside?: boolean;
   verdict: Verdict;
   confidence: number | null;
   reasoning: string;
@@ -207,7 +243,7 @@ export type Op =
   | { type: "add_speaker"; speaker: Speaker }
   | { type: "speaker_guess"; id: string; guess: string | null }
   | { type: "interim"; text: string; speakerId: string | null }
-  | { type: "session_meta"; patch: Partial<Pick<Session, "status" | "progress" | "costUsd" | "analyzedUntil" | "title" | "summary" | "contextNotes" | "contextDossier" | "contextStatus" | "throttle" | "currentTopicId">>; error?: string };
+  | { type: "session_meta"; patch: Partial<Pick<Session, "status" | "progress" | "costUsd" | "analyzedUntil" | "reviewedUntil" | "profile" | "focus" | "overview" | "title" | "summary" | "contextNotes" | "contextDossier" | "contextStatus" | "throttle" | "currentTopicId">>; error?: string };
 
 export interface SessionListItem {
   session: Session;

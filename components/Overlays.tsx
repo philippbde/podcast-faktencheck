@@ -32,7 +32,7 @@ export function Overlays({ id, align = "right" }: { id: Tab; align?: "left" | "r
       const width = Math.min(416, window.innerWidth - 32);
       const left = Math.max(16, Math.min(align === "right" ? rect.right - width : rect.left, window.innerWidth - width - 16));
       const top = Math.max(16, Math.min(rect.bottom + 8, window.innerHeight - 160));
-      setPosition({ left, top, maxHeight: Math.min(window.innerHeight * .7, window.innerHeight - top - 16) });
+      setPosition({ left, top, maxHeight: window.innerHeight - top - 16 });
     };
     place();
     window.addEventListener("resize", place);
@@ -134,7 +134,7 @@ export function ActivityButton() {
   const a = useActivity(3000);
   const setOverlay = useStore((x) => x.setOverlay);
   const listening = a?.sessions.some((s) => s.listening);
-  const analyzing = a?.sessions.some((s) => s.analyzingFor !== null);
+  const analyzing = a?.sessions.some((s) => s.analyzingFor !== null) || !!a?.detailing.length || !!a?.summarizing?.length;
   const researching = (a?.checks.filter((c) => c.runningFor !== null).length ?? 0) + (a?.research.length ?? 0);
   const idle = !listening && !analyzing && !researching;
   const parts = [listening && "hört zu", analyzing && "gliedert", researching && `recherchiert (${researching})`].filter(Boolean).join(", ");
@@ -172,9 +172,9 @@ function ActivityView() {
   return (
     <>
       <h2 className="text-xl font-semibold">Was gerade läuft</h2>
-      <p className="mt-1 text-[13px] text-ink-2">Zuhören (Deepgram), Gliedern (Claude Haiku) und Recherchieren (Claude mit Websuche) – live aktualisiert.</p>
+      <p className="mt-1 text-[13px] text-ink-2">Zuhören (Deepgram), Gliedern (Claude) und Recherchieren (Claude mit Websuche) – live aktualisiert.</p>
 
-      {a.sessions.length === 0 && a.checks.length === 0 && a.research.length === 0 && (
+      {a.sessions.length === 0 && a.checks.length === 0 && a.research.length === 0 && a.detailing.length === 0 && a.summarizing.length === 0 && (
         <p className="mt-6 rounded-xl border border-dashed border-line p-6 text-center text-sm text-ink-3">Gerade läuft nichts – es entstehen keine Kosten.</p>
       )}
 
@@ -193,7 +193,7 @@ function ActivityView() {
               )}
               <Row icon={<ListTree size={15} />} on={s.analyzingFor !== null} label="Gliedern">
                 {s.analyzingFor !== null
-                  ? `Claude ordnet gerade Themen und Fakten zu (seit ${s.analyzingFor} s).`
+                  ? `Claude ordnet gerade Themen und Aussagen zu (seit ${s.analyzingFor} s).`
                   : s.pausedUntil
                     ? `Pausiert – neuer Versuch in ${Math.max(0, Math.round((s.pausedUntil - Date.now()) / 1000))} s. ${s.progress}`
                     : s.waitingAudio > 0
@@ -222,6 +222,29 @@ function ActivityView() {
           </section>
         ) : null;
       })()}
+      {a.detailing.length + a.summarizing.length > 0 && (
+        <section className="mt-6 rounded-xl border border-line bg-surface">
+          <div className="border-b border-line px-4 py-2.5 text-[13px] font-semibold">Dein Auftrag</div>
+          <ul className="text-[13px]">
+            {a.summarizing.map((d) => (
+              <Row key={`o-${d.sid}`} icon={<ListTree size={15} />} on label="Übersicht">
+                <OLink href={`/session/${d.sid}`} className="hover:underline">
+                  {d.title}
+                </OLink>{" "}
+                <span className="text-[11px] text-ink-3">– wird geschrieben (seit {d.runningFor} s)</span>
+              </Row>
+            ))}
+            {a.detailing.map((d) => (
+              <Row key={d.sid} icon={<ListTree size={15} />} on label="Genauer gliedern">
+                <OLink href={`/session/${d.sid}`} className="hover:underline">
+                  {d.title}
+                </OLink>{" "}
+                <span className="text-[11px] text-ink-3">– {d.scope} (seit {d.runningFor} s)</span>
+              </Row>
+            ))}
+          </ul>
+        </section>
+      )}
       {a.research.length > 0 && (
         <section className="mt-6 rounded-xl border border-line bg-surface">
           <div className="border-b border-line px-4 py-2.5 text-[13px] font-semibold">Rechercheauftrag</div>
@@ -237,7 +260,7 @@ function ActivityView() {
           </ul>
         </section>
       )}
-      <p className="mt-4 text-xs text-ink-3">Es laufen höchstens 3 Prüfungen gleichzeitig, weitere warten in der Schlange.</p>
+      <p className="mt-4 text-xs text-ink-3">Es laufen höchstens 3 Recherchen gleichzeitig, weitere warten in der Schlange. Zusammengehörige Aussagen werden gemeinsam in einer Recherche geprüft.</p>
     </>
   );
 }
@@ -264,7 +287,7 @@ function CheckList({ checks, showSession }: { checks: Activity["checks"]; showSe
         <li key={c.claimId} className="flex items-start gap-2">
           {c.runningFor !== null ? <Loader2 size={13} className="mt-0.5 shrink-0 animate-spin text-pending" /> : <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-open" />}
           <OLink href={`/session/${c.sid}/c/${c.claimId}`} className="min-w-0 flex-1 hover:underline">
-            <span className="line-clamp-2">{c.text}</span>
+            <span className="block">{c.text}</span>
             <span className="text-[11px] text-ink-3">
               {c.runningFor !== null ? `sucht seit ${c.runningFor} s` : "wartet"}
               {showSession ? ` · ${c.sessionTitle}` : ""}
@@ -454,7 +477,7 @@ function CurrentSession({ u, snap, throttleUsd }: { u: SessionUsage; snap: Snaps
 
       <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-ink-3">
         <span>
-          {checked} {checked === 1 ? "Fakt" : "Fakten"} geprüft{checked > 0 && checkUsd > 0 ? ` · ≈ ${usd(checkUsd / checked)} pro Fakt` : ""}
+          {checked} {checked === 1 ? "Aussage" : "Aussagen"} geprüft{checked > 0 && checkUsd > 0 ? ` · ≈ ${usd(checkUsd / checked)} pro Aussage` : ""}
         </span>
         {minutes >= 1 && (
           <span>
@@ -741,7 +764,7 @@ function SpeakersView() {
                 />
                 <span className="w-full pl-[3.25rem] text-[11px] text-ink-3 tabular-nums">
                   {sp.name ? `${sp.label} · ` : ""}
-                  {st.segs} Abschnitte · {st.claims} Fakten
+                  {st.segs} Abschnitte · {st.claims} Aussagen
                 </span>
               </div>
               {st.sample && <p className="mt-1.5 line-clamp-2 pl-[3.25rem] text-[12px] text-ink-3 italic">„{st.sample}“</p>}
@@ -877,14 +900,53 @@ function ContextView() {
         </>
       )}
 
+      {ss.source !== "demo" && <FocusSection key={ss.id} />}
+
       {ss.contextDossier && (
         <section className="mt-6 rounded-xl border border-line bg-surface p-4">
           <div className="mb-2 text-[11px] font-semibold tracking-wider text-ink-3 uppercase">Dossier</div>
           <Dossier text={ss.contextDossier} />
         </section>
       )}
-      <p className="mt-4 text-xs text-ink-3">Gilt ab der nächsten Gliederung und Prüfung. Bereits Gegliedertes bleibt, wie es ist; einzelne Fakten kannst du mit „Erneut prüfen“ mit Kontext neu prüfen lassen.</p>
+      <p className="mt-4 text-xs text-ink-3">Gilt ab der nächsten Gliederung und Prüfung. Bereits Gegliedertes bleibt, wie es ist; einzelne Aussagen kannst du mit „Erneut prüfen“ mit Kontext neu prüfen lassen.</p>
     </>
+  );
+}
+
+/** Wie die App das Gespräch einschätzt – und was dem Hörer davon wichtig ist. */
+function FocusSection() {
+  const s = useStore((x) => x.snap);
+  const notify = useStore((x) => x.notify);
+  const [text, setText] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  if (!s) return null;
+  const val = text ?? s.session.focus ?? "";
+
+  async function save() {
+    setBusy(true);
+    const res = await fetch(`/api/sessions/${s!.session.id}/focus`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ focus: val }) });
+    const data = await res.json();
+    setBusy(false);
+    notify(res.ok ? "Gespeichert – die Gewichtung wird angepasst, das dauert wenige Sekunden." : data.error ?? "Fehler");
+  }
+
+  return (
+    <section className="mt-6 rounded-xl border border-line bg-surface p-4">
+      <div className="mb-2 text-[11px] font-semibold tracking-wider text-ink-3 uppercase">Gesprächsprofil</div>
+      <p className="text-[13px] leading-relaxed text-ink-2">{s.session.profile || "Entsteht nach den ersten Minuten."}</p>
+      <label className="mt-3 block text-[13px] font-medium" htmlFor="focus">Was interessiert dich?</label>
+      <textarea
+        id="focus"
+        value={val}
+        onChange={(e) => setText(e.target.value)}
+        rows={2}
+        placeholder="z. B. Mich interessiert vor allem die Technik, weniger die Firmenpolitik."
+        className="mt-1 w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-[13px] outline-none focus:border-accent"
+      />
+      <button type="button" disabled={busy || val.trim() === (s.session.focus ?? "")} onClick={() => void save()} className="mt-1 rounded-full bg-ink px-3.5 py-1.5 text-[13px] font-medium text-bg disabled:opacity-40">
+        Übernehmen
+      </button>
+    </section>
   );
 }
 
