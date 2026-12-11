@@ -51,7 +51,7 @@ export default function OnboardingPage() {
         <section id="schritt-2" className={card} aria-labelledby="umfang-title">
           <SlidersHorizontal className="mb-3 text-accent" size={20} />
           <h2 id="umfang-title" className="text-[17px] font-bold">2. Klein anfangen und Kosten verstehen</h2>
-          <p className="mt-2 text-sm text-ink-2">Für den Einstieg eignet sich „Das Wichtigste“: zentrale Zahlen und Tatsachen werden automatisch geprüft. „Nichts“ bedeutet nur manuelle Faktenchecks; Transkription und Gliederung laufen trotzdem und können Kosten verursachen.</p>
+          <p className="mt-2 text-sm text-ink-2">Für den Einstieg eignet sich „Wichtiges“: zentrale Zahlen und Tatsachen werden automatisch geprüft. Mit „Manuell“ starten Faktenchecks nur auf deinen Auftrag; Transkription und Gliederung laufen trotzdem und können Kosten verursachen.</p>
           <p className="mt-3 text-sm text-ink-2">Aktuell ausgewählt: <strong className="text-ink">{levelOf(settings.autoCheckThreshold).label}</strong>. Ein höherer Prüfumfang erzeugt mehr Recherche. Kostenangaben sind Schätzungen, keine festen Preiszusagen. Im Abo zählen Nutzungslimits; im API-Modus zählt dein API-Guthaben.</p>
           <a href="/settings#pruefen" className="mt-4 inline-block text-sm font-medium text-accent hover:underline">Prüfumfang in den Einstellungen wählen</a>
         </section>
@@ -60,16 +60,16 @@ export default function OnboardingPage() {
           <h2 id="folge-title" className="text-[17px] font-bold">3. Die erste Folge starten</h2>
           <p className="mt-2 text-sm text-ink-2">Starte mit einer kurzen Folge. Auf der Startseite kannst du einen RSS-Feed, Apple-Podcasts-Link, eine unterstützte Podcast-Webseite oder einen direkten Audio-Link einfügen und gegebenenfalls eine Folge auswählen.</p>
           <dl className="mt-4 space-y-3 text-sm">
-            <div><dt className="font-semibold">Komplett analysieren</dt><dd className="text-ink-2">Die ganze Folge wird vorab transkribiert, gegliedert und entsprechend deinem Prüfumfang geprüft. Das kann sofort Kosten für die gesamte Folge auslösen.</dd></div>
-            <div><dt className="font-semibold">Mitlaufen</dt><dd className="text-ink-2">Die Gliederung wächst beim Abspielen. Dieser Modus begleitet dich beim Hören.</dd></div>
-            <div><dt className="font-semibold">Live mithören</dt><dd className="text-ink-2">Für Audio in einem anderen Browser-Tab: eine Live-Session starten, den gewünschten Tab teilen und die Audiofreigabe aktivieren. Verwende dafür am besten Chrome. Ohne geteilten Ton entsteht kein Transkript.</dd></div>
+            <div><dt className="font-semibold">Vorab</dt><dd className="text-ink-2">Die ganze Folge wird vorab transkribiert, gegliedert und entsprechend deinem Prüfumfang geprüft. Das kann sofort Kosten für die gesamte Folge auslösen.</dd></div>
+            <div><dt className="font-semibold">Beim Abspielen</dt><dd className="text-ink-2">Gliederung und Faktenchecks folgen der Wiedergabe.</dd></div>
+            <div><dt className="font-semibold">Tab mithören</dt><dd className="text-ink-2">Für Audio in einem anderen Browser-Tab: „Mithören einrichten“ wählen, den gewünschten Tab teilen und die Audiofreigabe aktivieren. Verwende dafür am besten Chrome. Ohne geteilten Ton entsteht kein Transkript.</dd></div>
           </dl>
           <p className="mt-4 text-sm text-ink-2">Optional vor dem Start: Unter „Kontext zur Folge“ Sendung, Hosts und Shownotes ergänzen. Das hilft bei der Einordnung und kann zusätzliche Recherche auslösen.</p>
         </section>
         <section id="schritt-4" className={card} aria-labelledby="ergebnis-title">
           <BookOpen className="mb-3 text-accent" size={20} />
           <h2 id="ergebnis-title" className="text-[17px] font-bold">4. Ergebnisse nachvollziehen</h2>
-          <p className="mt-2 text-sm text-ink-2">Öffne ein Thema und anschließend eine Aussage. Vergleiche Originalzitat, Begründung und verlinkte Quellen. Das Transkript hilft dir, den Gesprächskontext zu prüfen; automatisch zugeordnete Sprecher kannst du korrigieren.</p>
+          <p className="mt-2 text-sm text-ink-2">Öffne in der Gliederung ein Thema, ein Unterthema und anschließend eine Aussage. Vergleiche Originalzitat, Begründung und verlinkte Quellen. Das Transkript hilft dir, den Gesprächskontext zu prüfen; automatisch zugeordnete Sprecher kannst du korrigieren.</p>
           <p className="mt-3 text-sm text-ink-2">„Ungeprüft“ ist noch kein Urteil. „Unbelegt“ heißt, dass die Recherche keine ausreichende Grundlage gefunden hat. KI-Ergebnisse können falsch oder unvollständig sein – besonders bei Ironie, unklaren Bezügen und aktuellen Entwicklungen.</p>
           <p className="mt-3 text-sm text-ink-2">Bei fehlendem Ton prüfe die Tab-Audiofreigabe. Bei Zugangsfehlern prüfe die Einstellungen; bei einem Abo-Limit warte auf dessen Freigabe und starte den betroffenen Auftrag erneut.</p>
           <a href="/" className={`${action} mt-5`}>Zur Startseite und erste Folge wählen <ArrowRight size={15} /></a>

@@ -68,7 +68,7 @@ export function Overview({ s }: { s: Snapshot }) {
               <span>Sobald die ersten Aussagen gefallen sind, entsteht hier die Übersicht.</span>
             ) : (
               <>
-                {overview && <span>Stand: bis {fmtTime(overview.through)}{running && (s.session.throttle === "on" || s.session.mode === "complete" ? ", wird zum Abschluss automatisch fortgeschrieben" : ", wird nach mindestens zwölf neuen Gesprächsminuten beim nächsten Kontrollgang aktualisiert")}.</span>}
+                {overview && <span>Stand: bis {fmtTime(overview.through)}{running && (s.session.throttle === "on" || s.session.mode === "complete" ? ", wird zum Abschluss automatisch fortgeschrieben" : ", wird nach mindestens zwölf neuen Gesprächsminuten bei der nächsten Gliederungsprüfung aktualisiert")}.</span>}
                 {overview && running && s.session.throttle !== "on" && s.session.mode !== "complete" && (
                   // Gemessen in Gesprächszeit: nach zwölf neuen Minuten schreibt der nächste Kontrollgang sie fort
                   <RefreshRing what="Die Übersicht" running={writing} progress={(s.session.analyzedUntil - overview.through) / 720} remaining={Math.max(0, 720 - (s.session.analyzedUntil - overview.through))} onRefresh={() => writeOverview(id)} />
@@ -141,7 +141,7 @@ function Balance({ claims }: { claims: Claim[] }) {
     [misleading, "irreführend", "var(--warn)"],
     [st.bad, "falsch", "var(--bad)"],
     [st.unsup, "unbelegt", "var(--unsup)"],
-    [st.open, "offen", "var(--ink-3)"],
+    [st.open, "ungeprüft oder in Prüfung", "var(--ink-3)"],
     [st.notCheckable, "nicht prüfbar", "var(--ink-3)"],
   ];
   return (
@@ -170,10 +170,10 @@ function Item({ s, item }: { s: Snapshot; item: OverviewItem }) {
   const tally = (
     [
       [count("bad"), "falsch", "var(--bad)"],
-      [count("warn"), "mit Einschränkung", "var(--warn)"],
+      [count("warn"), "teilweise richtig oder irreführend", "var(--warn)"],
       [count("unsup"), "unbelegt", "var(--unsup)"],
-      [count("ok"), "bestätigt", "var(--ok)"],
-      [count("open"), "offen", "var(--ink-3)"],
+      [count("ok"), "stimmen", "var(--ok)"],
+      [count("open"), "ungeprüft oder in Prüfung", "var(--ink-3)"],
     ] as const
   ).filter(([n]) => n > 0);
   const fact = item.kind === "fact";

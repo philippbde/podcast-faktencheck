@@ -15,6 +15,7 @@ export const MODEL_STRUCTURE = "claude-haiku-5-5";
 export const MODEL_REVIEW = "claude-sonnet-5-5";
 export const MODEL_CHECK_THOROUGH = "claude-opus-5-5";
 export const MODEL_CHECK_FAST = "claude-sonnet-5-5";
+const PROMPT_VERDICT_LABEL = { ...VERDICT_LABEL, partly: "Teilweise" };
 const checkModel = () => (getSettings().checkQuality === "thorough" ? MODEL_CHECK_THOROUGH : MODEL_CHECK_FAST);
 
 /** Bei einer Ablehnung durch Sicherheitsfilter springt die API selbst auf ein passendes Modell um. */
@@ -536,7 +537,7 @@ export async function writeOverview(s: Snapshot, signal?: AbortSignal): Promise<
   const outline = [...s.topics].sort((a, b) => a.position - b.position).map((t) => {
     const aspects = s.aspects.filter((a) => a.topicId === t.id).map((a) => {
       const claims = s.claims.filter((c) => c.aspectId === a.id && !(c.aside && (c.verdict === "unchecked" || c.verdict === "not_checkable")));
-      const lines = claims.map((c) => `    [${c.id}] (${VERDICT_LABEL[c.verdict]}) ${c.text}${c.finding ? `\n      Befund: ${c.finding}` : ""}`);
+      const lines = claims.map((c) => `    [${c.id}] (${PROMPT_VERDICT_LABEL[c.verdict]}) ${c.text}${c.finding ? `\n      Befund: ${c.finding}` : ""}`);
       return [`  Unterthema: ${a.title}`, ...lines].join("\n");
     });
     return [`Themenbereich [${t.id}] ${t.title}`, ...aspects].join("\n");
@@ -598,7 +599,7 @@ export async function assessTopic(s: Snapshot, subject: ConversationSubject, tit
   let excerpt = hits.length ? spoken.slice(Math.max(0, hits[0] - 2), hits[hits.length - 1] + 3) : [];
   if (excerpt.length > 160) excerpt = spoken.filter((_, i) => hits.some((h) => Math.abs(h - i) <= 1));
   const context = contextAt(s, subject)?.text;
-  const facts = members.map((c) => `[${c.id}] (${VERDICT_LABEL[c.verdict]}${c.type === "opinion" ? ", Meinung" : c.type === "forecast" ? ", Prognose" : ""}) ${c.text}${c.finding ? `\n  Befund: ${c.finding}` : ""}${c.reasoning && c.verdict !== "unchecked" && c.verdict !== "pending" ? `\n  Begründung: ${c.reasoning.split("\n\n⚠")[0].slice(0, 700)}` : ""}`);
+  const facts = members.map((c) => `[${c.id}] (${PROMPT_VERDICT_LABEL[c.verdict]}${c.type === "opinion" ? ", Meinung" : c.type === "forecast" ? ", Prognose" : ""}) ${c.text}${c.finding ? `\n  Befund: ${c.finding}` : ""}${c.reasoning && c.verdict !== "unchecked" && c.verdict !== "pending" ? `\n  Begründung: ${c.reasoning.split("\n\n⚠")[0].slice(0, 700)}` : ""}`);
   const user = [
     `Folge: ${s.session.title}`,
     contextBlock(s),

@@ -71,7 +71,7 @@ async function resolve(u: URL, visited: Set<string>, signal: AbortSignal, depth 
   if (depth > 3 || visited.size >= 8 || visited.has(u.href)) return null;
   visited.add(u.href);
   if (/\.(mp3|m4a|aac|ogg|opus|wav|flac|mp4)(\?|$)/i.test(u.pathname)) {
-    return Response.json({ kind: "audio", title: decodeURIComponent(u.pathname.split("/").pop() ?? "Episode"), audioUrl: u.href });
+    return Response.json({ kind: "audio", title: decodeURIComponent(u.pathname.split("/").pop() ?? "Folge"), audioUrl: u.href });
   }
   let res: Response;
   try {
@@ -97,7 +97,7 @@ async function resolve(u: URL, visited: Set<string>, signal: AbortSignal, depth 
   const type = res.headers.get("content-type") ?? "";
   if (type.startsWith("audio/") || type.startsWith("video/")) {
     res.body?.cancel();
-    return Response.json({ kind: "audio", title: decodeURIComponent(u.pathname.split("/").pop() ?? "Episode"), audioUrl: res.url || u.href });
+    return Response.json({ kind: "audio", title: decodeURIComponent(u.pathname.split("/").pop() ?? "Folge"), audioUrl: res.url || u.href });
   }
   const xml = await res.text();
   if (!/<rss|<feed/i.test(xml.slice(0, 2000))) {

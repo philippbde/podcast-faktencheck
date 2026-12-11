@@ -19,7 +19,7 @@ export function VerdictBar({ st, className = "" }: { st: Stats; className?: stri
     ["open", st.open],
     ["notCheckable", st.notCheckable],
   ];
-  const label = `${st.ok} stimmen, ${st.warn} teilweise/irreführend, ${st.bad} falsch, ${st.unsup} unbelegt, ${st.open} offen, ${st.notCheckable} nicht prüfbar`;
+  const label = `${st.ok} stimmen, ${st.warn} teilweise richtig oder irreführend, ${st.bad} falsch, ${st.unsup} unbelegt, ${st.open} ungeprüft oder in Prüfung, ${st.notCheckable} nicht prüfbar`;
   return (
     <div className={`flex h-1.5 w-full gap-[2px] overflow-hidden rounded-full ${className}`} role="img" aria-label={label} title={label}>
       {st.total === 0 ? (
@@ -36,10 +36,10 @@ export function VerdictBar({ st, className = "" }: { st: Stats; className?: stri
 export function StatCounts({ st, className = "", fixed = false }: { st: Stats; className?: string; fixed?: boolean }) {
   const items: [keyof typeof BUCKET_VAR, number, string, React.ReactNode][] = [
     ["bad", st.bad, "falsch", <X key="x" size={12} strokeWidth={3} />],
-    ["warn", st.warn, "teilweise/irreführend", <TriangleAlert key="w" size={12} strokeWidth={2.5} />],
+    ["warn", st.warn, "teilweise richtig oder irreführend", <TriangleAlert key="w" size={12} strokeWidth={2.5} />],
     ["ok", st.ok, "stimmen", <Check key="c" size={12} strokeWidth={3} />],
     ["unsup", st.unsup, "unbelegt", <CircleHelp key="u" size={12} strokeWidth={2.5} />],
-    ["open", st.open, "offen", <CircleDashed key="o" size={12} strokeWidth={2.5} />],
+    ["open", st.open, "ungeprüft oder in Prüfung", <CircleDashed key="o" size={12} strokeWidth={2.5} />],
     ["notCheckable", st.notCheckable, "nicht prüfbar", <MessageSquareQuote key="n" size={12} strokeWidth={2.5} />],
   ];
   return (

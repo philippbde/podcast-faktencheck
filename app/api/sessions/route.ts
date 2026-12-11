@@ -21,7 +21,7 @@ export async function POST(req: Request) {
   const now = new Date();
   const s: Session = {
     id: newId("s"),
-    title: b.title?.trim() || (b.source === "live" ? `Live-Mitschnitt ${now.toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" })}` : "Episode"),
+    title: b.title?.trim() || (b.source === "live" ? `Tab-Mithören ${now.toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" })}` : "Folge"),
     source: b.source,
     sourceUrl: b.sourceUrl ?? null,
     audioUrl: b.source === "episode" ? b.audioUrl! : null,

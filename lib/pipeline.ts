@@ -393,7 +393,7 @@ export async function detailOutline(sid: string, scope: OutlineScope, wish: stri
   const topic = scope.topicId ? s.topics.find((t) => t.id === scope.topicId) : undefined;
   const aspect = scope.aspectId ? s.aspects.find((a) => a.id === scope.aspectId) : undefined;
   if ((scope.topicId && !topic) || (scope.aspectId && !aspect)) throw new Error("Diesen Bereich gibt es nicht mehr.");
-  if (mode === "review" && (topic || aspect)) throw new Error("Der Kontrollgang läuft immer über die ganze Folge.");
+  if (mode === "review" && (topic || aspect)) throw new Error("Die Gliederungsprüfung läuft immer über die ganze Folge.");
   const label = aspect ? `Unterthema „${aspect.title}“ [${aspect.id}]` : topic ? `Themenbereich „${topic.title}“ [${topic.id}]` : "die ganze Folge";
   const claims = aspect ? s.claims.filter((c) => c.aspectId === aspect.id) : topic ? claimsOfTopic(s, topic.id) : s.claims;
   const heard = s.segments.filter((seg) => seg.end <= Math.min(through, s.session.analyzedUntil) && seg.kind !== "advertisement");
@@ -401,7 +401,7 @@ export async function detailOutline(sid: string, scope: OutlineScope, wish: stri
   const segs = aspect || topic ? heard.filter((seg) => claims.some((c) => c.start >= seg.start - 90 && c.start <= seg.end + 90)) : heard;
   if (!segs.length || !claims.length) throw new Error("Dazu gibt es noch kein gegliedertes Gespräch.");
   if (detailing.has(sid)) throw new Error("Eine genauere Gliederung läuft bereits.");
-  detailing.set(sid, { scope: `${mode === "tidy" ? "Zusammenführen: " : mode === "review" ? "Kontrollgang: " : ""}${label.replace(/ \[[^\]]*\]$/, "")}`, startedAt: Date.now() });
+  detailing.set(sid, { scope: `${mode === "tidy" ? "Zusammenführen: " : mode === "review" ? "Gliederungsprüfung: " : ""}${label.replace(/ \[[^\]]*\]$/, "")}`, startedAt: Date.now() });
 
   // Zusammenführen braucht kein Transkript, nur die ganze Gliederung auf einmal.
   const chunks: Segment[][] = mode === "tidy" ? [[]] : [];
@@ -704,7 +704,12 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[], refine = fals
       centralClaimId: central?.id ?? null, current } });
   }
   if (an.episode_summary) emit(sid, { type: "update_summary", kind: "session", id: sid, summary: an.episode_summary });
-  if (an.episode_title && /^(Live-Mitschnitt|Episode)\b/.test(fresh.session.title)) meta(sid, { title: an.episode_title });
+  const title = fresh.session.title;
+  const hasPlaceholderTitle = title === "Folge" || /^(Live-Mitschnitt|Episode)\b/.test(title) ||
+    /^Tab-Mithören \d{2}\.\d{2}\.\d{2}, \d{2}:\d{2}$/.test(title);
+  if (an.episode_title && hasPlaceholderTitle) {
+    meta(sid, { title: an.episode_title });
+  }
 
   for (const id of toCheck) queueCheck(sid, id, { markPending: false, auto: true });
   for (const id of recheck) queueCheck(sid, id, { auto: true });
@@ -1222,7 +1227,7 @@ async function runCheck(sid: string, ids: string[], signal: AbortSignal, through
       }
       const result = results.get(claimId);
       if (!result) {
-        restoreCheck(sid, claimId, "Für diese Aussage fehlte ein eindeutiger, belegter Befund im Gruppenurteil.");
+        restoreCheck(sid, claimId, "Für diese Aussage fehlte ein eindeutiges, belegtes Prüfergebnis.");
         continue;
       }
       prevChecks.delete(claimId);
@@ -1559,7 +1564,7 @@ export async function assessSubject(sid: string, subject: ConversationSubject, h
   const key = subjectKey(subject);
   if (st.running) throw new Error("Gerade wird schon eine Einordnung geschrieben.");
   const topic = assessableTopics(s).find((x) => sameSubject(x.subject, subject));
-  if (!topic) throw new Error("Für eine Einordnung fehlen noch Aussagen zu diesem Thema.");
+  if (!topic) throw new Error("Für die Einordnung fehlen noch Aussagen zu diesem Gesprächsstrang.");
   st.running = key;
   st.last.set(key, Date.now());
   const t0 = Date.now();
@@ -1587,7 +1592,7 @@ export async function assessSubject(sid: string, subject: ConversationSubject, h
       who: result.draft.who.trim(),
       thesisNote: result.draft.thesis_note.trim(),
       support: hasEvidence ? result.draft.support : "open",
-      supportNote: hasEvidence ? result.draft.support_note.trim() : "Zu den tragenden Aussagen liegt noch kein belastbarer Prüfbefund vor.",
+      supportNote: hasEvidence ? result.draft.support_note.trim() : "Zu den Aussagen, auf denen die Einordnung beruht, fehlen belastbare Prüfergebnisse.",
       keyClaimIds,
       basis: Object.fromEntries(topic.members.map((c) => [c.id, c.verdict])),
       // Startzeit des letzten Fakts, vergleichbar mit der Playerposition der Ansicht.

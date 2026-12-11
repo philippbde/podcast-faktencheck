@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { usePathname, useRouter } from "next/navigation";
 import { fmtTime, resolveSpeaker } from "@/lib/tree";
 import { useStore } from "@/lib/store";
+import { stageLabel } from "@/lib/analytics-labels";
 import type { Activity } from "@/lib/pipeline";
 import type { SessionUsage, UsageReport } from "@/lib/db";
 import type { Snapshot } from "@/lib/types";
@@ -13,7 +14,7 @@ import type { Bucket, LimitsReport } from "@/lib/limits";
 import { Disclosure } from "./ui/Disclosure";
 
 type Tab = "activity" | "speakers" | "context";
-const TAB_LABEL: Record<Tab, string> = { activity: "Aktivität & Verbrauch", context: "Kontext", speakers: "Sprecher" };
+const TAB_LABEL: Record<Tab, string> = { activity: "Aktivität & Verbrauch", context: "Kontext zur Folge", speakers: "Sprecher" };
 
 /**
  * Kleines Fenster direkt am jeweiligen Knopf (wie ein Einstellungs-Popover). Muss in einem
@@ -186,7 +187,7 @@ function SubscriptionStatus({ subscription }: { subscription: Activity["subscrip
         <ActivityIcon size={16} aria-hidden className={active.length ? "quota-beat text-accent" : "text-ink-3"} />
         {active.length ? `Claude-Abo · ${active.length} laufende ${active.length === 1 ? "Anfrage" : "Anfragen"}` : "Claude-Abo · keine laufende Anfrage"}
       </div>
-      {stages.size > 0 && <p className="text-ink-2">{[...stages].map(([stage, count]) => count > 1 ? `${stage} × ${count}` : stage).join(" · ")}</p>}
+      {stages.size > 0 && <p className="text-ink-2">{[...stages].map(([stage, count]) => count > 1 ? `${stageLabel(stage)} × ${count}` : stageLabel(stage)).join(" · ")}</p>}
       {(["five_hour", "seven_day"] as const).map((kind) => {
         const window = windows.find((entry) => entry.kind === kind);
         const label = kind === "five_hour" ? "5 Stunden" : "Woche";
@@ -475,7 +476,7 @@ function UsageView({ snap, byStage }: { snap: Snapshot | null; byStage?: Activit
         {byStage && byStage.length > 0 && <Fold id="abo-activity" title="Abo-Aufrufe der App · letzte 24 Stunden">
           <ul className="space-y-1">
             {byStage.map(({ stage, calls, tokens }) => <li key={stage} className="flex flex-wrap justify-between gap-x-3">
-              <span>{stage}</span><span className="tabular-nums text-ink-2">{calls} {calls === 1 ? "Aufruf" : "Aufrufe"} · {num(tokens)} Tokens</span>
+              <span>{stageLabel(stage)}</span><span className="tabular-nums text-ink-2">{calls} {calls === 1 ? "Aufruf" : "Aufrufe"} · {num(tokens)} Tokens</span>
             </li>)}
           </ul>
           <p className="mt-2 text-[11px] text-ink-3">Die Tokenzahlen lassen sich nicht direkt in Abo-Auslastung umrechnen.</p>
@@ -520,7 +521,7 @@ function CurrentSession({ u, snap, throttleUsd }: { u: SessionUsage; snap: Snaps
       {u.usd > 0 && (
         <div className="mt-2.5 flex h-2 overflow-hidden rounded-full bg-surface-2">
           {parts.map((p) => (
-            <span key={p.purpose} title={`${p.purpose}: ${usd(p.usd)}`} style={{ width: `${(p.usd / u.usd) * 100}%`, background: PURPOSE_COLOR[p.purpose] ?? "var(--open)" }} />
+            <span key={p.purpose} title={`${stageLabel(p.purpose)}: ${usd(p.usd)}`} style={{ width: `${(p.usd / u.usd) * 100}%`, background: PURPOSE_COLOR[p.purpose] ?? "var(--open)" }} />
           ))}
         </div>
       )}
@@ -528,7 +529,7 @@ function CurrentSession({ u, snap, throttleUsd }: { u: SessionUsage; snap: Snaps
         {parts.map((p) => (
           <Fragment key={p.purpose}>
             <span className="size-2 rounded-full" style={{ background: PURPOSE_COLOR[p.purpose] ?? "var(--open)" }} />
-            <span className="truncate">{p.purpose}{p.aboTokens > 0 && <span className="text-ink-3"> · {num(p.aboTokens)} Abo-Tokens</span>}</span>
+            <span className="truncate">{stageLabel(p.purpose)}{p.aboTokens > 0 && <span className="text-ink-3"> · {num(p.aboTokens)} Abo-Tokens</span>}</span>
             <span className="text-right tabular-nums">{p.usd === 0 && p.aboTokens > 0 ? "im Abo" : usd(p.usd)}</span>
           </Fragment>
         ))}
@@ -608,7 +609,7 @@ function OtherSession({ s }: { s: UsageReport["bySession"][number] }) {
         <div className="mt-0.5 grid grid-cols-[1fr_auto] gap-x-3 pl-5 text-[11px] text-ink-3">
           {s.parts.map((p) => (
             <Fragment key={p.purpose}>
-              <span className="truncate">{p.purpose}</span>
+              <span className="truncate">{stageLabel(p.purpose)}</span>
               <span className="tabular-nums">{usd(p.usd)}</span>
             </Fragment>
           ))}
@@ -925,7 +926,7 @@ function ContextView() {
     <>
       <h2 className="text-[17px] font-bold">Kontext zur Folge</h2>
       <p className="mt-1 text-[13px] text-ink-2">
-        Titel der Sendung, Link zur Webseite oder Shownotes, Namen der Hosts – Claude liest das, recherchiert ein kurzes Dossier und nutzt es für Gliederung, Namen der Sprecher und die Faktenprüfung. Der Verbrauch hängt von den benötigten Quellen und dem gewählten Zugang ab.
+        Titel der Sendung, Link zur Webseite oder Shownotes, Namen der Hosts – Claude liest das, recherchiert ein kurzes Dossier und nutzt es für Gliederung, Namen der Sprecher und den Faktencheck. Der Verbrauch hängt von den benötigten Quellen und dem gewählten Zugang ab.
       </p>
       {ss.source === "demo" ? (
         <p className="mt-5 text-sm text-ink-3">In der Demo nicht verfügbar.</p>
@@ -935,7 +936,7 @@ function ContextView() {
             value={val}
             onChange={(e) => setNotes(e.target.value)}
             rows={5}
-            placeholder={"z. B. Name der Sendung und Folge\nhttps://… (Webseite, Episodenseite oder Shownotes)\nHosts: …"}
+            placeholder={"z. B. Name der Sendung und Folge\nhttps://… (Webseite, Seite zur Folge oder Shownotes)\nHosts: …"}
             className="field mt-4 leading-relaxed"
           />
           <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -964,7 +965,7 @@ function ContextView() {
 
       {ss.contextDossier && (
         <section className="mt-3 card p-4">
-          <div className="mb-2 text-[12px] font-semibold text-ink-2">Dossier</div>
+          <div className="mb-2 text-[12px] font-semibold text-ink-2">Hintergrund zur Folge</div>
           <Dossier text={ss.contextDossier} />
         </section>
       )}
@@ -992,9 +993,9 @@ function FocusSection() {
 
   return (
     <section className="mt-3 card p-4">
-      <div className="mb-2 text-[12px] font-semibold text-ink-2">Gesprächsprofil</div>
+      <div className="mb-2 text-[12px] font-semibold text-ink-2">Gesprächsstil</div>
       <p className="text-[13px] leading-relaxed text-ink-2">{s.session.profile || "Entsteht nach den ersten Minuten."}</p>
-      <label className="mt-3 block text-[13px] font-medium" htmlFor="focus">Was interessiert dich?</label>
+      <label className="mt-3 block text-[13px] font-medium" htmlFor="focus">Worauf soll die App achten?</label>
       <textarea
         id="focus"
         value={val}

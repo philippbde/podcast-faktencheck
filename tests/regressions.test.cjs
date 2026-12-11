@@ -269,6 +269,28 @@ function pipeline(overrides = {}) {
   return { api, snap, ops, usage, heartbeat, emitLive };
 }
 
+test('outline replaces new and legacy placeholder titles while preserving a named episode', async () => {
+  const generated = 'Das Gespräch über Preise';
+  for (const [title, expected] of [
+    ['Tab-Mithören 11.12.26, 19:00', generated],
+    ['Live-Mitschnitt 11.12.26, 19:00', generated],
+    ['Folge', generated],
+    ['Episode', generated],
+    ['Folge 7 über Preise', 'Folge 7 über Preise'],
+    ['Tab-Mithören: So hören wir Podcasts', 'Tab-Mithören: So hören wir Podcasts'],
+  ]) {
+    const { api, snap, emitLive } = pipeline({ claude: {
+      analyzeChunk: async () => ({ analysis: { ...completeAnalysis, episode_title: generated }, cost: [] }),
+    } });
+    snap.session.source = snap.session.mode = 'live';
+    snap.session.title = title;
+    emitLive([{ speaker: 0, start: 0, end: 26, text: 'Heute sprechen wir über Preise.' }]);
+    await flush();
+    assert.equal(snap.session.title, expected, title);
+    api.cancelSession('s');
+  }
+});
+
 test('reconnecting during final analysis keeps the session running until completion', async () => {
   const final = deferred();
   const { api, snap } = pipeline({ claude: { analyzeChunk: async (_s, _segs, _before, isFinal) =>

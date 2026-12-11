@@ -35,7 +35,7 @@ export function SessionNotices({ s }: { s: Snapshot }) {
   if (source === "demo") return null;
   const failedChecks = s.claims.some((c) => c.verdict === "unchecked" && c.reasoning.startsWith("Prüfung fehlgeschlagen:"));
   const paused = progress.startsWith("Gliederung pausiert");
-  const problems = [paused ? progress : "", failedChecks ? "Faktenprüfung fehlgeschlagen." : "", s.session.contextStatus === "error" ? "Kontext-Recherche fehlgeschlagen." : ""].filter(Boolean);
+  const problems = [paused ? progress : "", failedChecks ? "Faktenchecks fehlgeschlagen." : "", s.session.contextStatus === "error" ? "Kontext-Recherche fehlgeschlagen." : ""].filter(Boolean);
   const banner = "flex items-center gap-2.5 rounded-[10px] px-3.5 py-2 text-[13px] leading-snug";
   return (
     <>
@@ -168,7 +168,7 @@ function Player({ s }: { s: Snapshot }) {
     <div className="flex min-w-0 flex-1 items-center gap-2 sm:max-w-xl">
       <audio ref={ref} src={s.session.audioFile ? `/api/sessions/${s.session.id}/media` : s.session.audioUrl!} controls preload="metadata" className="h-8 min-w-0 flex-1" onTimeUpdate={() => report()} onSeeking={() => report(true)} onEnded={() => report(true)} onLoadedMetadata={() => report(true)} />
       {s.session.source !== "demo" && (!s.session.audioFile || offset !== 0) && <SyncControl s={s} />}
-      {follow && <span className="hidden shrink-0 text-[11px] font-medium text-accent sm:inline" title="Die Gliederung folgt der Wiedergabe">Mitlaufen</span>}
+      {follow && <span className="hidden shrink-0 text-[11px] font-medium text-accent sm:inline" title="Die Gliederung folgt der Wiedergabe">Beim Abspielen</span>}
     </div>
   );
 }
@@ -260,9 +260,9 @@ function LiveCapture({ s }: { s: Snapshot }) {
   return (
     <div className="flex shrink-0 items-center gap-1.5">
       {recording ? (
-        <button onClick={() => stopRecorder(id)} className={`${main} btn-danger`} title="Aufnahme stoppen und auswerten">
+        <button onClick={() => stopRecorder(id)} className={`${main} btn-danger`} title="Mithören beenden und auswerten">
           <span className="size-2 animate-pulse rounded-full bg-white" />
-          <span className="hidden 2xl:inline">Aufnahme</span> {fmtTime((Date.now() - recorder.since) / 1000)} <Square size={11} fill="currentColor" />
+          <span className="hidden 2xl:inline">Mithören</span> {fmtTime((Date.now() - recorder.since) / 1000)} <Square size={11} fill="currentColor" />
         </button>
       ) : noTabAudio ? (
         <span role="note" className={`${main} cursor-default bg-warn/12 text-ink shadow-none`} title="Safari kann beim Teilen keinen Ton mitschicken – bitte diese Seite in Chrome oder Edge öffnen.">
@@ -294,7 +294,7 @@ function LiveCapture({ s }: { s: Snapshot }) {
       )}
       <TabControls />
       {!done && (
-        <button onClick={end} disabled={recording} className="btn h-7 shrink-0 px-2.5 text-xs" title={recording ? "Erst die Aufnahme stoppen" : "Session abschließen – bleibt im Verlauf erhalten"}>
+        <button onClick={end} disabled={recording} className="btn h-7 shrink-0 px-2.5 text-xs" title={recording ? "Erst das Mithören beenden" : "Folge abschließen. Sie bleibt im Verlauf erhalten."}>
           Beenden
         </button>
       )}

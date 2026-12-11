@@ -96,14 +96,14 @@ test('both ticker views render the same scoped card and link the marked original
     assert.match(html, /Kontext aus dem Gespräch/);
     const header = html.match(/<header\b[^>]*>[\s\S]*?<\/header>/)[0];
     assert.match(header, /\bsticky\b/);
-    assert.doesNotMatch(header, /overflow-y-auto|Kontext aus dem Gespräch|These des Beitrags/);
-    assert.match(html.slice(header.length), /Einordnung des Beitrags.*Argumentationslinie/);
-    assert.match(html, /Thema prüfen <span[^>]*>\(3\)<\/span>/);
+    assert.doesNotMatch(header, /overflow-y-auto|Kontext aus dem Gespräch|Einordnung des Gesprächsstrangs/);
+    assert.match(html.slice(header.length), /Einordnung des Gesprächsstrangs.*Argumentation/);
+    assert.match(html, /Aussagen prüfen <span[^>]*>\(3\)<\/span>/);
     assert.match(html, /4 von 7 Aussagen geprüft/);
     assert.equal((html.match(/data-claim-id=/g) || []).length, 7);
     assert.doesNotMatch(html, /DeepSeek|Gruppe prüfen/);
     const row = html.match(/<li[^>]*data-claim-id="c_owclkaav"[^>]*>([\s\S]*?)<\/li>/)[1];
-    for (const text of ['Kernaussage', '/c/' + central.id, central.quote, tree.fmtTime(central.start), central.finding]) {
+    for (const text of ['Zentrale Aussage', '/c/' + central.id, central.quote, tree.fmtTime(central.start), central.finding]) {
       assert.ok(row.includes(text), text);
     }
   }
@@ -111,7 +111,7 @@ test('both ticker views render the same scoped card and link the marked original
   const past = currentCard(true);
   assert.match(past, /2 von 2 Aussagen geprüft/);
   assert.doesNotMatch(past, /c_531ipkan/);
-  assert.match(past, /<button[^>]*disabled[^>]*>(?:<svg.*?<\/svg>)?Thema prüfen <span[^>]*>\(0\)<\/span><\/button>/);
+  assert.match(past, /<button[^>]*disabled[^>]*>(?:<svg.*?<\/svg>)?Aussagen prüfen <span[^>]*>\(0\)<\/span><\/button>/);
 });
 
 test('transcript reveals a paragraph word by word while it is being played', () => {

@@ -53,13 +53,13 @@
 
   <section class="card" id="idle">
     <div>Gleich öffnet Chrome die Tab-Auswahl (das Fenster wird dafür kurz groß). Wähle den Tab mit dem Podcast und lass „Tab-Audio teilen“ eingeschaltet.</div>
-    <div class="row"><button class="primary" id="start">Tab wählen &amp; mithören</button></div>
+    <div class="row"><button class="primary" id="start">Tab wählen und mithören</button></div>
   </section>
 
   <section class="card" id="live" hidden>
     <div class="row"><span class="dot"></span><strong id="clock">0:00</strong><span class="muted" id="status">Audio kommt an</span></div>
     <div class="row">
-      <button id="back" title="Aufnahme stoppen und 15 Sekunden zurückspulen" disabled>« 15 s</button>
+      <button id="back" title="Mithören beenden und 15 Sekunden zurückspulen" disabled>« 15 s</button>
       <button id="toggle" disabled>Pause</button>
       <button id="fwd" title="15 Sekunden vor" disabled>15 s »</button>
       <span class="muted" id="media"></span>
@@ -254,12 +254,12 @@
         }
       };
       audio[0].onended = () => { if (mr?.state === "recording") { void remote("pause"); stop(); } };
-      mr.onerror = () => { error = "Die Tab-Aufnahme wurde unterbrochen."; stop(); };
+      mr.onerror = () => { error = "Das Mithören wurde unterbrochen."; stop(); };
       mr.start(1000);
       lastChunkAt = since = Date.now();
       announce(true);
     } catch (e) {
-      error = e.message || "Aufnahme konnte nicht gestartet werden.";
+      error = e.message || "Mithören konnte nicht gestartet werden.";
       release();
       socket?.close();
     } finally {

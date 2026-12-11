@@ -4,13 +4,17 @@
 
 Podcast-Faktencheck läuft lokal. Deepgram transkribiert das Audio, Claude gliedert das Gespräch und recherchiert Belege.
 
-## Live, Übersicht und Aufnahmefenster
+## Mitlesen, Gliederung und Übersicht
 
-### Live
+### Mitlesen
 
-Der Live-Ticker zeigt das aktuelle Thema und die Aussagen zur gehörten Stelle. Daneben läuft das Transkript mit.
+Die Ansicht „Mitlesen“ zeigt den aktuellen Gesprächsstrang und die Aussagen zur gehörten Stelle. Daneben läuft das Transkript mit.
 
-![Live-Ansicht der Demo bei Minute 18 mit Aussagen, Prüfergebnissen und synchronisiertem Transkript](docs/images/live.png)
+![Ansicht „Mitlesen“ der Demo bei Minute 4 mit Aussagen, Prüfergebnissen und Transkript](docs/images/live.png)
+
+### Gliederung
+
+In der Gliederung findest du Aussagen nach Thema und Unterthema.
 
 ### Übersicht
 
@@ -22,23 +26,23 @@ Die Übersicht fasst die Folge nach Themen zusammen und zeigt die Verteilung der
 
 Hier wählst du den Podcast-Tab und teilst dessen Audio. Lass das Fenster beim Mithören offen, damit die Audiofreigabe aktiv bleibt. Du kannst es klein neben den Podcast legen.
 
-![Kleines Aufnahmefenster vor der Tab-Auswahl mit der Schaltfläche „Tab wählen & mithören“](docs/images/aufnahmefenster.png)
+![Kleines Aufnahmefenster vor der Tab-Auswahl mit der Schaltfläche „Tab wählen und mithören“](docs/images/aufnahmefenster.png)
 
-[PR #11](https://github.com/philippbde/podcast-faktencheck/pull/11) beschreibt das Konzept, wie ein offenes Aufnahmefenster künftig einen Serverneustart überbrücken und die App überlappende Passagen und Sprecher abgleichen kann.
+[PR #11](https://github.com/philippbde/podcast-faktencheck/pull/11) beschreibt das Konzept, wie ein offenes Aufnahmefenster einen Serverneustart überbrücken und die App überlappende Passagen und Sprecher abgleichen kann.
 
 ## So funktioniert die App
 
-1. **Audio wählen:** Browser-Tab live teilen oder eine Episode über RSS, Apple Podcasts, eine unterstützte Podcast-Webseite oder einen direkten Audio-Link laden.
+1. **Audio wählen:** Browser-Tab live teilen oder eine Folge über RSS, Apple Podcasts, eine unterstützte Podcast-Webseite oder einen direkten Audio-Link laden.
 2. **Transkript erhalten:** Deepgram transkribiert das Audio mit Zeitmarken und Sprecherzuordnung.
 3. **Gespräch verstehen:** Claude strukturiert Themen und Unterthemen und berücksichtigt den Gesprächskontext. Shownotes und Hinweise zu Hosts lassen sich ergänzen.
-4. **Aussagen prüfen:** Je nach Prüfumfang recherchiert Claude automatisch oder auf deinen Klick. Die Detailansicht verbindet Originalzitat, Urteil, Begründung und Quellen.
+4. **Aussagen prüfen:** Je nach Prüfumfang recherchiert Claude automatisch oder auf deinen Klick. Die Detailansicht verbindet Originalzitat, Urteil, Prüfergebnis, Begründung und Quellen.
 5. **Weiterarbeiten:** Nach Sprecher oder Prüfstatus filtern, Stellen im Transkript nachvollziehen und Ergebnisse als Markdown oder JSON exportieren.
 
 | Modus | Ablauf |
 | --- | --- |
-| **Komplett analysieren** | Die gesamte Episode wird vorab verarbeitet und nach dem eingestellten Prüfumfang geprüft. |
-| **Mitlaufen** | Die Gliederung wächst beim Abspielen der Episode. |
-| **Live mithören** | Geteiltes Tab-Audio wird während des Hörens transkribiert und gegliedert. Am besten mit Chrome und aktivierter Tab-Audiofreigabe. |
+| **Vorab** | Die gesamte Folge wird vorab verarbeitet und nach dem eingestellten Prüfumfang geprüft. |
+| **Beim Abspielen** | Gliederung und Faktenchecks folgen der Wiedergabe. |
+| **Tab mithören** | Geteiltes Tab-Audio wird während des Hörens transkribiert und gegliedert. Am besten mit Chrome und aktivierter Tab-Audiofreigabe. |
 
 ## Lokal starten
 
@@ -53,7 +57,7 @@ npm run dev -- --hostname 127.0.0.1
 
 Öffne **http://localhost:3000/onboarding**. Die dauerhaft erreichbare Anleitung führt durch Zugänge, Prüfumfang, die erste Folge und das Lesen der Ergebnisse. Startseite und Einstellungen verlinken sie ebenfalls.
 
-Bei einer leeren Datenbank wird eine Demo angelegt: die komplett vorbereitete RONZHEIMER.-Folge mit lokal gespeichertem Ton, Transkript, Themen und Prüfergebnissen. Sie startet im Mitlauf-Modus: Ton abspielen, dann erscheinen Transkript und Aussagen mit der Wiedergabe. Zum Anhören und Ansehen werden keine API-Zugänge benötigt; eigene Folgen benötigen die folgenden Zugänge.
+Bei einer leeren Datenbank wird eine Demo angelegt: die komplett vorbereitete RONZHEIMER.-Folge mit lokal gespeichertem Ton, Transkript, Themen und Prüfergebnissen. Sie öffnet „Mitlesen“. Beim Abspielen erscheinen Transkript und Aussagen zur gehörten Stelle. Zum Anhören und Ansehen werden keine API-Zugänge benötigt; eigene Folgen benötigen die folgenden Zugänge.
 
 ## Zugänge einrichten
 
@@ -61,7 +65,7 @@ In **Einstellungen** werden eingegebene Schlüssel vor dem Speichern getestet. D
 
 | Dienst | Einrichtung |
 | --- | --- |
-| **Deepgram** | API-Key mit verfügbarem Guthaben eintragen. Für Live-Aufnahmen braucht der Key mindestens die Projektrolle Member, um temporäre Tokens auszustellen. Deepgram wird separat abgerechnet. |
+| **Deepgram** | API-Key mit verfügbarem Guthaben eintragen. Für das Mithören im Tab braucht der Key mindestens die Projektrolle Member, um temporäre Tokens auszustellen. Deepgram wird separat abgerechnet. |
 | **Claude-Abo** | Claude Code installieren, im Terminal `claude` starten und anmelden. In der App „Claude-Abo“ wählen und speichern. Abo-Limits gelten weiterhin. |
 | **Anthropic-API** | Alternativ „Anthropic-API“ wählen und einen API-Key mit Guthaben hinterlegen. Die API wird separat vom Claude-Abo abgerechnet. |
 
@@ -71,12 +75,14 @@ Optional können `ANTHROPIC_API_KEY` und `DEEPGRAM_API_KEY` über eine lokale `.
 
 ## Die erste Folge
 
-1. Beginne mit einer kurzen Episode und **„Das Wichtigste“** als automatischem Prüfumfang.
-2. Füge auf der Startseite einen Link ein und wähle den gewünschten Modus. „Komplett analysieren“ kann direkt Verarbeitungskosten für die ganze Folge auslösen.
+1. Beginne mit einer kurzen Folge und **„Wichtiges“** als automatischem Prüfumfang.
+2. Füge auf der Startseite einen Link ein und wähle den gewünschten Modus. „Vorab“ kann direkt Verarbeitungskosten für die ganze Folge auslösen.
 3. Ergänze bei Bedarf Sendung, Hosts und Shownotes unter **„Kontext zur Folge“**.
-4. Öffne nach der Verarbeitung ein Thema und eine Aussage. Lies Originalzitat, Begründung und Quellen gemeinsam.
+4. Öffne in der Gliederung ein Thema, ein Unterthema und eine Aussage. Lies Originalzitat, Begründung und Quellen gemeinsam.
 
-**„Nichts“** schaltet nur automatische Faktenchecks ab. Transkription, Gliederung und manuell ausgelöste Recherche können weiterhin Kosten verursachen. Angezeigte Kosten sind Schätzungen; der tatsächliche Aufwand hängt unter anderem von Länge, Prüfumfang und Zugang ab.
+**„Manuell“** startet Faktenchecks nur auf deinen Auftrag. Transkription, Gliederung und manuell ausgelöste Recherche können weiterhin Kosten verursachen. Angezeigte Kosten sind Schätzungen; der tatsächliche Aufwand hängt unter anderem von Länge, Prüfumfang und Zugang ab.
+
+Das [Glossar](docs/glossar.md) erklärt die Begriffe für Ansichten, Faktenchecks und Einordnungen.
 
 ## Daten und Grenzen
 
