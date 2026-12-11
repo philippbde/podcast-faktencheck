@@ -18,6 +18,7 @@ function load(file, mocks, extra = {}) {
   }).outputText, context, { filename: file });
   return context.exports;
 }
+const discovery = load('lib/context-discovery.ts', {});
 const tree = load('lib/tree.ts', {});
 const prices = load('lib/prices.ts', {});
 const calltrace = load('lib/calltrace.ts', {});
@@ -45,6 +46,7 @@ function claude(create, parse, options = {}) {
   return load('lib/claude.ts', {
     '@anthropic-ai/sdk': SDK,
     '@anthropic-ai/sdk/helpers/beta/zod': { betaZodOutputFormat: () => ({}) },
+    './context-discovery': discovery,
     './settings': { getSettings: () => ({ anthropicKey: 'mock', checkQuality: 'fast', ...options.settings }) },
     './tree': tree,
     './limits': { recordingFetch: undefined },
@@ -211,6 +213,7 @@ function pipeline(overrides = {}) {
   let nextId = 0;
   const ops = [], usage = [];
   const api = load('lib/pipeline.ts', {
+    './context-discovery': discovery,
     './subscription-activity': { subscriptionActivity: () => ({ active: [], windows: [], byStage: [] }) },
     './claude': { friendlyError: String, analyzeChunk: async () => ({ analysis: emptyAnalysis, cost: [] }),
       reviewOutline: async () => ({ review: { ...emptyAnalysis, move_claims: [], merge_claims: [], group_contexts: [], weights: [], profile: null }, cost: [] }), ...overrides.claude },
@@ -1280,6 +1283,7 @@ test('subscription stream collects URLs only from successful WebSearch and WebFe
   db.exec(analytics.ANALYTICS_SCHEMA);
   const subscription = load('lib/subscription-activity.ts', { './db': { db: () => db } });
   const cli = load('lib/claude-cli.ts', {
+    './context-discovery': discovery,
     './subscription-activity': subscription,
     'node:child_process': { spawn: (_bin, argv) => { args = argv; return child; } },
     'node:fs': { existsSync: () => false, mkdirSync() {} },
@@ -1530,4 +1534,303 @@ test('the recorder keeps one Deepgram socket and retries final batches in order 
   assert.equal(attempts.at(-1).seq, 2);
   assert.ok(attempts.at(-1).duration >= 0);
   assert.equal(status.at(-1).recording, false);
+});
+
+test('live discovery waits for speech and respects supplied context and saved outcomes', () => {
+  const s = snapshot();
+  s.session.source = 'live';
+  s.segments = [{ start: 0, end: 50, text: 'Willkommen im Podcast. '.repeat(20) }];
+  assert.match(discovery.discoveryNotes(s), /Willkommen im Podcast/);
+  assert.equal(discovery.discoveryNotes({ ...s, segments: [{ ...s.segments[0], end: 20 }] }), null);
+  assert.ok(discovery.discoveryNotes({ ...s, segments: [{ ...s.segments[0], end: 20 }] }, true));
+  assert.equal(discovery.discoveryNotes({ ...s, segments: [{ start: 0, end: 200, text: '  ' }] }), null);
+  for (const patch of [{ source: 'episode' }, { contextNotes: 'Ein Link' }, { contextDossier: 'Shownotes' },
+    ...['running', 'done', 'needs_link', 'error'].map(contextStatus => ({ contextStatus }))]) {
+    assert.equal(discovery.discoveryNotes({ ...s, session: { ...s.session, ...patch } }), null);
+  }
+});
+
+test('episode discovery accepts a sourced result and never accepts ambiguous or malformed results as context', () => {
+  assert.equal(discovery.parseDiscovery('{"status":"needs_link"}'), null);
+  const good = { status: 'identified', title: 'Sendung: Folge', url: 'https://show.test/episode', dossier: '## Diese Folge\nDie Vorstellung passt.' };
+  const parsed = discovery.parseDiscovery('```json\n' + JSON.stringify(good) + '\n```', [good.url]);
+  assert.equal(discovery.parseDiscovery(JSON.stringify(good), ['https://other.test/episode']), null);
+  assert.equal(discovery.parseDiscovery(JSON.stringify(good)), null);
+  assert.equal(parsed.title, good.title);
+  assert.match(parsed.dossier, /https:\/\/show.test\/episode/);
+  for (const bad of [null, {}, { ...good, title: '' }, { ...good, dossier: '' }, { ...good, url: 'javascript:alert(1)' }]) {
+    assert.throws(() => discovery.parseDiscovery(JSON.stringify(bad)));
+  }
+});
+
+for (const identified of [true, false]) {
+  test(`live transcript triggers one automatic research and saves ${identified ? 'identified episode' : 'link request'}`, async () => {
+    const research = deferred();
+    const calls = [];
+    const { api, snap, emitLive, ops } = pipeline({ claude: {
+      researchContext: (...args) => { calls.push(args); return research.promise; },
+    } });
+    snap.session.source = snap.session.mode = 'live';
+    emitLive([{ speaker: 0, start: 0, end: 50, text: 'Willkommen im Podcast. '.repeat(20) }]);
+    await flush();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][3], true);
+    assert.equal(snap.session.contextStatus, 'running');
+    assert.ok(!snap.session.contextNotes);
+    research.resolve({ dossier: '', cost: [], discovery: identified ? { title: 'Sendung: Folge 42', dossier: 'Belegte Shownotes' } : null });
+    await flush();
+    assert.equal(snap.session.contextStatus, identified ? 'done' : 'needs_link');
+    if (identified) {
+      assert.equal(snap.session.title, 'Sendung: Folge 42');
+      assert.equal(snap.session.contextDossier, 'Belegte Shownotes');
+    } else assert.ok(!snap.session.contextDossier);
+    assert.ok(ops.some(op => op.type === 'session_meta' && op.patch.contextStatus === (identified ? 'done' : 'needs_link')));
+    emitLive([{ speaker: 0, start: 50, end: 80, text: 'Jetzt geht das Gespräch weiter. '.repeat(12) }]);
+    await flush();
+    assert.equal(calls.length, 1);
+    api.cancelSession('s');
+  });
+}
+
+test('automatic research cannot overwrite context added while research was running', async () => {
+  const research = deferred();
+  const { api, snap } = pipeline({ claude: { researchContext: () => research.promise } });
+  api.startResearch('s', 'Automatisch gehörte Hinweise', true);
+  snap.session.contextNotes = 'Mein korrigierter Link';
+  research.resolve({ cost: [], discovery: { title: 'Falsche Folge', dossier: 'Veraltetes Ergebnis' } });
+  await flush();
+  assert.equal(snap.session.contextNotes, 'Mein korrigierter Link');
+  assert.notEqual(snap.session.title, 'Falsche Folge');
+  assert.ok(!snap.session.contextDossier);
+  assert.equal(snap.session.contextStatus, '');
+});
+
+test('automatic subscription research retains usage when its answer is malformed', async () => {
+  const cost = [{ model: 'Claude (Abo)', tokens: 25 }];
+  const api = claude(async () => { throw Error('API must not run'); }, undefined, {
+    settings: { useSubscriptionAux: true },
+    cli: async () => ({ text: 'Keine gültige Antwort', cost }),
+  });
+  await assert.rejects(api.researchContext(snapshot(), 'Transkript', undefined, true), e => e.cost === cost);
+});
+
+test('link supplied after ambiguous discovery can be researched through the context endpoint', async () => {
+  const { api, snap } = pipeline({ claude: { researchContext: async () => ({ dossier: 'Kontext mit Link recherchiert', cost: [] }) } });
+  snap.session.source = 'live';
+  snap.session.contextStatus = 'needs_link';
+  const route = load('app/api/sessions/[id]/context/route.ts', {
+    '@/lib/db': { getSnapshot: () => snap }, '@/lib/pipeline': api, '@/lib/settings': { claudeReady: () => true },
+  }, { Response });
+  const res = await route.POST(new Request('https://app.test/', { method: 'POST', body: JSON.stringify({ notes: 'https://show.test/episode', research: true }) }), { params: Promise.resolve({ id: 's' }) });
+  await flush();
+  assert.equal(res.status, 200);
+  assert.equal(snap.session.contextNotes, 'https://show.test/episode');
+  assert.equal(snap.session.contextDossier, 'Kontext mit Link recherchiert');
+  assert.equal(snap.session.contextStatus, 'done');
+});
+
+for (const viaCli of [false, true]) {
+  test(`automatic research via ${viaCli ? 'subscription' : 'API'} requires an episode URL returned by a research tool`, async () => {
+    const answer = { status: 'identified', title: 'Sendung: Folge 42', url: 'https://show.test/episode', dossier: '## Diese Folge\nDie genannten Personen und Themen stimmen überein.' };
+    for (const consulted of [false, true]) {
+      const api = claude(async () => response([
+        ...(consulted ? [{ type: 'web_search_tool_result', content: [{ url: answer.url }] }] : []),
+        { type: 'text', text: JSON.stringify(answer) },
+      ], 0, 'end_turn'), undefined, {
+        settings: { useSubscriptionAux: viaCli },
+        cli: async () => ({ text: JSON.stringify(answer), sourceUrls: consulted ? [answer.url] : [], cost: [] }),
+      });
+      const result = await api.researchContext(snapshot(), 'Die Vorstellung aus dem Podcast', undefined, true);
+      if (consulted) {
+        assert.equal(result.discovery.title, answer.title);
+        assert.match(result.discovery.dossier, /https:\/\/show.test\/episode/);
+      } else assert.equal(result.discovery, null);
+    }
+  });
+}
+
+test('automatic research can be retried after an error without requiring user notes', async () => {
+  const calls = [];
+  const { api, snap } = pipeline({ claude: { researchContext: async (...args) => {
+    calls.push(args);
+    return { cost: [], discovery: null };
+  } } });
+  snap.session.source = snap.session.mode = 'live';
+  snap.session.contextStatus = 'error';
+  snap.claims = [];
+  snap.segments = [{ start: 0, end: 50, text: 'Willkommen im Podcast. '.repeat(20) }];
+  api.retrySession('s');
+  await flush();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][3], true);
+  assert.equal(snap.session.contextStatus, 'needs_link');
+  api.cancelSession('s');
+});
+
+test('live discovery also starts for transcripts split into many short segments', () => {
+  const s = snapshot();
+  s.session.source = 'live';
+  s.segments = Array.from({ length: 100 }, (_, i) => ({ start: i * .5, end: (i + 1) * .5, text: 'Willkommen' }));
+  assert.ok(discovery.discoveryNotes(s));
+});
+
+test('automatic research asks for the episode link when the CLI exhausts its turns', async () => {
+  const pending = deferred();
+  const { api, snap, ops } = pipeline({ claude: { researchContext: () => pending.promise } });
+  snap.session.source = 'live';
+  api.startResearch('s', 'Die gehörte Vorstellung', true);
+  assert.equal(snap.session.contextStatus, 'running');
+  pending.reject(Object.assign(new Error('Claude-Abo: error_max_turns'), { cost: [] }));
+  await flush();
+  assert.equal(snap.session.contextStatus, 'needs_link');
+  assert.ok(!snap.session.contextDossier);
+  assert.ok(!ops.some(op => op.type === 'session_meta' && op.patch.contextStatus === 'done'));
+  assert.ok(!ops.some(op => op.type === 'session_meta' && op.error));
+});
+
+test('automatic research still reports service failures instead of claiming an ambiguous episode', async () => {
+  const pending = deferred();
+  const { api, snap, ops } = pipeline({ claude: { researchContext: () => pending.promise } });
+  api.startResearch('s', 'Die gehörte Vorstellung', true);
+  pending.reject(Object.assign(new Error('Claude-Abo: out of usage credits'), { cost: [] }));
+  await flush();
+  assert.equal(snap.session.contextStatus, 'error');
+  assert.ok(ops.some(op => op.type === 'session_meta' && op.error?.includes('out of usage credits')));
+});
+
+test('tab title and intro supply a targeted search sooner without treating the tab as confirmed identity', () => {
+  const s = snapshot();
+  s.session.source = 'live';
+  s.segments = [{ start: 0, end: 25, text: 'Willkommen im Vergecast. '.repeat(10) }];
+  assert.equal(discovery.discoveryNotes(s), null);
+  s.session.tabContext = discovery.formatTabContext({ title: 'The Vergecast: A quantum computing breakthrough?', site: 'youtube.com', url: 'https://www.youtube.com/watch?v=test' });
+  const notes = discovery.discoveryNotes(s);
+  assert.match(notes, /Tabtitel: The Vergecast/);
+  assert.match(notes, /Webseite: youtube\.com/);
+  assert.doesNotMatch(notes, /watch|v=test/);
+  assert.match(notes, /Willkommen im Vergecast/);
+  assert.match(notes, /unbestätigter Hinweis/i);
+  assert.equal(discovery.discoveryNotes({ ...s, segments: [] }), null);
+  assert.equal(discovery.formatTabContext({ title: 'Folge', url: 'javascript:alert(1)' }), 'Tabtitel: Folge');
+  assert.equal(discovery.formatTabContext({ site: 'youtube.com' }), '');
+});
+
+test('tab context endpoint persists search hints, retries an unclear match once and preserves user notes', async () => {
+  const snap = snapshot();
+  snap.session.source = 'live';
+  snap.session.contextStatus = 'needs_link';
+  snap.segments = [{ start: 0, end: 25, text: 'Willkommen im Vergecast. '.repeat(10) }];
+  const calls = [];
+  const route = load('app/api/sessions/[id]/tab-context/route.ts', {
+    '@/lib/db': { getSnapshot: () => snap, applyAndPublish: (_sid, op) => Object.assign(snap.session, op.patch) },
+    '@/lib/context-discovery': discovery,
+    '@/lib/pipeline': { startResearch: (...args) => calls.push(args) },
+    '@/lib/settings': { claudeReady: () => true },
+  }, { Response });
+  const post = body => route.POST(new Request('https://app.test/', { method: 'POST', body: JSON.stringify(body) }), { params: Promise.resolve({ id: 's' }) });
+  const tab = { title: 'The Vergecast: Quantum computing', site: 'youtube.com' };
+  assert.equal((await post(tab)).status, 200);
+  assert.match(snap.session.tabContext, /The Vergecast/);
+  assert.ok(!snap.session.contextNotes);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][2], true);
+  assert.match(calls[0][1], /The Vergecast/);
+  assert.equal((await post(tab)).status, 200);
+  assert.equal(calls.length, 1);
+  await post({ title: 'Wechselnder Player-Titel' });
+  assert.equal(calls.length, 1);
+  snap.session.tabContext = '';
+  snap.session.contextNotes = 'Mein eigener Link';
+  snap.session.contextStatus = 'needs_link';
+  await post({ title: 'Ein anderer Titel' });
+  assert.equal(snap.session.contextNotes, 'Mein eigener Link');
+  assert.equal(snap.session.tabContext, '');
+  assert.equal(calls.length, 1);
+  assert.equal((await post({ site: 'youtube.com' })).status, 400);
+});
+
+test('a tab hint arriving during research supplies one follow-up when the initial result is unclear', async () => {
+  const first = deferred();
+  const calls = [];
+  const { api, snap } = pipeline({ claude: { researchContext: (_s, notes) => {
+    calls.push(notes);
+    return calls.length === 1 ? first.promise : Promise.resolve({ cost: [], discovery: { title: 'The Vergecast: Folge', dossier: 'Belegtes Ergebnis' } });
+  } } });
+  snap.session.source = 'live';
+  snap.segments = [{ start: 0, end: 50, text: 'Willkommen im Vergecast. '.repeat(20) }];
+  api.startResearch('s', 'Noch ohne Tabtitel', true);
+  snap.session.tabContext = 'Tabtitel: The Vergecast: Folge';
+  first.resolve({ cost: [], discovery: null });
+  await flush();
+  assert.equal(calls.length, 2);
+  assert.match(calls[1], /Tabtitel: The Vergecast/);
+  assert.equal(snap.session.title, 'The Vergecast: Folge');
+  assert.equal(snap.session.contextStatus, 'done');
+});
+
+test('tab search hints survive persisted session snapshots without becoming user notes', () => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'podcast-tab-context-'));
+  const db = load('lib/db.ts', dbMocks, { process: { cwd: () => dir } });
+  try {
+    db.db().exec("INSERT INTO sessions (id,title,source,created_at) VALUES ('s','Test','live','2026-12-11')");
+    db.persistOp('s', { type: 'session_meta', patch: { tabContext: 'Tabtitel: The Vergecast', contextNotes: 'Eigener Hinweis' } });
+    const s = db.getSnapshot('s');
+    assert.equal(s.session.tabContext, 'Tabtitel: The Vergecast');
+    assert.equal(s.session.contextNotes, 'Eigener Hinweis');
+    assert.equal(db.db().prepare('SELECT tab_context FROM sessions WHERE id = ?').get('s').tab_context, s.session.tabContext);
+    db.persistOp('s', { type: 'session_meta', patch: { tabContext: 'Tabtitel: Podcast\nSeite: https://player.test/?token=sample' } });
+    assert.equal(db.getSnapshot('s').session.tabContext, 'Tabtitel: Podcast');
+  } finally {
+    db.db().close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('automatic discovery ignores private URLs from legacy clients and page titles', () => {
+  const url = 'https://player.test/private?token=sample#fragment';
+  assert.equal(discovery.formatTabContext({ title: 'Folge 42 ' + url, site: 'player.test', url }),
+    'Tabtitel: Folge 42\nWebseite: player.test');
+  assert.equal(discovery.formatTabContext({ title: 'Folge 42', site: url }), 'Tabtitel: Folge 42');
+  assert.equal(discovery.formatTabContext({ title: url }), '');
+});
+
+test('research reads the final JSON after search commentary and rejects conflicting answers', async () => {
+  const answer = '{"status":"needs_link"}';
+  const api = claude(async () => response([
+    { type: 'text', text: 'Ich suche nach {"titel":"Folge 42"}.' },
+    { type: 'web_search_tool_result', content: [] },
+    { type: 'text', text: 'Keine eindeutige Folge gefunden.\n' + answer },
+  ], 0, 'end_turn'));
+  assert.equal((await api.researchContext(snapshot(), 'Intro', undefined, true)).discovery, null);
+  assert.equal(discovery.parseDiscovery('Ich suche die Folge.\n```json\n' + answer + '\n```'), null);
+  assert.throws(() => discovery.parseDiscovery(answer + '\n' + answer));
+});
+
+test('live analysis runs during discovery but waits for explicitly requested research', async () => {
+  for (const automatic of [true, false]) {
+    const research = deferred();
+    const seen = [];
+    const { api, snap, emitLive } = pipeline({ claude: {
+      researchContext: () => research.promise,
+      analyzeChunk: async s => {
+        seen.push(s.session.contextDossier);
+        return { analysis: emptyAnalysis, cost: [] };
+      },
+    } });
+    snap.session.source = snap.session.mode = 'live';
+    api.startResearch('s', 'Hinweis', automatic);
+    try {
+      emitLive([{ speaker: 0, start: 0, end: 30, text: 'Erster Abschnitt. '.repeat(24) }]);
+      await flush();
+      assert.equal(seen.length, automatic ? 1 : 0);
+      research.resolve({ cost: [], dossier: 'Kontext', discovery: { title: 'Folge', dossier: 'Kontext' } });
+      await flush();
+      emitLive([{ speaker: 0, start: 30, end: 60, text: 'Zweiter Abschnitt. '.repeat(24) }]);
+      await flush();
+      assert.equal(seen.length, 2);
+      assert.equal(seen.at(-1), 'Kontext');
+    } finally {
+      api.cancelSession('s');
+    }
+  }
 });

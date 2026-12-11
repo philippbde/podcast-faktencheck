@@ -54,6 +54,22 @@ export function SessionNotices({ s }: { s: Snapshot }) {
           <RetryButton id={s.session.id} />
         </div>
       ) : null}
+      {s.session.source === "live" && s.session.contextStatus === "running" && (
+        <div role="status" className={`${banner} bg-accent/8`}>
+          <Loader2 size={15} className="shrink-0 animate-spin" />
+          <p>Die Folge wird recherchiert. Du bekommst hier Bescheid, sobald das Ergebnis vorliegt.</p>
+        </div>
+      )}
+      {s.session.source === "live" && (s.session.contextStatus === "needs_link" || s.session.contextStatus === "done") && (
+        <div role="status" className={`${banner} bg-accent/8`}>
+          <p className="min-w-0 flex-1">{s.session.contextStatus === "needs_link"
+            ? "Die Folge ließ sich nicht eindeutig erkennen. Bitte ergänze den Link zur Folge oder die Shownotes."
+            : `Kontext recherchiert: ${s.session.title}.`}</p>
+          <button className="btn" onClick={() => useStore.getState().setOverlay("context")}>
+            {s.session.contextStatus === "needs_link" ? "Link ergänzen" : "Kontext ansehen"}
+          </button>
+        </div>
+      )}
       {throttle === "on" && <ThrottleNotice id={s.session.id} className={`${banner} bg-warn/10`} />}
     </>
   );
@@ -244,6 +260,19 @@ function LiveCapture({ s }: { s: Snapshot }) {
   const id = s.session.id;
   const noTabAudio = useNoTabAudio();
   const recorder = useRecorder(id);
+  const { media } = useTabRemote();
+  const contextSent = useRef("");
+  const contextPending = useRef(false);
+  useEffect(() => {
+    const capture = `${id}:${recorder?.since}`;
+    if (!recorder?.recording || !media?.playing || !media.title || contextPending.current || contextSent.current === capture) return;
+    contextPending.current = true;
+    void fetch(`/api/sessions/${id}/tab-context`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: media.title, site: media.site }),
+      signal: AbortSignal.timeout(8000),
+    }).then(res => { if (res.ok) contextSent.current = capture; }).catch(() => {}).finally(() => { contextPending.current = false; });
+  }, [id, recorder?.recording, recorder?.since, recorder?.at, media?.playing, media?.title, media?.site]);
 
   const done = s.session.status === "done";
   const end = async () => {

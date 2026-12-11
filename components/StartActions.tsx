@@ -102,7 +102,7 @@ export function StartActions({ ready }: { ready: boolean }) {
             <p className="mt-0.5 text-[12px] text-ink-2">
               {showNotes
                 ? "Sendung, Hosts, Webseite oder Shownotes. Eigene Hinweise lösen eine zusätzliche Recherche aus; Feed-Beschreibungen nutzt die App direkt. Gilt für die nächste Folge, später in der Folge unter „Kontext“ änderbar."
-                : "Webseite, Shownotes oder Notizen für die nächste Folge."}
+                : "Beim Mithören wird die Folge automatisch recherchiert. Webseite, Shownotes oder eigene Hinweise kannst du ergänzen."}
             </p>
           </div>
           {showNotes ? (

@@ -26,6 +26,8 @@ Die Übersicht fasst die Folge nach Themen zusammen und zeigt die Verteilung der
 
 Hier wählst du den Podcast-Tab und teilst dessen Audio. Lass das Fenster beim Mithören offen, damit die Audiofreigabe aktiv bleibt. Du kannst es klein neben den Podcast legen.
 
+Ohne eigene Kontextangabe recherchiert die App, welche Folge du hörst. Mit der Chrome-Erweiterung nutzt sie Tabtitel und Domain zusammen mit dem Intro; damit kann die Recherche nach etwa 20 Sekunden gesprochenem Inhalt starten. Ohne diese Hinweise startet sie nach etwa 45 Sekunden anhand des Transkripts. Die automatische Suche läuft parallel zur Gliederung. Die Erweiterung kann einen anderen Wiedergabe-Tab melden. Deshalb dienen Titel und Domain nur als Suchhinweise für Claude und werden mit dem Gespräch abgeglichen. Die vollständige Tab-Adresse wird nicht übermittelt. Bei einem eindeutigen Treffer meldet sie den Folgentitel und übernimmt den recherchierten Kontext. Ist die Zuordnung unklar, erscheint **„Link ergänzen“**: Dort kannst du die Episodenseite oder Shownotes angeben und die Recherche erneut starten. Die Hinweise bleiben in der Folge sichtbar. Die automatische Recherche kann je nach Zugang Kosten verursachen.
+
 ![Kleines Aufnahmefenster vor der Tab-Auswahl mit der Schaltfläche „Tab wählen und mithören“](docs/images/aufnahmefenster.png)
 
 [PR #11](https://github.com/philippbde/podcast-faktencheck/pull/11) beschreibt das Konzept, wie ein offenes Aufnahmefenster einen Serverneustart überbrücken und die App überlappende Passagen und Sprecher abgleichen kann.

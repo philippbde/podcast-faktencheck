@@ -85,6 +85,16 @@
   let sending = false, offline = false, error = "";
   const queue = [];
   let media = null;
+  let contextSent = false, contextPending = false;
+  function sendTabContext() {
+    if (!socket || contextSent || contextPending || !media?.playing || !media.title) return;
+    contextPending = true;
+    fetch(`/api/sessions/${encodeURIComponent(sid)}/tab-context`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: media.title, site: media.site }),
+      signal: AbortSignal.timeout(8000),
+    }).then(res => { if (res.ok) contextSent = true; }).catch(() => {}).finally(() => { contextPending = false; });
+  }
 
   // ---- Erweiterung „Faktencheck – Podcast-Steuerung“ (optional)
   const ext = { ready: false, n: 0, pending: new Map() };
@@ -234,6 +244,7 @@
       render();
       return;
     }
+    contextSent = false;
     run = crypto.randomUUID();
     seq = 0;
     duration = 0;
@@ -345,6 +356,7 @@
       lastChunkAt = Date.now();
     }
     if (socket && !closing && !heartbeatPending) {
+      sendTabContext();
       heartbeatPending = true;
       post({ action: "heartbeat", run, text: interim, speaker })
         .then((res) => { if (!queue.length) offline = !res.ok; })

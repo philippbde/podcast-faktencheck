@@ -16,6 +16,7 @@ function load(file, mocks) {
   }).outputText, context, { filename: file });
   return context.exports;
 }
+const discovery = load('lib/context-discovery.ts', {});
 const tree = load('lib/tree.ts', {});
 const prices = load('lib/prices.ts', {});
 const calltrace = load('lib/calltrace.ts', {});
@@ -24,6 +25,7 @@ function claude(settings, answer) {
   const api = load('lib/claude.ts', {
     '@anthropic-ai/sdk': class {},
     '@anthropic-ai/sdk/helpers/beta/zod': { betaZodOutputFormat: () => ({}) },
+    './context-discovery': discovery,
     './settings': { getSettings: () => ({ anthropicKey: '', checkQuality: 'fast', useSubscription: true, ...settings }) },
     './limits': { recordingFetch: undefined },
     './tree': tree,
