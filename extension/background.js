@@ -67,7 +67,7 @@ chrome.runtime.onMessage.addListener((m, sender) => {
   if (!m.state.playing && !same && mediaTab) return;
   let site = "";
   try { site = new URL(sender.tab.url).hostname.replace(/^www\./, ""); } catch {}
-  mediaTab = { tabId: sender.tab.id, frameId: sender.frameId, state: { ...m.state, title: sender.tab.title, site } };
+  mediaTab = { tabId: sender.tab.id, frameId: sender.frameId, state: { ...m.state, title: sender.tab.title, url: sender.tab.url, site } };
   save();
 });
 
