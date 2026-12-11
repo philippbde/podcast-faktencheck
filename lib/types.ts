@@ -76,9 +76,11 @@ export interface Session {
   focus?: string;
   /** Rechercheauftrag des Nutzers: Notizen, Titel, Links zur Sendung/Folge */
   contextNotes: string;
+  /** Unbestätigter Suchhinweis aus dem Wiedergabe-Tab der Erweiterung. */
+  tabContext?: string;
   /** Von Claude recherchiertes Kontext-Dossier (fließt in Gliederung und Faktencheck ein) */
   contextDossier: string;
-  contextStatus: "" | "running" | "done" | "error";
+  contextStatus: "" | "running" | "done" | "needs_link" | "error";
   /** Kostenbremse: "on" = ab 2 $ Claude-Kosten wird sparsamer geprüft, "undone" = vom Nutzer zurückgenommen */
   throttle: "" | "on" | "undone";
   /** Episoden: Sekunden, um die der Player dem Transkript voraus ist (z. B. vorgeschaltete Werbung). Playerzeit = Transkriptzeit + Versatz */
@@ -277,7 +279,7 @@ export type Op =
   | { type: "add_speaker"; speaker: Speaker }
   | { type: "speaker_guess"; id: string; guess: string | null }
   | { type: "interim"; text: string; speakerId: string | null }
-  | { type: "session_meta"; patch: Partial<Pick<Session, "status" | "progress" | "costUsd" | "analyzedUntil" | "reviewedUntil" | "profile" | "focus" | "overview" | "title" | "summary" | "contextNotes" | "contextDossier" | "contextStatus" | "throttle" | "currentTopicId" | "audioOffset" | "audioFile">>; error?: string };
+  | { type: "session_meta"; patch: Partial<Pick<Session, "status" | "progress" | "costUsd" | "analyzedUntil" | "reviewedUntil" | "profile" | "focus" | "overview" | "title" | "summary" | "contextNotes" | "tabContext" | "contextDossier" | "contextStatus" | "throttle" | "currentTopicId" | "audioOffset" | "audioFile">>; error?: string };
 
 export interface SessionListItem {
   session: Session;

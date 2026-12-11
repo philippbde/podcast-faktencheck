@@ -112,7 +112,7 @@ function migrate(d: DatabaseSync) {
     try { d.exec(`ALTER TABLE ${table} ADD COLUMN manual_speaker_id TEXT`); } catch {}
   }
   try { d.exec("ALTER TABLE segments ADD COLUMN quoted TEXT"); } catch {}
-  for (const col of ["context_notes", "context_dossier", "context_status"]) {
+  for (const col of ["context_notes", "context_dossier", "context_status", "tab_context"]) {
     try {
       d.exec(`ALTER TABLE sessions ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`);
     } catch {}
@@ -183,6 +183,7 @@ function toSession(r: Row): Session {
     focus: (r.focus as string) ?? "",
     overview: parseOverview(r.overview),
     contextNotes: (r.context_notes as string) ?? "",
+    tabContext: ((r.tab_context as string) ?? "").split("\nSeite:", 1)[0],
     contextDossier: (r.context_dossier as string) ?? "",
     contextStatus: ((r.context_status as string) ?? "") as Session["contextStatus"],
     throttle: ((r.throttle as string) ?? "") as Session["throttle"],
@@ -422,7 +423,7 @@ export function persistOp(sessionId: string, op: Op) {
       d.prepare("INSERT OR IGNORE INTO speakers (id,session_id,label,name,color) VALUES (?,?,?,?,?)").run(op.speaker.id, sessionId, op.speaker.label, op.speaker.name, op.speaker.color);
       break;
     case "session_meta": {
-      const cols: Record<string, string> = { status: "status", progress: "progress", costUsd: "cost_usd", analyzedUntil: "analyzed_until", reviewedUntil: "reviewed_until", profile: "profile", focus: "focus", overview: "overview", title: "title", summary: "summary", contextNotes: "context_notes", contextDossier: "context_dossier", contextStatus: "context_status", throttle: "throttle", currentTopicId: "current_topic_id", audioOffset: "audio_offset", audioFile: "audio_file" };
+      const cols: Record<string, string> = { status: "status", progress: "progress", costUsd: "cost_usd", analyzedUntil: "analyzed_until", reviewedUntil: "reviewed_until", profile: "profile", focus: "focus", overview: "overview", title: "title", summary: "summary", contextNotes: "context_notes", tabContext: "tab_context", contextDossier: "context_dossier", contextStatus: "context_status", throttle: "throttle", currentTopicId: "current_topic_id", audioOffset: "audio_offset", audioFile: "audio_file" };
       for (const [k, v] of Object.entries(op.patch)) if (cols[k] && v !== undefined) d.prepare(`UPDATE sessions SET ${cols[k]} = ? WHERE id = ?`).run(typeof v === "boolean" ? Number(v) : typeof v === "object" ? JSON.stringify(v) : v as string | number, sessionId);
       break;
     }

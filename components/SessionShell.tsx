@@ -83,7 +83,8 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
     if (!s) return;
     if (op.type === "session_meta" && op.error) notify(op.error);
     if (op.type === "session_meta" && op.patch.throttle === "on") notify("Diese Folge hat 2 $ Claude-Kosten erreicht. Ab jetzt wird sparsamer geprüft – oben bei den Kosten kannst du das rückgängig machen.");
-    if (op.type === "session_meta" && op.patch.contextStatus === "done") notify("Kontext zur Folge ist recherchiert – fließt ab jetzt in Gliederung und Prüfung ein.");
+    if (op.type === "session_meta" && op.patch.contextStatus === "done") notify(op.patch.title ? `Folge erkannt: ${op.patch.title}. Der Kontext wird ab jetzt genutzt.` : "Kontext zur Folge ist recherchiert – fließt ab jetzt in Gliederung und Prüfung ein.");
+    if (op.type === "session_meta" && op.patch.contextStatus === "needs_link") notify("Welche Folge hörst du? Bitte ergänze den Link unter „Kontext zur Folge“.");
     const p = resolvePath(s, level, useStore.getState().mergedInto);
     if (op.type === "rename" && (op.id === p.topic?.id || op.id === p.aspect?.id)) {
       notify(`${op.kind === "topic" ? "Thema" : "Unterthema"} umbenannt in „${op.title}“.`);

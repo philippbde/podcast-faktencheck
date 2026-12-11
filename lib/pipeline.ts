@@ -1,3 +1,4 @@
+import { discoveryNotes } from "./context-discovery";
 import { subscriptionActivity } from "./subscription-activity";
 import { analyzeSpeakers, analyzeChunk, assessTopic, checkClaim, checkClaims, friendlyError, researchContext, reviewOutline, writeOverview, type Analysis, type Review, type Spend } from "./claude";
 import { applyAndPublish, claudeCostOf, getSnapshot, recordClaudeCall, recordUsage, savedTranscript, saveTranscript, saveStructure, type UsageRow } from "./db";
@@ -498,9 +499,14 @@ function runAnalysis(sid: string, segs: Segment[], final: boolean, signal: Abort
 
 async function analyze(sid: string, segs: Segment[], final: boolean, signal: AbortSignal, refine: boolean) {
   signal.throwIfAborted();
-  // Läuft ein Rechercheauftrag, erst dessen Ergebnis abwarten (höchstens 2 Minuten)
+  const beforeResearch = getSnapshot(sid);
+  // Ein gespeicherter Lauf ohne Prozess wurde durch einen Server-Neustart unterbrochen.
+  if (beforeResearch?.session.contextStatus === "running" && !researches.has(sid)) {
+    resumeResearch(sid, beforeResearch);
+  }
+  // Nur ausdrücklich beauftragte Recherche abwarten. Die automatische Suche läuft parallel.
   const pending = researches.get(sid);
-  if (pending) {
+  if (pending && !pending.automatic) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let abort: (() => void) | undefined;
     try {
@@ -537,6 +543,10 @@ async function analyze(sid: string, segs: Segment[], final: boolean, signal: Abo
     renames: [], merge_topics: [], move_aspects: [], speaker_names: [], speaker_matches: [], segment_kinds: [],
     conversation_contexts: res.analysis.conversation_contexts.map(item => ({ ...item, current: false })) } : res.analysis;
   applyAnalysis(sid, analysis, segs, refine);
+  if (!refine) {
+    const notes = discoveryNotes(getSnapshot(sid)!, final);
+    if (notes && claudeReady(undefined, "aux")) startResearch(sid, notes, true);
+  }
 }
 
 /** Bereits analysiertes Transkript ergänzen; vorhandene Checks und die Aufnahme bleiben erhalten. */
@@ -918,7 +928,9 @@ export function setPlayhead(sid: string, t: number) {
 export function retrySession(sid: string, playhead = 0) {
   const s = getSnapshot(sid);
   if (!s || s.session.source === "demo") throw new Error("Folge nicht gefunden.");
-  if (s.session.contextStatus === "error" && s.session.contextNotes) startResearch(sid, s.session.contextNotes);
+  if (s.session.contextStatus === "error" || (s.session.contextStatus === "running" && !researches.has(sid))) {
+    resumeResearch(sid, s);
+  }
   let r = runners.get(sid);
   if (s.session.status === "error" && !r) {
     const previous = failedRunners.get(sid);
@@ -1611,32 +1623,64 @@ export function assessingSubject(sid: string) {
 
 // ---------------------------------------------------------------- Rechercheauftrag
 
-const researches: Map<string, { promise: Promise<void>; startedAt: number; controller: AbortController }> = ((g as { __research?: Map<string, { promise: Promise<void>; startedAt: number; controller: AbortController }> }).__research ??= new Map());
+type ResearchJob = { promise: Promise<void>; startedAt: number; controller: AbortController; automatic: boolean };
+const researches = ((g as { __research?: Map<string, ResearchJob> }).__research ??= new Map<string, ResearchJob>());
+
+function resumeResearch(sid: string, s: Snapshot) {
+  const notes = s.session.contextNotes || discoveryNotes({ ...s, session: { ...s.session, contextStatus: "" } }, true);
+  if (notes) startResearch(sid, notes, !s.session.contextNotes);
+}
 
 /** Recherchiert Kontext zur Folge (Webseite, Shownotes, Personen) – fließt in alle folgenden Gliederungen und Prüfungen ein. */
-export function startResearch(sid: string, notes: string) {
+export function startResearch(sid: string, notes: string, automatic = false) {
   if (researches.has(sid)) return;
   const controller = new AbortController();
-  meta(sid, { contextNotes: notes, contextStatus: "running" });
+  meta(sid, { ...(!automatic ? { contextNotes: notes } : {}), contextStatus: "running" });
   const t0 = Date.now();
+  let retryWithTab = false;
   const promise = (async () => {
     try {
       const s = getSnapshot(sid);
       if (!s) return;
-      const { dossier, cost } = await researchContext(s, notes, controller.signal);
+      const originalNotes = s.session.contextNotes;
+      const originalTab = s.session.tabContext;
+      const { dossier, cost, discovery } = await researchContext(s, notes, controller.signal, automatic);
       addClaudeCost(sid, "Recherche", cost, { startedAt: t0 });
       if (controller.signal.aborted) return;
-      meta(sid, { contextDossier: dossier, contextStatus: "done" });
+      const current = getSnapshot(sid)?.session;
+      if (automatic && current?.contextNotes !== originalNotes) {
+        meta(sid, { contextStatus: "" });
+        return;
+      }
+      if (automatic && !discovery && !originalTab && current?.tabContext) {
+        retryWithTab = true;
+        return;
+      }
+      if (automatic) {
+        meta(sid, discovery ? { title: discovery.title, contextDossier: discovery.dossier, contextStatus: "done" } : { contextStatus: "needs_link" });
+      } else {
+        meta(sid, { contextDossier: dossier, contextStatus: "done" });
+      }
     } catch (e) {
       addClaudeCost(sid, "Recherche", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e });
       if (controller.signal.aborted) return;
+      if (automatic && e instanceof Error && /\berror_max_turns\b/.test(e.message)) {
+        meta(sid, { contextStatus: "needs_link" });
+        return;
+      }
       console.error("[research]", sid, e);
       emit(sid, { type: "session_meta", patch: { contextStatus: "error" }, error: `Recherche fehlgeschlagen: ${friendlyError(e)}` });
     } finally {
       researches.delete(sid);
+      if (retryWithTab && !controller.signal.aborted) {
+        meta(sid, { contextStatus: "" });
+        const latest = getSnapshot(sid);
+        const next = latest && discoveryNotes(latest, true);
+        if (next) startResearch(sid, next, true);
+      }
     }
   })();
-  researches.set(sid, { promise, startedAt: Date.now(), controller });
+  researches.set(sid, { promise, startedAt: t0, controller, automatic });
 }
 
 export function researchActivity() {

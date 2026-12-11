@@ -928,6 +928,7 @@ function ContextView() {
       <p className="mt-1 text-[13px] text-ink-2">
         Titel der Sendung, Link zur Webseite oder Shownotes, Namen der Hosts – Claude liest das, recherchiert ein kurzes Dossier und nutzt es für Gliederung, Namen der Sprecher und den Faktencheck. Der Verbrauch hängt von den benötigten Quellen und dem gewählten Zugang ab.
       </p>
+      {ss.contextStatus === "needs_link" && <p role="status" className="mt-3 text-sm text-ink-2">Welche Folge hörst du? Die Recherche war nicht eindeutig. Füge hier den Link zur Folge oder die Shownotes ein und starte die Recherche erneut.</p>}
       {ss.source === "demo" ? (
         <p className="mt-5 text-sm text-ink-3">In der Demo nicht verfügbar.</p>
       ) : (
