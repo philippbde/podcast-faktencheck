@@ -1,14 +1,14 @@
 /** Prüfstufen und Kostenbremse-Regel – gemeinsam für Server (pipeline) und Oberfläche. */
 export const CHECK_LEVELS = [
-  { t: 1.01, label: "Nichts", hint: "nur per Klick", cost: "0 $", perHour: [0, 0] },
-  { t: 0.75, label: "Das Wichtigste", hint: "zentrale Zahlen & Tatsachen", cost: "ca. 0,50 $/Std.", perHour: [0.4, 0.6] },
-  { t: 0.6, label: "Viel", hint: "die meisten konkreten Aussagen", cost: "ca. 3–6 $/Std.", perHour: [3, 6] },
-  { t: 0, label: "Alles Prüfbare", hint: "jede überprüfbare Aussage", cost: "ca. 10–15 $/Std.", perHour: [10, 15] },
+  { t: 1.01, label: "Manuell", hint: "nur auf deinen Auftrag", cost: "0 $", perHour: [0, 0] },
+  { t: 0.75, label: "Wichtiges", hint: "zentrale Aussagen", cost: "ca. 0,50 $/Std.", perHour: [0.4, 0.6] },
+  { t: 0.6, label: "Erweitert", hint: "weitere relevante Aussagen", cost: "ca. 3–6 $/Std.", perHour: [3, 6] },
+  { t: 0, label: "Alles Prüfbare", hint: "alle prüfbaren Aussagen außer denen unter „Weitere Aussagen“", cost: "ca. 10–15 $/Std.", perHour: [10, 15] },
 ] as const;
 
 export const levelOf = (t: number) => CHECK_LEVELS.reduce((best, l) => (Math.abs(l.t - t) < Math.abs(best.t - t) ? l : best), CHECK_LEVELS[1]);
 
-/** Prüfstufe eine Stufe sparsamer – aber nie unter „Das Wichtigste“ (0,75). */
+/** Prüfstufe eine Stufe sparsamer – aber nie unter „Wichtiges“ (0,75). */
 export function stricter(t: number) {
   if (t >= 0.75) return t;
   if (t >= 0.6) return 0.75;

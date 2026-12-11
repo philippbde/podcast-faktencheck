@@ -29,7 +29,7 @@ const message = z.discriminatedUnion("action", [
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   if (req.headers.get("sec-fetch-site") === "cross-site") return new Response(null, { status: 403 });
-  if (getSnapshot(id)?.session.source !== "live") return Response.json({ error: "Keine Live-Session." }, { status: 404 });
+  if (getSnapshot(id)?.session.source !== "live") return Response.json({ error: "Diese Folge kann keinen Tab-Ton empfangen." }, { status: 404 });
   const result = message.safeParse(await req.json().catch(() => null));
   if (!result.success) return Response.json({ error: "Ungültige Live-Nachricht." }, { status: 400 });
   const body = result.data;

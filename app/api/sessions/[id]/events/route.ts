@@ -9,7 +9,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const { id } = await params;
   recoverStale(id);
   const snap = getSnapshot(id);
-  if (!snap) return new Response("Session nicht gefunden", { status: 404 });
+  if (!snap) return new Response("Folge nicht gefunden", { status: 404 });
 
   const enc = new TextEncoder();
   let cleanup = () => {};

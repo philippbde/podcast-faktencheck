@@ -319,7 +319,7 @@ export function SessionLevel({ s }: { s: Snapshot }) {
       {effectiveView(s, view) !== "live" && <DetailControl s={s} />}
       {singleTopic(s) && <HistoricalReviews reviews={singleTopic(s)?.historicalReviews} />}
       {singleTopic(s) && <AspectTiles s={s} topicId={singleTopic(s)!.id} />}
-      {!singleTopic(s) && <SectionTitle count={topics.length}>Themenbereiche</SectionTitle>}
+      {!singleTopic(s) && <SectionTitle count={topics.length}>Themen</SectionTitle>}
       {!singleTopic(s) && <div className={grid}>
         {topics.map(({ t, claims }) => {
           const n = claims.filter((c) => matches(c, filter)).length;
@@ -370,7 +370,7 @@ export function TopicLevel({ s }: { s: Snapshot }) {
   else aspects.sort((x, y) => firstStart(x.claims) - firstStart(y.claims));
   return (
     <>
-      <LevelHeader id={topic.id} kicker="Themenbereich" title={topic.title} summary={context?.text || topic.summary} claims={claimsOfTopic(s, topic.id)} />
+      <LevelHeader id={topic.id} kicker="Thema" title={topic.title} summary={context?.text || topic.summary} claims={claimsOfTopic(s, topic.id)} />
       <TopicActions key={topic.id} s={s} topicId={topic.id} members={claimsOfTopic(s, topic.id).filter(c => matches(c, filter))} />
       <HistoricalReviews reviews={topic.historicalReviews} />
       <SectionTitle count={aspects.length}>Unterthemen</SectionTitle>
@@ -434,14 +434,14 @@ export function AspectLevel({ s }: { s: Snapshot }) {
 /** Beiwerk: erfasst, aber erst auf Wunsch sichtbar. */
 function Aside({ count, children }: { count: number; children: React.ReactNode }) {
   if (!count) return null;
-  return <Disclosure label={`Beiwerk (${count})`} className="mt-3 text-xs">
+  return <Disclosure label={`Weitere Aussagen (${count})`} className="mt-3 text-xs">
     <div className="pt-2">{children}</div>
   </Disclosure>;
 }
 
 function HistoricalReviews({ reviews }: { reviews?: TopicReview[] }) {
   return reviews?.map((r, i) => <details key={i} className="card my-3 p-3 text-sm">
-    <summary className="cursor-pointer font-medium">Frühere Themenprüfung{r.checkedAt && ` vom ${new Date(r.checkedAt).toLocaleDateString("de-DE")}`}</summary>
+    <summary className="cursor-pointer font-medium">Früherer Faktencheck{r.checkedAt && ` vom ${new Date(r.checkedAt).toLocaleDateString("de-DE")}`}</summary>
     <p className="my-2">Damals geprüfter Wortlaut: „{r.statement}“</p>
     <VerdictBadge v={r.verdict} /> {r.finding}
     <p className="my-2 text-ink-2">{r.reasoning}</p>
@@ -464,25 +464,25 @@ function TopicCheck({ s, topicId, members, subject, through, grouped = false }: 
         body: JSON.stringify({ claimIds: open.map(c => c.id), through, subject: subject && { ownerId: subject.ownerId, researchGroup: subject.researchGroup } }),
       });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Themenprüfung fehlgeschlagen.");
+      if (!response.ok) throw new Error(result.error || "Faktencheck fehlgeschlagen.");
       notify(result.queued ? `Zur gemeinsamen Prüfung vorgemerkt: ${result.queued}.` : "Alle Aussagen sind bereits in Prüfung oder geprüft.");
     } catch (error) {
-      notify(error instanceof Error ? error.message : "Themenprüfung fehlgeschlagen.");
+      notify(error instanceof Error ? error.message : "Faktencheck fehlgeschlagen.");
     } finally { setBusy(false); }
   }
-  return <button type="button" disabled={busy || open.length === 0} onClick={() => void check()} title={open.length ? `Die ${open.length} offenen Aussagen dieses Themas gemeinsam prüfen` : "Alle Aussagen sind schon in Prüfung oder geprüft"}
+  return <button type="button" disabled={busy || open.length === 0} onClick={() => void check()} title={open.length ? `Die ${open.length} offenen Aussagen gemeinsam prüfen` : "Alle Aussagen sind schon in Prüfung oder geprüft"}
     className={grouped ? GROUP_BTN + " text-accent" : "btn btn-sm shrink-0 text-accent"}>
     {busy ? <RefreshCw size={12} className="animate-spin" /> : <Search size={12} />}
-    Thema prüfen <span className="-ml-0.5 tabular-nums">({open.length})</span>
+    Aussagen prüfen <span className="-ml-0.5 tabular-nums">({open.length})</span>
   </button>;
 }
 
 /** Ein Knopf innerhalb einer Knopfgruppe (`ActionGroup`). */
-const GROUP_BTN = "inline-flex h-full shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 text-xs font-medium hover:bg-fill disabled:opacity-50 disabled:hover:bg-transparent";
+const GROUP_BTN = "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 text-xs font-medium hover:bg-fill disabled:opacity-50 disabled:hover:bg-transparent";
 
 /** Zusammengehörige Bedienknöpfe als eine Leiste. */
 function ActionGroup({ children }: { children: React.ReactNode }) {
-  return <div role="group" aria-label="Bearbeiten" className="inline-flex h-7 shrink-0 items-stretch divide-x divide-line overflow-hidden rounded-[7px] bg-control-on shadow-[var(--shadow-control)] empty:hidden">{children}</div>;
+  return <div role="group" aria-label="Bearbeiten" className="inline-flex max-w-full flex-wrap items-stretch divide-x divide-line overflow-hidden rounded-[7px] bg-control-on shadow-[var(--shadow-control)] empty:hidden">{children}</div>;
 }
 
 /** Auf Wunsch genauer gliedern: ein Bereich oder die ganze Folge, optional mit eigener Vorgabe. */
@@ -539,7 +539,7 @@ function useDetailControl({ s, topicId, aspectId, through, grouped = false, shor
   }
 
   const button = (
-      <button type="button" disabled={!!busy} aria-expanded={open} aria-busy={!!busy} title={busy ? (busy === "tidy" ? "Führe zusammen …" : busy === "review" ? "Kontrollgang läuft …" : "Gliedere genauer …") : whole ? "Gliederung der ganzen Folge überarbeiten" : undefined} onClick={() => setOpen(!open)} className={grouped ? `${GROUP_BTN} ${open ? "bg-fill text-ink" : "text-ink-2"}` : "btn btn-sm shrink-0 text-ink-2"}>
+      <button type="button" disabled={!!busy} aria-expanded={open} aria-busy={!!busy} title={busy ? (busy === "tidy" ? "Führe zusammen …" : busy === "review" ? "Gliederung wird geprüft …" : "Gliedere genauer …") : whole ? "Gliederung der ganzen Folge überarbeiten" : undefined} onClick={() => setOpen(!open)} className={grouped ? `${GROUP_BTN} ${open ? "bg-fill text-ink" : "text-ink-2"}` : "btn btn-sm shrink-0 text-ink-2"}>
         {busy ? <RefreshCw size={12} className="animate-spin" /> : <Sparkles size={12} />}
         {whole && !short ? "Gliederung der Folge überarbeiten" : "Gliederung überarbeiten"}
         {grouped && <ChevronDown size={12} className={open ? "rotate-180" : ""} />}
@@ -547,8 +547,8 @@ function useDetailControl({ s, topicId, aspectId, through, grouped = false, shor
   );
   const panel = open && (
     <div className="unfold-enter"><div><div className={grouped ? "popover mt-2 p-3" : "popover mt-2 max-w-xl p-3"}>
-        <div className="seg" role="radiogroup" aria-label="Wie überarbeiten?">
-          {([["finer", "Genauer gliedern", "Feinere Unterthemen, übergangene Einzelheiten nachtragen"], ["tidy", "Zusammenführen", "Was dasselbe Thema ist, zusammenlegen; nur echte Themensprünge bleiben getrennt"], ...(whole ? [["review", "Kontrollgang", "Wie der automatische Kontrolldurchgang, nur sofort: umhängen, Dubletten, Übergangenes, Zusammengehöriges"]] as const : [])] as const).map(([m, label, hint]) => (
+        <div className="seg h-auto max-w-full flex-wrap [&>button]:min-h-6" role="radiogroup" aria-label="Wie überarbeiten?">
+          {([["finer", "Genauer gliedern", "Feinere Unterthemen, übergangene Einzelheiten nachtragen"], ["tidy", "Zusammenführen", "Was dasselbe Thema ist, zusammenlegen; nur echte Themensprünge bleiben getrennt"], ...(whole ? [["review", "Gliederungsprüfung", "Fehlende Aussagen ergänzen, doppelte zusammenführen und falsch eingeordnete verschieben"]] as const : [])] as const).map(([m, label, hint]) => (
             <button key={m} type="button" role="radio" aria-checked={mode === m} title={hint} onClick={() => setMode(m)}>
               {label}
             </button>
@@ -556,7 +556,7 @@ function useDetailControl({ s, topicId, aspectId, through, grouped = false, shor
         </div>
       {mode === "review" && (
         <form className="mt-2" onSubmit={(e) => { e.preventDefault(); void run(); }}>
-          <button type="submit" className="btn btn-primary">Kontrollgang starten</button>
+          <button type="submit" className="btn btn-primary">Gliederung prüfen</button>
         </form>
       )}
       {mode !== "review" && (
@@ -609,8 +609,8 @@ function ClaimRows({ s, members, centralId, keyIds, through }: { s: Snapshot; me
       <div className="min-w-0">
         {(centralId === member.id || keyIds?.includes(member.id)) && (
           <div className="mb-0.5 flex flex-wrap gap-x-2 text-[11px]">
-            {centralId === member.id && <strong className="text-ink">Kernaussage</strong>}
-            {keyIds?.includes(member.id) && <span className="font-medium text-accent">Trägt die These</span>}
+            {centralId === member.id && <strong className="text-ink">Zentrale Aussage</strong>}
+            {keyIds?.includes(member.id) && <span className="font-medium text-accent" title="Auf dieser Aussage beruht die These oder Meldung">Grundlage</span>}
           </div>
         )}
         <Link href={paths.claim(sid, member.id)} className="block text-[14px] leading-snug hover:underline">{member.text}</Link>
@@ -622,7 +622,7 @@ function ClaimRows({ s, members, centralId, keyIds, through }: { s: Snapshot; me
         <VerdictBadge v={member.verdict} />
         {s.session.source !== "demo" && member.verdict !== "pending" && member.verdict !== "not_checkable" && (
           <button type="button" className="-mr-1.5 rounded-md px-1.5 py-0.5 text-[11px] text-ink-3 hover:bg-fill hover:text-accent" onClick={() => void requestCheck(sid, member.id, notify, { openOnly: isOpenClaim(member), through })}>
-            {member.verdict === "unchecked" ? "Einzeln prüfen" : "Erneut prüfen"}
+            {member.verdict === "unchecked" ? "Aussage prüfen" : "Erneut prüfen"}
           </button>
         )}
       </div>
@@ -640,9 +640,9 @@ function ClaimRows({ s, members, centralId, keyIds, through }: { s: Snapshot; me
 
 const SUPPORT: Record<Support, { label: string; color: string }> = {
   strong: { label: "Gut gestützt", color: "var(--ok)" },
-  partial: { label: "Teilweise gestützt", color: "var(--warn)" },
+  partial: { label: "Mit Lücken", color: "var(--warn)" },
   weak: { label: "Kaum gestützt", color: "var(--unsup)" },
-  contradicted: { label: "Widerlegt", color: "var(--bad)" },
+  contradicted: { label: "Spricht dagegen", color: "var(--bad)" },
   open: { label: "Noch offen", color: "var(--ink-3)" },
 };
 
@@ -652,11 +652,11 @@ const SUPPORT_LEVEL: Record<Support, number> = { open: 0, contradicted: 1, weak:
 function SupportMeter({ v }: { v: Support }) {
   const { label, color } = SUPPORT[v];
   const level = SUPPORT_LEVEL[v];
-  return <span className="flex items-center gap-2" title={`Tragen die Fakten die These? ${label}`}>
+  return <span className="flex flex-wrap items-center gap-2" title={`Wie gut stützen die geprüften Aussagen die Einordnung? ${label}`}>
     <span className="flex w-28 shrink-0 gap-[2px]" aria-hidden>
       {[1, 2, 3, 4].map(i => <span key={i} className="support-segment h-2 flex-1 first:rounded-l-full last:rounded-r-full" style={{ background: i <= level ? color : "var(--line)" }} />)}
     </span>
-    <span className="inline-block min-w-[8.5rem] font-semibold" style={{ color }}>{label}</span>
+    <span className="inline-block font-semibold sm:min-w-[8.5rem]" style={{ color }}>{label}</span>
   </span>;
 }
 
@@ -667,13 +667,13 @@ function factsLine(members: Claim[]) {
   const rest = members.length - checked;
   const tail = rest ? `, ${rest} noch nicht geprüft` : "";
   if (!checked) return "Noch nichts geprüft.";
-  if (st.bad) return `${st.bad} von ${checked} geprüften Fakten ${st.bad === 1 ? "ist" : "sind"} falsch${tail}.`;
-  if (st.warn) return `${st.warn} von ${checked} geprüften Fakten nur teilweise richtig oder irreführend${tail}.`;
-  if (st.unsup) return `${st.ok} von ${checked} geprüften Fakten stimmen, ${st.unsup} unbelegt${tail}.`;
-  return `Alle ${checked} geprüften Fakten stimmen${tail}.`;
+  if (st.bad) return `${st.bad} von ${checked} geprüften Aussagen ${st.bad === 1 ? "ist" : "sind"} falsch${tail}.`;
+  if (st.warn) return `${st.warn} von ${checked} geprüften Aussagen ${st.warn === 1 ? "ist" : "sind"} teilweise richtig oder irreführend${tail}.`;
+  if (st.unsup) return `${st.ok} von ${checked} geprüften Aussagen stimmen, ${st.unsup} ${st.unsup === 1 ? "ist" : "sind"} unbelegt${tail}.`;
+  return `Alle ${checked} geprüften Aussagen stimmen${tail}.`;
 }
 
-/** Laufende Einordnung des Gesprächsthemas: These des Beitrags, stimmen die Fakten, tragen sie die These? */
+/** Laufende Einordnung mit Aussageurteilen und Beleglage zum Gesprächsstrang. */
 function Assessment({ s, card, through, pinned = false }: { s: Snapshot; card: ConversationTopic; through?: number; pinned?: boolean }) {
   const notify = useStore(x => x.notify);
   const [busy, setBusy] = useState(false);
@@ -720,17 +720,17 @@ function Assessment({ s, card, through, pinned = false }: { s: Snapshot; card: C
     if (!canRun || s.session.status === "running") return null;
     return <div className="flex justify-end">
       <button type="button" disabled={busy} aria-busy={busy} onClick={() => void run()} className="-mr-1.5 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-3 hover:bg-fill hover:text-accent disabled:opacity-60">
-        <RefreshCw size={11} className={busy ? "animate-spin" : ""} />{busy ? "Die Einordnung wird geschrieben …" : "These einordnen"}
+        <RefreshCw size={11} className={busy ? "animate-spin" : ""} />{busy ? "Die Einordnung wird geschrieben …" : "Einordnen"}
       </button>
     </div>;
   }
-  const heading = a.kind === "report" ? "Kernaussage der Meldung" : "These des Beitrags";
+  const heading = a.kind === "report" ? "Meldung" : "These";
   // Einspaltig: Kopfzeile mit Überschrift und Aktion an derselben rechten Kante, darunter Text und Kennzahlen.
-  return <div className="unfold-enter"><div><LitSurface className="assessment-surface min-w-0 rounded-[10px] bg-surface-2/70 px-3 py-2.5" aria-label="Einordnung des Beitrags">
+  return <div className="unfold-enter"><div className="min-w-0"><LitSurface className="assessment-surface min-w-0 rounded-[10px] bg-surface-2/70 px-3 py-2.5" aria-label="Einordnung des Gesprächsstrangs">
     <div className="flex min-h-6 items-center gap-2">
       <h3 className="eyebrow min-w-0 truncate">{heading}{a.who ? <span className="font-normal"> · {a.who}</span> : null}</h3>
-      {canRun && ring && <RefreshRing what={a.kind === "report" ? "Die Kernaussage" : "Die These"} running={ring.running || busy} from={ring.from} at={ring.at} onRefresh={run} />}
-      {canRun && waiting && <RefreshRing what={a.kind === "report" ? "Die Kernaussage" : "Die These"} idle running={busy} onRefresh={run} />}
+      {canRun && ring && <RefreshRing what="Die Einordnung" running={ring.running || busy} from={ring.from} at={ring.at} onRefresh={run} />}
+      {canRun && waiting && <RefreshRing what="Die Einordnung" idle running={busy} onRefresh={run} />}
       {canRun && !ring && !waiting && <button type="button" disabled={busy} aria-busy={busy} onClick={() => void run()} className="-mr-1.5 ml-auto inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-3 hover:bg-fill hover:text-accent disabled:opacity-60">
         <RefreshCw size={11} className={busy ? "animate-spin" : ""} />Neu einordnen
       </button>}
@@ -738,20 +738,20 @@ function Assessment({ s, card, through, pinned = false }: { s: Snapshot; card: C
     <Clamp lines={3} className="mt-0.5 text-[14px] font-medium leading-snug text-pretty">{a.thesis}</Clamp>
     <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
       <span className="flex flex-wrap items-center gap-x-2 gap-y-1" title={factsLine(members)}>
-        <span className="w-10 text-ink-3">Fakten</span>
+        <span className="w-16 shrink-0 text-ink-3">Aussagen</span>
         <VerdictBar st={stats(members.map(c => c.verdict))} className="!h-2 !w-28 shrink-0" />
         <StatCounts fixed st={stats(members.map(c => c.verdict))} className="!flex-nowrap" />
       </span>
-      <span className="flex items-center gap-2 whitespace-nowrap">
-        <span className="w-10 text-ink-3">These</span>
+      <span className="flex flex-wrap items-center gap-2">
+        <span className="w-16 shrink-0 text-ink-3">Beleglage</span>
         <SupportMeter v={a.support} />
       </span>
     </div>
     <ContentMotion>
-      {brokenKey.map(c => <p key={c.id} className="mt-1 text-xs" style={{ color: verdictColor(c.verdict) }}>Tragender Fakt {VERDICT_LABEL[c.verdict].toLowerCase()}: {findingOf(c) || c.text}</p>)}
+      {brokenKey.map(c => <p key={c.id} className="mt-1 text-xs" style={{ color: verdictColor(c.verdict) }}>Grundlage · {VERDICT_LABEL[c.verdict]} · {c.text}</p>)}
       {a.supportNote && <p className="mt-1 text-xs text-ink-2">{a.supportNote}</p>}
     </ContentMotion>
-    {(!!a.points?.length || a.thesisNote) && <Disclosure label="Argumentationslinie" className="mt-1 text-xs text-ink-2">
+    {(!!a.points?.length || a.thesisNote) && <Disclosure label={a.kind === "report" ? "Inhalt der Meldung" : "Argumentation"} className="mt-1 text-xs text-ink-2">
       {!!a.points?.length && <ol className="mt-1 list-decimal space-y-0.5 pl-5 marker:text-ink-3">{a.points.map((x, i) => <li key={i}>{x}</li>)}</ol>}
       {a.thesisNote && <p className="mt-1">{a.thesisNote}</p>}
     </Disclosure>}
@@ -826,7 +826,7 @@ function ConversationTopicCard({ s, card, through, pinned = false }: { s: Snapsh
         </p>
         <Link href={link} className="mt-0.5 block text-[15px] leading-snug font-semibold text-balance hover:underline">{card.title}</Link>
       </div>
-      <div className="ml-auto shrink-0">{bar}</div>
+      <div className="ml-auto max-w-full">{bar}</div>
     </header>
     <div className="border-b border-line px-4 pb-3">
       {panel}
@@ -835,7 +835,7 @@ function ConversationTopicCard({ s, card, through, pinned = false }: { s: Snapsh
           <h3 className="eyebrow">Kontext aus dem Gespräch</h3>
           {pinned && <OutlineRing s={s} />}
         </div>
-        <Clamp lines={pinned ? 3 : 4} className="mt-0.5 text-[13px] leading-snug text-ink-2">{card.context || "Für diesen Gesprächsgegenstand liegt noch keine Beschreibung vor."}</Clamp>
+        <Clamp lines={pinned ? 3 : 4} className="mt-0.5 text-[13px] leading-snug text-ink-2">{card.context || "Zu diesem Gesprächsstrang gibt es noch keine Beschreibung."}</Clamp>
       </div>
       <div className="mt-3 empty:hidden"><Assessment s={s} card={card} through={through} pinned={pinned} /></div>
     </div>
@@ -863,7 +863,7 @@ function ClaimCard({ s, c, dim }: { s: Snapshot; c: Claim; dim: boolean }) {
         <>
           <p className="text-[15px] leading-snug font-semibold text-pretty">{findingOf(c)}</p>
           <p className="line-clamp-2 text-[13px] leading-relaxed text-ink-3">
-            <span className="font-medium">Behauptet:</span> {c.text}
+            <span className="font-medium">Aussage:</span> {c.text}
           </p>
         </>
       ) : (
@@ -902,18 +902,18 @@ function ObjectionBox({ s, c }: { s: Snapshot; c: Claim }) {
       <div className="mt-6 text-[13px]">
         {c.userNote && (
           <p className="mb-2 rounded-[10px] bg-surface-2/70 px-3 py-2 text-ink-2">
-            <span className="font-medium text-ink">Dein Einwand:</span> {c.userNote}
+            <span className="font-medium text-ink">Dein Hinweis:</span> {c.userNote}
           </p>
         )}
         <button type="button" onClick={() => setOpen(true)} className="text-ink-3 underline hover:text-accent">
-          {c.userNote ? "Einwand ändern" : "Anderer Meinung? Einwand oder Quelle einreichen"}
+          {c.userNote ? "Hinweis ändern" : "Hinweis hinzufügen"}
         </button>
       </div>
     );
   }
   return (
     <div className="mt-6 space-y-2">
-      <label className="block text-[13px] font-medium" htmlFor={`objection-${c.id}`}>Dein Einwand oder deine Quelle</label>
+      <label className="block text-[13px] font-medium" htmlFor={`objection-${c.id}`}>Dein Hinweis</label>
       <textarea
         id={`objection-${c.id}`}
         value={text}
@@ -922,7 +922,7 @@ function ObjectionBox({ s, c }: { s: Snapshot; c: Claim }) {
         placeholder="z. B. „Die Zahl stammt aus dem Bericht 2024, siehe https://…“"
         className="field"
       />
-      <p className="text-xs text-ink-3">Die Prüfung läuft danach neu und berücksichtigt deinen Hinweis. Der bisherige Befund bleibt erhalten, falls sie fehlschlägt.</p>
+      <p className="text-xs text-ink-3">Die Prüfung läuft danach neu und berücksichtigt deinen Hinweis. Das bisherige Prüfergebnis bleibt erhalten, falls sie fehlschlägt.</p>
       <div className="flex gap-2">
         <button
           type="button"
@@ -933,7 +933,7 @@ function ObjectionBox({ s, c }: { s: Snapshot; c: Claim }) {
           }}
           className="btn btn-primary"
         >
-          Mit Einwand erneut prüfen
+          Mit Hinweis erneut prüfen
         </button>
         <button type="button" onClick={() => setOpen(false)} className="btn">
           Abbrechen
@@ -970,18 +970,18 @@ export function ClaimLevel({ s }: { s: Snapshot }) {
             <Relevance value={c.checkworthiness} />
             <span className="text-xs text-ink-3">· {aspect?.title}</span>
             {c.byUser && <span className="text-xs text-ink-3">· Von dir markiert</span>}
-            {c.aside && <span className="text-xs text-ink-3">· Beiwerk</span>}
+            {c.aside && <span className="text-xs text-ink-3">· Von der automatischen Prüfung ausgenommen</span>}
           </div>
           {c.verdict === "pending" && c.finding && (
             <p className="mb-3 inline-flex items-center gap-1.5 rounded-[7px] bg-pending/10 px-2.5 py-1 text-xs text-ink-2">
-              <RefreshCw size={12} className="animate-spin" /> Wird aktualisiert – darunter steht der bisherige Befund.
+              <RefreshCw size={12} className="animate-spin" /> Wird aktualisiert – darunter steht das bisherige Prüfergebnis.
             </p>
           )}
           {findingOf(c) ? (
             <>
               <h1 className="text-xl leading-snug font-bold text-pretty sm:text-[24px]">{findingOf(c)}</h1>
               <p className="mt-3 text-[15px] leading-relaxed text-ink-2">
-                <span className="mr-1.5 text-[12px] font-semibold text-ink-3">Behauptet wurde</span>
+                <span className="mr-1.5 text-[12px] font-semibold text-ink-3">Aussage</span>
                 {c.text}
               </p>
             </>
@@ -1076,7 +1076,7 @@ function TickerFilter() {
             role="radio"
             aria-checked={essential === value}
             onClick={() => setEssential(value)}
-            title={value ? "Nur zeigen, was in diesem Gespräch etwas trägt" : "Alle erkannten Aussagen anzeigen, Beiwerk eingeklappt"}
+            title={value ? "Nur zeigen, was in diesem Gespräch etwas trägt" : "Alle erkannten Aussagen anzeigen, weitere Aussagen eingeklappt"}
           >
             {value ? "Wesentliche" : "Alle Aussagen"}
           </button>
@@ -1109,7 +1109,7 @@ function FactNavigator({ s, current }: { s: Snapshot; current: Claim }) {
   const backLabel = (() => {
     const m = back.match(/\/(t|a)\/([^/]+)$/);
     if (!m) return "Übersicht";
-    if (m[1] === "t") return s.topics.find((t) => t.id === m[2])?.title ?? "Themenbereich";
+    if (m[1] === "t") return s.topics.find((t) => t.id === m[2])?.title ?? "Thema";
     return s.aspects.find((a) => a.id === m[2])?.title ?? "Unterthema";
   })();
 
@@ -1266,8 +1266,8 @@ function TickerJump({ cards, current, onJump }: { cards: ConversationTopic[]; cu
     <Menu
       width="w-80"
       trigger={({ open, toggle }) => (
-        <button type="button" disabled={!cards.length} aria-expanded={open} aria-label="Zu Thema im Ticker springen" onClick={toggle} className="btn btn-sm text-ink-2 disabled:opacity-40">
-          <List size={13} /> Themen <ChevronDown size={12} className={open ? "rotate-180" : ""} />
+        <button type="button" disabled={!cards.length} aria-expanded={open} aria-label="Zu einem Gesprächsstrang springen" onClick={toggle} className="btn btn-sm text-ink-2 disabled:opacity-40">
+          <List size={13} /> Gesprächsstränge <ChevronDown size={12} className={open ? "rotate-180" : ""} />
         </button>
       )}
     >
@@ -1297,12 +1297,12 @@ function ConversationTicker({ s, playback = false }: { s: Snapshot; playback?: b
     requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById(key)?.scrollIntoView({ behavior: "smooth", block: "start" })));
   };
   const lastText = !playback && [s.segments.at(-1)?.text, s.interim?.text].filter(Boolean).join(" ");
-  return <section className="mb-6 space-y-3" aria-label={playback ? "Live-Ticker zur Wiedergabe" : "Live-Ticker"}>
-    {/* Eine ruhige Zeile über dem Inhalt; Gliederung überarbeiten und Prüfstufe liegen im Menü „…“ der Folge. */}
+  return <section className="mb-6 space-y-3" aria-label="Gesprächsverlauf">
+    {/* Eine ruhige Zeile über dem Inhalt; Gliederung überarbeiten und Prüfumfang liegen im Menü „…“ der Folge. */}
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-[17px]">
       <TickerFilter />
-      {/* Die Ansicht heißt schon „Live“; sichtbar nur mit der Wiedergabezeit. */}
-      <h2 className={playback ? "text-[13px] font-semibold tabular-nums" : "sr-only"}>{playback ? `Live-Ticker · ${fmtTime(time)}` : "Live-Ticker"}</h2>
+      {/* Die Ansicht heißt schon „Mitlesen“; sichtbar nur mit der Wiedergabezeit. */}
+      <h2 className={playback ? "text-[13px] font-semibold tabular-nums" : "sr-only"}>{playback ? `Gehört bis ${fmtTime(time)}` : "Gesprächsverlauf"}</h2>
       <TickerJump cards={allCards} current={current} onJump={jumpTo} />
     </div>
     {wholeDetail.panel}
@@ -1338,7 +1338,7 @@ function TopicTimeline({ s, currentId }: { s: Snapshot; currentId?: string }) {
   return (
     <div className="mt-4 border-t border-line pt-3">
       <div className="mb-1 flex items-baseline justify-between text-[11px] text-ink-3">
-        <span className="text-[12px] font-semibold text-ink-2">Themenbereiche der Folge</span>
+        <span className="text-[12px] font-semibold text-ink-2">Themen der Folge</span>
         <span>Zeitpunkt in der Folge</span>
       </div>
       <ol ref={listRef} className="max-h-72 overflow-y-auto pr-1">

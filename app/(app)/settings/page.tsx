@@ -123,7 +123,7 @@ export default function SettingsPage() {
           <Card>
             <Row
               title="Modus für die ganze App"
-              description="Gilt für Gliederung, Kontrollgänge, Übersicht, Sprecherzuordnung, Recherche und Faktenchecks."
+              description="Gilt für Gliederung, Gliederungsprüfungen, Übersicht, Sprecherzuordnung, Recherche und Faktenchecks."
             >
               <Segmented
                 label="Claude-Modus für die ganze App"
@@ -222,7 +222,7 @@ export default function SettingsPage() {
           <Card>
             {(
               [
-                ["fast", "Standard (Claude Sonnet)", "Gezielte Recherche, mehr Aufwand bei Gruppen, Einwänden und Fachfragen"],
+                ["fast", "Standard (Claude Sonnet)", "Gezielte Recherche, mehr Aufwand bei Gruppen, Hinweisen und Fachfragen"],
                 ["thorough", "Gründlich (Claude Opus)", "Höherer Denkaufwand und mehr Spielraum für die Quellensuche"],
               ] as const
             ).map(([k, label, hint]) => (

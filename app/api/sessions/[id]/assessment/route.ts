@@ -15,7 +15,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const body = await req.json().catch(() => null);
   const subject = body?.subject;
   if (!subject || typeof subject.ownerId !== "string" || !(subject.researchGroup === null || typeof subject.researchGroup === "string")) {
-    return Response.json({ error: "Ungültiges Gesprächsthema." }, { status: 400 });
+    return Response.json({ error: "Ungültiger Gesprächsstrang." }, { status: 400 });
   }
   try {
     const through = Number.isFinite(body.through) && body.through >= 0 ? body.through : undefined;

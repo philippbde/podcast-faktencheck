@@ -2,7 +2,7 @@
 import { Download, GitCompare, Loader2, Snowflake } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import type { AnalyticsFilter, analyticsOptions, analyticsReport } from "@/lib/analytics";
-import { QUALITY_LABELS } from "@/lib/analytics-labels";
+import { QUALITY_LABELS, stageLabel } from "@/lib/analytics-labels";
 import { PageHeader } from "@/components/ui/controls";
 
 type Report = ReturnType<typeof analyticsReport>;
@@ -20,7 +20,7 @@ const tok = (n: number | null | undefined) =>
   n === null || n === undefined ? "–" : n >= 1e6 ? `${(n / 1e6).toLocaleString("de-DE", { maximumFractionDigits: 1 })} Mio.` : n >= 1e3 ? `${Math.round(n / 1e3).toLocaleString("de-DE")} Tsd.` : String(Math.round(n));
 const secs = (ms: number | null | undefined) => (ms === null || ms === undefined ? "–" : `${(ms / 1000).toLocaleString("de-DE", { maximumFractionDigits: 1 })} s`);
 
-const MODE_LABEL: Record<string, string> = { live: "Live", complete: "Komplett", follow: "Mitlaufend" };
+const MODE_LABEL: Record<string, string> = { live: "Tab mithören", complete: "Vorab", follow: "Beim Abspielen" };
 
 type Range = "all" | "today" | "7" | "30" | "custom";
 
@@ -72,7 +72,7 @@ export default function AnalyticsPage() {
     <div className="mx-auto max-w-6xl text-[13px]">
       <PageHeader
         title="Auswertung"
-        subtitle="Kosten, Verbrauch und Qualitätssignale aller Folgen, normiert auf Gesprächsstunden und geprüfte Fakten."
+        subtitle="Kosten, Verbrauch und Qualitätssignale aller Folgen, normiert auf Gesprächsstunden und geprüfte Aussagen."
         actions={(A.busy || B.busy) && <Loader2 size={16} className="animate-spin text-ink-3" />}
       />
 
@@ -176,14 +176,14 @@ function Kpis({ r, rb }: { r: Report; rb?: Report }) {
   const tiles: { label: string; get: (x: Report) => number | null; fmt: (n: number | null) => string; sub?: (x: Report) => string; better?: "lower" | "higher" }[] = [
     { label: "Listenpreis je Gesprächsstunde (Claude)", get: (x) => x.totals.claudeListPerHour, fmt: (n) => usd(n), sub: (x) => `${num(x.hours, 1)} Std. Gespräch`, better: "lower" },
     { label: "Bezahlt je Gesprächsstunde (alles)", get: (x) => x.totals.paidPerHour, fmt: (n) => usd(n), sub: (x) => `${usd(x.totals.paidUsd)} insgesamt`, better: "lower" },
-    { label: "Listenpreis je geprüftem Fakt", get: (x) => x.totals.listPerCheckedFact, fmt: (n) => usd(n, 3), sub: (x) => `${num(x.totals.checkedFacts)} Fakten geprüft`, better: "lower" },
+    { label: "Listenpreis je geprüfter Aussage", get: (x) => x.totals.listPerCheckedFact, fmt: (n) => usd(n, 3), sub: (x) => `${num(x.totals.checkedFacts)} Aussagen geprüft`, better: "lower" },
     { label: "Cache-Trefferquote", get: (x) => x.totals.cacheHitRate, fmt: pct, sub: () => "Anteil Cache-Read am Input", better: "higher" },
     { label: "Abo-Anteil (Aufrufe)", get: (x) => x.totals.aboShareCalls, fmt: pct, sub: (x) => `${num(x.totals.fallbackCalls)} mit API-Ausweichweg` },
     { label: "Fehlerquote", get: (x) => x.totals.errorRate, fmt: pct, sub: (x) => `${num(x.totals.errors)} von ${num(x.totals.calls)} Aufrufen`, better: "lower" },
     { label: "Ø Dauer je Aufruf", get: (x) => x.totals.avgMs, fmt: secs, sub: (x) => `Median ${secs(x.totals.medianMs)}`, better: "lower" },
-    { label: "Kontrollgang-Korrekturen je Std.", get: (x) => x.quality.reviewCorrectionsPerHour, fmt: (n) => num(n, 1), sub: (x) => `${num(x.quality.reviewCorrections)} nachgetragen, umgehängt, zusammengeführt`, better: "lower" },
+    { label: "Gliederungskorrekturen je Std.", get: (x) => x.quality.reviewCorrectionsPerHour, fmt: (n) => num(n, 1), sub: (x) => `${num(x.quality.reviewCorrections)} nachgetragen, umgehängt, zusammengeführt`, better: "lower" },
     { label: "Urteilswechsel bei Neuprüfung", get: (x) => x.quality.verdictChangeRate, fmt: pct, sub: (x) => `${num(x.quality.verdictChanges)} von ${num(x.quality.rechecksDone)} Neuprüfungen` },
-    { label: "Fakten ohne Quelle", get: (x) => x.quality.withoutSourceRate, fmt: pct, sub: (x) => `${num(x.quality.factsWithoutSource)} ohne, ${num(x.quality.factsUnsupported)} unbelegt`, better: "lower" },
+    { label: "Aussagen ohne Quelle", get: (x) => x.quality.withoutSourceRate, fmt: pct, sub: (x) => `${num(x.quality.factsWithoutSource)} ohne, ${num(x.quality.factsUnsupported)} unbelegt`, better: "lower" },
   ];
   return (
     <div className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
@@ -255,7 +255,7 @@ function Stages({ r }: { r: Report }) {
         <tbody>
           {r.byStage.map((s) => (
             <tr key={s.stage} className="border-b border-line/60">
-              <td className={TD}>{s.stage}</td>
+              <td className={TD}>{stageLabel(s.stage)}</td>
               <td className={TD}>{num(s.calls)}</td>
               <td className={TD}>{s.errors ? `${num(s.errors)} (${pct(s.errorRate)})` : "–"}</td>
               <td className={TD} title={s.listKnownCalls < s.calls ? `Listenpreis nur für ${s.listKnownCalls} von ${s.calls} Aufrufen bekannt` : undefined}>
@@ -302,7 +302,7 @@ function CompareStages({ a, b }: { a: Report; b: Report }) {
             const d = delta(x?.listPerHour, y?.listPerHour);
             return (
               <tr key={st} className="border-b border-line/60">
-                <td className={TD}>{st}</td>
+                <td className={TD}>{stageLabel(st)}</td>
                 <td className={TD}>{usd(x?.listPerHour)}</td>
                 <td className={TD}>{usd(y?.listPerHour)}</td>
                 <td className={`${TD} ${d === null ? "" : d < 0 ? "text-ok" : "text-bad"}`}>{d === null ? "–" : `${d > 0 ? "+" : ""}${Math.round(d * 100)} %`}</td>
@@ -385,7 +385,7 @@ function Sessions({ r }: { r: Report }) {
       <table className="w-full min-w-[48rem] text-[12px]">
         <thead>
           <tr className="border-b border-line">
-            {["Folge", "Modus", "Gespräch", "Listenpreis", "Bezahlt", "Listenpreis/Std.", "Geprüft", "je Fakt", "Korrekturen/Std.", "Eigene Fakten", "Einwände", "Urteilswechsel"].map((h, i) => (
+            {["Folge", "Modus", "Gespräch", "Listenpreis", "Bezahlt", "Listenpreis/Std.", "Geprüft", "je Aussage", "Korrekturen/Std.", "Eigene Aussagen", "Hinweise", "Urteilswechsel"].map((h, i) => (
               <th key={i} className={TH}>{h}</th>
             ))}
           </tr>
@@ -493,7 +493,7 @@ function TestSets({ options }: { options?: Options | null }) {
   return (
     <Section title="Testmenge" right="Grundlage für Musterlösungen und Vergleiche von Konfigurationen">
       <p className="mb-2 max-w-3xl text-[12px] text-ink-2">
-        Wählt reproduzierbar Gesprächsausschnitte aus gespeicherten Folgen und kopiert Transkript und die damals erkannten Fakten. Spätere Änderungen an einer Folge verändern die Testmenge nicht. Musterlösungen (wahr/falsch, übersehen, Beiwerk …) gehen über /api/analytics/labels.
+        Wählt reproduzierbar Gesprächsausschnitte aus gespeicherten Folgen und kopiert Transkript und die damals erkannten Aussagen. Spätere Änderungen an einer Folge verändern die Testmenge nicht. Musterlösungen (wahr/falsch, übersehen, weitere Aussagen …) gehen über /api/analytics/labels.
       </p>
       <form onSubmit={freeze} className="flex flex-wrap items-center gap-2 text-[12px]">
         <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="Name, z. B. Basis Dezember" className={`${SELECT} w-56`} />

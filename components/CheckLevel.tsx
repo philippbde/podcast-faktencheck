@@ -53,7 +53,7 @@ export function CheckLevelPicker({ compact = false, onSaved, throttledSessionId 
     try {
       const res = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ autoCheckThreshold: nt }) });
       const p = await res.json();
-      if (!res.ok) throw new Error(p.error ?? "Prüfstufe konnte nicht gespeichert werden.");
+      if (!res.ok) throw new Error(p.error ?? "Der Prüfumfang konnte nicht gespeichert werden.");
       window.dispatchEvent(new CustomEvent(THRESHOLD_CHANGED, { detail: p.autoCheckThreshold }));
       let queued: number = p.queued ?? 0;
       let throttleMessage = "";
@@ -70,18 +70,18 @@ export function CheckLevelPicker({ compact = false, onSaved, throttledSessionId 
         }
       }
       onSaved?.(
-        `Automatisch prüfen: ${levelOf(p.autoCheckThreshold).label}.${throttleMessage}` +
+        `Prüfumfang: ${levelOf(p.autoCheckThreshold).label}.${throttleMessage}` +
           (queued > 0 ? ` ${queued} bereits erkannte ${queued === 1 ? "Aussage wird" : "Aussagen werden"} jetzt nachgeprüft.` : ""),
       );
     } catch {
-      onSaved?.("Prüfstufe konnte nicht gespeichert werden. Bitte erneut versuchen.");
+      onSaved?.("Der Prüfumfang konnte nicht gespeichert werden. Bitte erneut versuchen.");
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <div className={compact ? "seg h-7 text-[11px]" : ""} role="radiogroup" aria-label="Automatisch prüfen">
+    <div className={compact ? "seg h-7 text-[11px]" : ""} role="radiogroup" aria-label="Prüfumfang">
       {CHECK_LEVELS.map((l) => {
         const on = eff?.t === l.t;
         const configured = throttled && cur?.t === l.t;
@@ -107,7 +107,7 @@ export function CheckLevelPicker({ compact = false, onSaved, throttledSessionId 
             }
           >
             {compact ? (
-              ({ "Das Wichtigste": "Wichtigstes", "Alles Prüfbare": "Alles" } as Record<string, string>)[l.label] ?? l.label
+              l.label
             ) : (
               <>
                 <span aria-hidden className={`size-4 shrink-0 rounded-full border ${on ? "border-accent bg-[radial-gradient(circle,#fff_0_3px,var(--accent)_3.5px)]" : "border-line-strong bg-surface"}`} />

@@ -1,5 +1,5 @@
 "use client";
-import { BookOpen, ChevronLeft, Sparkles, ScrollText, LayoutGrid, Library, Loader2, MoreHorizontal, Radio, PanelRightClose, PanelRightOpen, RotateCcw, Text } from "lucide-react";
+import { BookOpen, ChevronLeft, Sparkles, Library, Loader2, MoreHorizontal, PanelRightClose, PanelRightOpen, RotateCcw, Text } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import type { Op, Snapshot } from "@/lib/types";
@@ -100,7 +100,7 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
       // Nur melden, wenn eine laufende Prüfung endet – nicht beim Start („pending“) oder beim Zurücksetzen
       const wasPending = s.claims.find((c) => c.id === op.claimId)?.verdict === "pending";
       if (wasPending && op.verdict !== "pending") {
-        if (op.reasoning.includes("⚠ Die erneute Prüfung ist fehlgeschlagen")) notify("Die erneute Prüfung ist fehlgeschlagen – der letzte Befund bleibt stehen.");
+        if (op.reasoning.includes("⚠ Die erneute Prüfung ist fehlgeschlagen")) notify("Die erneute Prüfung ist fehlgeschlagen – das bisherige Prüfergebnis bleibt erhalten.");
         else if (op.verdict === "unchecked") notify("Die Prüfung dieser Aussage ist fehlgeschlagen.");
         else notify("Das Prüfergebnis für diese Aussage ist da.");
       }
@@ -225,7 +225,7 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
       */}
       <div ref={hdr} className="vt-chrome toolbar sticky top-0 z-30">
         <div className="mx-auto flex min-h-[52px] max-w-[1600px] flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5 sm:px-6">
-          <div className="flex min-w-0 flex-1 basis-48 items-center gap-1.5">
+          <div className="flex min-w-0 flex-1 basis-0 items-center sm:basis-48 gap-1.5">
             <a href="/" className="tool -ml-1.5 shrink-0" title="Alle Folgen" aria-label="Alle Folgen">
               <Library size={17} strokeWidth={1.75} />
             </a>
@@ -237,7 +237,7 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
                   <span className={snap.session.status === "error" ? "text-bad" : ""}>
                     {isDemo
                       ? "Demo · vorbereitete Analyse"
-                      : { running: snap.session.source === "live" ? "Live" : "Wird verarbeitet", done: "Abgeschlossen", error: "Abgebrochen", idle: "Bereit" }[snap.session.status]}
+                      : { running: snap.session.source === "live" ? "Mithören" : "Wird verarbeitet", done: "Abgeschlossen", error: "Abgebrochen", idle: "Bereit" }[snap.session.status]}
                   </span>
                   {!isDemo && <ReviewRing sid={snap.session.id} active={snap.session.status === "running"} />}
                   {!isDemo && <SessionStatus s={snap} />}
@@ -344,7 +344,7 @@ function MoreMenu({ s }: { s: Snapshot }) {
               {level.kind === "session" && s.claims.length > 0 && (
                 <button
                   className={item}
-                  title="Genauer gliedern, zusammenführen oder Kontrollgang über die ganze Folge"
+                  title="Genauer gliedern, zusammenführen oder die Gliederung der ganzen Folge prüfen"
                   onClick={() => {
                     close();
                     window.scrollTo({ top: 0 });
@@ -356,7 +356,7 @@ function MoreMenu({ s }: { s: Snapshot }) {
                 </button>
               )}
               <div className="menu-sep" />
-              <div className="menu-label">Automatisch prüfen</div>
+              <div className="menu-label">Prüfumfang</div>
               <div className="px-2 pb-1.5 [&>.seg]:flex [&>.seg>button]:flex-1">
                 <CheckLevelPicker compact onSaved={notify} throttledSessionId={s.session.throttle === "on" ? s.session.id : undefined} />
               </div>
@@ -412,7 +412,7 @@ function MoreMenu({ s }: { s: Snapshot }) {
   );
 }
 
-/** Umschalter zwischen Live-Ansicht (aktuelles Thema + Ticker) und Stöbern (nur die Themen-Kacheln). */
+/** Ansichtswechsel zwischen Übersicht, Mitlesen und Gliederung. */
 function ViewToggle({ s }: { s: Snapshot }) {
   const view = useStore((x) => x.view);
   const setView = useStore((x) => x.setView);
@@ -427,24 +427,24 @@ function ViewToggle({ s }: { s: Snapshot }) {
   };
   const running = s.session.status === "running";
   return (
-    <div className="seg shrink-0" role="radiogroup" aria-label="Ansicht">
+    <div className="seg shrink-0 max-sm:order-last max-sm:w-full max-sm:[&>button]:flex-1" role="radiogroup" aria-label="Ansicht">
       {(
         [
-          ["overview", "Übersicht", <ScrollText key="o" size={13} />],
-          ["live", "Live", <Radio key="r" size={13} />],
-          ["browse", "Stöbern", <LayoutGrid key="g" size={13} />],
+          ["overview", "Übersicht"],
+          ["live", "Mitlesen"],
+          ["browse", "Gliederung"],
         ] as const
-      ).map(([v, label, icon]) => (
+      ).map(([v, label]) => (
         <button
           key={v}
           role="radio"
           aria-checked={cur === v}
           aria-label={label}
           onClick={() => pick(v)}
-          title={v === "overview" ? "Zusammenfassung, Erkenntnisse und Prüfergebnisse der ganzen Folge" : v === "live" ? followsPlayer(s) ? "Transkript und Aussagen folgen der Wiedergabeposition" : "Aktuelles Thema und Live-Ticker oben auf der Folgenseite" : "Nur die Themen zum Durchstöbern"}
+          title={v === "overview" ? "Zusammenfassung, Erkenntnisse und Prüfergebnisse der ganzen Folge" : v === "live" ? followsPlayer(s) ? "Transkript und Aussagen folgen der Wiedergabeposition" : "Gesprächsstränge und Aussagen zur gehörten Stelle" : "Themen, Unterthemen und Aussagen"}
         >
-          {v === "live" && running && cur !== "live" ? <span className="size-1.5 animate-pulse rounded-full bg-bad" /> : <span className="sm:hidden">{icon}</span>}
-          <span className="hidden sm:inline">{label}</span>
+          {v === "live" && running && cur !== "live" && <span className="size-1.5 animate-pulse rounded-full bg-bad" aria-hidden />}
+          {label}
         </button>
       ))}
     </div>

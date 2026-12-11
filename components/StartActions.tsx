@@ -58,11 +58,11 @@ export function StartActions({ ready }: { ready: boolean }) {
       <div className="card">
         <div className="card-row flex-col items-stretch gap-3">
           <div>
-            <div className="flex items-center gap-2 text-[13px] font-medium"><Link2 size={15} className="text-ink-2" /> Episode laden</div>
+            <div className="flex items-center gap-2 text-[13px] font-medium"><Link2 size={15} className="text-ink-2" /> Folge laden</div>
             <p className="mt-0.5 text-[12px] text-ink-2">Webseite, Apple Podcasts, RSS-Feed oder direkter Audio-Link.</p>
           </div>
           <form onSubmit={load} className="flex gap-2">
-            <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" aria-label="Adresse der Episode oder des Feeds" className="field h-8" disabled={!ready} />
+            <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" aria-label="Adresse der Folge oder des Feeds" className="field h-8" disabled={!ready} />
             <button disabled={busy || !ready || !url.trim()} className="btn btn-primary h-8 shrink-0">
               {busy ? <Loader2 size={14} className="animate-spin" /> : <ArrowRight size={14} />} Laden
             </button>
@@ -71,8 +71,8 @@ export function StartActions({ ready }: { ready: boolean }) {
             <div className="seg" role="radiogroup" aria-label="Analyse">
               {(
                 [
-                  ["complete", "Komplett analysieren", "Ganze Folge vorab gliedern und prüfen"],
-                  ["follow", "Mitlaufen", "Gliederung wächst, während du die Folge abspielst"],
+                  ["complete", "Vorab", "Ganze Folge vorab gliedern und prüfen"],
+                  ["follow", "Beim Abspielen", "Gliederung und Faktenchecks folgen der Wiedergabe"],
                 ] as const
               ).map(([k, label, title]) => (
                 <button key={k} type="button" role="radio" aria-checked={mode === k} title={title} onClick={() => setMode(k)}>
@@ -89,11 +89,11 @@ export function StartActions({ ready }: { ready: boolean }) {
         </div>
         <div className="card-row">
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2 text-[13px] font-medium"><Radio size={15} className="text-ink-2" /> Live mithören</div>
+            <div className="flex items-center gap-2 text-[13px] font-medium"><Radio size={15} className="text-ink-2" /> Tab mithören</div>
             <p className="mt-0.5 text-[12px] text-ink-2">Einen Browser-Tab mit dem Podcast teilen (am besten in Chrome). Die Gliederung wächst beim Hören.</p>
           </div>
           <button disabled={busy || !ready} onClick={() => create({ source: "live" })} className="btn shrink-0">
-            Live starten
+            Mithören einrichten
           </button>
         </div>
         <div className={`card-row ${showNotes ? "flex-col items-stretch gap-2" : ""}`}>

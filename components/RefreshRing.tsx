@@ -5,7 +5,7 @@ import { useStore } from "@/lib/store";
 
 /*
  * Fortschrittskringel für Felder, die sich regelmäßig von selbst aktualisieren
- * (aktuelles Thema, Einordnung, Kontrollgang). Den Zeitplan liefert der Server;
+ * (Gesprächsstrang, Einordnung, Gliederungsprüfung). Den Zeitplan liefert der Server;
  * alle Kringel einer Folge teilen sich eine Abfrage.
  */
 
@@ -153,8 +153,8 @@ export function RefreshRing({ what, running = false, from, at, progress, remaini
 export function ReviewRing({ sid, active }: { sid: string; active: boolean }) {
   const r = useSchedule(sid, active)?.review;
   if (!r) return null;
-  const name = r.profile ? "Gesprächsprofil" : "Kontrollgang";
-  const what = r.profile ? "Das Gesprächsprofil" : "Der Kontrollgang über die ganze Gliederung";
+  const name = r.profile ? "Gesprächsstil" : "Gliederungsprüfung";
+  const what = r.profile ? "Der Gesprächsstil" : "Die Gliederungsprüfung";
   return <span className="inline-flex shrink-0 items-center gap-1">
     <span aria-hidden>·</span>
     <span className="hidden xl:inline">{name}</span>
@@ -162,8 +162,8 @@ export function ReviewRing({ sid, active }: { sid: string; active: boolean }) {
       const res = await fetch(`/api/sessions/${sid}/detail`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "review" }) });
       const p = await res.json().catch(() => ({}));
       pollSchedule(sid);
-      if (!res.ok) throw new Error(p.error || "Der Kontrollgang ist fehlgeschlagen.");
-      useStore.getState().notify("Kontrollgang fertig.");
+      if (!res.ok) throw new Error(p.error || "Die Gliederungsprüfung ist fehlgeschlagen.");
+      useStore.getState().notify("Gliederungsprüfung abgeschlossen.");
     }} />
   </span>;
 }

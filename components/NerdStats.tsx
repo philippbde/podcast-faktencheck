@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useStore } from "@/lib/store";
 import { sseStats } from "@/lib/session-events";
 import { useRecorder } from "@/lib/tabRemote";
+import { stageLabel } from "@/lib/analytics-labels";
 import { fmtTime } from "@/lib/tree";
 import type { DebugInfo } from "@/lib/pipeline";
 import type { Snapshot } from "@/lib/types";
@@ -212,7 +213,7 @@ function Call({ c, now }: { c: DebugInfo["calls"][number]; now: number }) {
   return (
     <>
       <span className="text-white/50">{msAgo(now - c.at)}</span>
-      <span className={cls}>{c.purpose}</span>
+      <span className={cls}>{stageLabel(c.purpose)}</span>
       <span>{model}</span>
       <span className={c.via.includes("Abo") ? "text-violet-300" : ""}>{c.via}</span>
       <span className="text-right">{c.ms === null ? "–" : `${(c.ms / 1000).toFixed(1)}s`}</span>

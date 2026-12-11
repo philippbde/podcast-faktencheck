@@ -180,7 +180,7 @@ export function bucket(v: Verdict): Bucket {
 
 export const VERDICT_LABEL: Record<Verdict, string> = {
   true: "Stimmt",
-  partly: "Teilweise",
+  partly: "Teilweise richtig",
   misleading: "Irreführend",
   false: "Falsch",
   unsupported: "Unbelegt",

@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const s = getSnapshot(id);
-  if (!s) return new Response("Session nicht gefunden", { status: 404 });
+  if (!s) return new Response("Folge nicht gefunden", { status: 404 });
   const format = new URL(req.url).searchParams.get("format") ?? "md";
   const slug = s.session.title.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").toLowerCase();
 
@@ -30,7 +30,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       for (const c of claimsOfAspect(a.id)) {
         const f = findingOf(c);
         L.push(f ? `- **${VERDICT_LABEL[c.verdict]}: ${f}**` : `- **${VERDICT_LABEL[c.verdict]}** – ${c.text}`);
-        if (f) L.push(`  Behauptet: ${c.text}`);
+        if (f) L.push(`  Aussage: ${c.text}`);
         L.push(`  _(${speakerName(s, c.speakerId)}, ${fmtTime(c.start)})_`);
         L.push(`  > ${c.quote}`);
         if (c.reasoning) L.push(`  ${c.reasoning}`);

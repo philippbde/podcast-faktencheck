@@ -211,7 +211,7 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
           <button
             onClick={resume}
             className="tool"
-            title={playback ? "Zur gehörten Stelle springen" : "Zum Ende springen"}
+            title={playback ? "Zur gehörten Stelle springen" : "Zum neuesten Text springen"}
           >
             <ArrowDownToLine size={15} />
           </button>
