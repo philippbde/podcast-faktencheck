@@ -46,6 +46,7 @@ export interface CliRun {
   /** Namen erfolgreich zurückgekehrter Werkzeuge (z. B. WebSearch, WebFetch) */
   toolUses: string[];
   sourceUrls: string[];
+  fetchedTexts: Map<string, string>;
   cost: Spend[];
 }
 
@@ -110,6 +111,12 @@ function collectSearchUrls(value: unknown, urls: Set<string>) {
   }
 }
 
+function toolText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (!Array.isArray(value)) return "";
+  return value.map(block => block?.type === "text" && typeof block.text === "string" ? block.text : "").join("\n");
+}
+
 export function runClaudeCli(opts: {
   prompt: string;
   system: string;
@@ -146,6 +153,7 @@ export function runClaudeCli(opts: {
     const toolUses: string[] = [];
     const pendingTools = new Map<string, { name: string; url?: string }>();
     const sourceUrls = new Set<string>();
+    const fetchedTexts = new Map<string, string>();
     let result: Record<string, unknown> | null = null;
     let failure: string | null = null;
     let done = false;
@@ -166,11 +174,12 @@ export function runClaudeCli(opts: {
 
     const startedAt = Date.now();
     let fetches = 0;
+    let observedMaxPromptTokens: number | undefined;
     const runInfo = (): RequestInfo & { runId: string; fetches: number } => ({
       runId: `cli_${startedAt.toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
       model: opts.model, effort: opts.effort ?? "medium", maxTurns: opts.maxTurns, tools: opts.tools,
       systemChars: opts.system.length, promptChars: opts.prompt.length, systemHash: shortHash(opts.system),
-      durationMs: Date.now() - startedAt, fetches,
+      durationMs: Date.now() - startedAt, fetches, observedMaxPromptTokens,
     });
 
     const handle = (line: string) => {
@@ -187,7 +196,16 @@ export function runClaudeCli(opts: {
         child.kill("SIGTERM");
       }
       if (ev.type === "assistant") {
-        const content = (ev.message as { content?: { type: string; id: string; name?: string; input?: { url?: string } }[] })?.content ?? [];
+        const message = ev.message as {
+          content?: { type: string; id: string; name?: string; input?: { url?: string } }[];
+          usage?: { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
+        } | undefined;
+        const usage = message?.usage;
+        if (!ev.parent_tool_use_id && typeof usage?.input_tokens === "number") {
+          const promptTokens = usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
+          if (promptTokens > 0) observedMaxPromptTokens = Math.max(observedMaxPromptTokens ?? 0, promptTokens);
+        }
+        const content = message?.content ?? [];
         for (const b of content) if (b.type === "tool_use" && b.name) {
           pendingTools.set(b.id, { name: b.name, url: b.input?.url });
           if (b.name === "WebFetch") fetches++;
@@ -202,8 +220,16 @@ export function runClaudeCli(opts: {
             toolUses.push(tool.name);
             if (tool.name === "WebFetch") {
               if (tool.url) sourceUrls.add(tool.url);
-              const finalUrl = (ev.tool_use_result as { url?: string } | undefined)?.url;
+              // tool_use_result ist Metadatum des ganzen Events. Nur einem einzelnen
+              // Ergebnis zuordnen, damit parallele Abrufe keine Belegtexte vertauschen.
+              const meta = content.filter(block => block.type === "tool_result").length === 1
+                ? ev.tool_use_result as { url?: string; result?: string } | undefined : undefined;
+              const finalUrl = meta?.url;
               if (finalUrl) sourceUrls.add(finalUrl);
+              const excerpt = (toolText(b.content) || toolText(meta?.result)).slice(0, 12_000);
+              if (excerpt) for (const url of new Set([tool.url, finalUrl])) {
+                if (url) fetchedTexts.set(url, excerpt);
+              }
             }
             if (tool.name === "WebSearch") {
               collectSearchUrls(ev.tool_use_result, sourceUrls);
@@ -237,7 +263,7 @@ export function runClaudeCli(opts: {
         const msg = typeof r.result === "string" && r.result ? r.result : String(r.subtype ?? "Fehler");
         return finish(new CliError(`Claude-Abo: ${msg.slice(0, 300)}`, cost));
       }
-      finish(null, { text: typeof r.result === "string" ? r.result : "", structured: r.structured_output, toolUses, sourceUrls: [...sourceUrls], cost });
+      finish(null, { text: typeof r.result === "string" ? r.result : "", structured: r.structured_output, toolUses, sourceUrls: [...sourceUrls], fetchedTexts, cost });
     });
 
     child.stdin.end(opts.prompt);

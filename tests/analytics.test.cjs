@@ -98,7 +98,7 @@ test('migrates old usage rows losslessly, groups them into calls and marks the C
 test('subscription calls get a list price from separate token types; the CLI helper model is its own part', () => {
   const d = freshDb();
   const result = require('./fixtures/cli-result.json');
-  const spends = spendsOf(result, { model: 'claude-sonnet-5-5', effort: 'low', maxTurns: 6, tools: ['WebSearch', 'WebFetch'], systemChars: 900, promptChars: 3000, systemHash: 'abc', fetches: 3, runId: 'run1' });
+  const spends = spendsOf(result, { model: 'claude-sonnet-5-5', effort: 'low', maxTurns: 6, tools: ['WebSearch', 'WebFetch'], systemChars: 900, promptChars: 3000, systemHash: 'abc', fetches: 3, runId: 'run1', sourceCacheOffered: 2, sourceCacheHits: 1, observedMaxPromptTokens: 85_000 });
   assert.equal(spends.length, 2);
   const main = spends.find((s) => !s.helper);
   const helper = spends.find((s) => s.helper);
@@ -126,7 +126,11 @@ test('subscription calls get a list price from separate token types; the CLI hel
   assert.equal(call.turns, 5);
   assert.equal(call.duration_api_ms, 38110);
   assert.equal(call.prompt_chars, 3000);
-  assert.equal(JSON.parse(call.config).effort, 'low');
+  const config = JSON.parse(A.exportRows(d, 'calls')[0].config);
+  assert.equal(config.effort, 'low');
+  assert.equal(config.sourceCacheOffered, 2, 'counts the two model rows of one CLI run once');
+  assert.equal(config.sourceCacheHits, 1);
+  assert.equal(config.observedMaxPromptTokens, 85_000);
   assert.deepEqual(JSON.parse(call.claim_ids), ['c1', 'c2']);
   const parts = d.prepare('SELECT * FROM ai_call_parts WHERE call_id = ? ORDER BY seq').all(id);
   assert.equal(parts.find((p) => p.role === 'helper').cli_cost_usd, 0.0322);

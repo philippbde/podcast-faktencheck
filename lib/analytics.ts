@@ -236,6 +236,7 @@ export function recordCall(d: DatabaseSync, x: CallInput): string {
   // Eckdaten der einzelnen Anfragen bzw. CLI-Läufe (bei mehreren Modellen eines Laufs nur einmal zählen)
   const requests = [...new Map((x.spends ?? []).filter((s) => s.request).map((s, i) => [s.request!.runId ?? `r${i}`, s.request!])).values()];
   const last = requests.at(-1);
+  const observedMaxPromptTokens = Math.max(0, ...requests.map(r => r.observedMaxPromptTokens ?? 0));
   const known = (k: "input" | "output" | "cacheRead" | "cacheWrite") => sumOrNull(parts.filter((p) => p.service === "Claude").map((p) => p[k]));
   const claudeParts = parts.filter((p) => p.service === "Claude");
   const durationSum = requests.reduce((n, r) => n + (r.durationMs ?? 0), 0);
@@ -278,6 +279,11 @@ export function recordCall(d: DatabaseSync, x: CallInput): string {
     config: JSON.stringify({
       ...x.config,
       ...(last ? { requestedModel: last.model, effort: last.effort, maxTokens: last.maxTokens, maxTurns: last.maxTurns, tools: last.tools } : {}),
+      ...(observedMaxPromptTokens ? { observedMaxPromptTokens } : {}),
+      ...(requests.some(r => r.sourceCacheOffered) ? {
+        sourceCacheOffered: requests.reduce((n, r) => n + (r.sourceCacheOffered ?? 0), 0),
+        sourceCacheHits: requests.reduce((n, r) => n + (r.sourceCacheHits ?? 0), 0),
+      } : {}),
     }),
     config_key: x.configKey ?? "",
     prompt_version: x.version ?? "",
