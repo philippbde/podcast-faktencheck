@@ -92,9 +92,9 @@ test('Abo-Checks can reuse a verbatim WebFetch excerpt within the same conversat
   const verdict = { verdict: 'true', confidence: 0.9, finding: 'Stimmt.', reasoning: 'Der Bericht belegt die Zahl.', sources: [{ url, title: 'Preisbericht', snippet }] };
   const makeCost = () => [{ tokens: 100, request: {} }];
   const { api, calls } = claude({
-    run: opts => opts.prompt.includes('Belegte WebFetch-Auszüge')
+    run: opts => opts.prompt.includes('Belegte Werkzeugauszüge')
       ? { toolUses: [], sourceUrls: [], cost: makeCost() }
-      : { toolUses: ['WebFetch'], sourceUrls: [url], fetchedTexts: new Map([[url, 'Preise. ' + snippet]]), cost: makeCost() },
+      : { toolUses: ['WebFetch'], sourceUrls: [url], sourceTexts: new Map([[url, 'Preise. ' + snippet]]), cost: makeCost() },
   }, () => verdict);
   const s = session();
   await api.checkClaim(s, 'c1');
@@ -102,14 +102,14 @@ test('Abo-Checks can reuse a verbatim WebFetch excerpt within the same conversat
   assert.equal(cached.result.sources[0].snippet, snippet);
   assert.equal(cached.cost[0].request.sourceCacheHits, 1);
   assert.equal(calls[0].system, calls[1].system);
-  assert.match(calls[1].prompt, /Belegte WebFetch-Auszüge/);
+  assert.match(calls[1].prompt, /Belegte Werkzeugauszüge/);
   assert.equal(calls.length, 2);
 
   await api.checkClaim(session('different-episode'), 'c1');
-  assert.doesNotMatch(calls.at(-1).prompt, /Belegte WebFetch-Auszüge/);
+  assert.doesNotMatch(calls.at(-1).prompt, /Belegte Werkzeugauszüge/);
   s.claims[1].userNote = 'Bitte erneut prüfen.';
   await api.checkClaim(s, 'c2');
-  assert.doesNotMatch(calls.at(-1).prompt, /Belegte WebFetch-Auszüge/);
+  assert.doesNotMatch(calls.at(-1).prompt, /Belegte Werkzeugauszüge/);
 });
 
 test('a URL alone is insufficient to cache evidence, and an altered quote triggers fresh research', async () => {
@@ -118,24 +118,52 @@ test('a URL alone is insufficient to cache evidence, and an altered quote trigge
   const verdict = { verdict: 'true', confidence: 0.9, finding: 'Stimmt.', reasoning: 'Der Bericht belegt die Zahl.', sources: [{ url, title: 'Preisbericht', snippet }] };
   const { api, calls } = claude({
     run: opts => {
-      const offer = opts.prompt.includes('Belegte WebFetch-Auszüge');
+      const offer = opts.prompt.includes('Belegte Werkzeugauszüge');
       return {
         toolUses: offer ? [] : ['WebFetch'],
         sourceUrls: offer ? [] : [url],
-        fetchedTexts: calls.length > 1 && !offer ? new Map([[url, snippet]]) : undefined,
+        sourceTexts: calls.length > 1 && !offer ? new Map([[url, snippet]]) : undefined,
         cost: [{ tokens: 100, request: {} }],
       };
     },
-  }, opts => opts.prompt.includes('Belegte WebFetch-Auszüge')
+  }, opts => opts.prompt.includes('Belegte Werkzeugauszüge')
     ? { ...verdict, sources: [{ ...verdict.sources[0], snippet: snippet.replace('3', '8') }] }
     : verdict);
   const s = session();
   await api.checkClaim(s, 'c1');
   await api.checkClaim(s, 'c2');
-  assert.doesNotMatch(calls[1].prompt, /Belegte WebFetch-Auszüge/);
+  assert.doesNotMatch(calls[1].prompt, /Belegte Werkzeugauszüge/);
   const { result, cost } = await api.checkClaim(s, 'c2');
-  assert.match(calls[2].prompt, /Belegte WebFetch-Auszüge/);
-  assert.doesNotMatch(calls[3].prompt, /Belegte WebFetch-Auszüge/);
+  assert.match(calls[2].prompt, /Belegte Werkzeugauszüge/);
+  assert.doesNotMatch(calls[3].prompt, /Belegte Werkzeugauszüge/);
   assert.equal(result.sources[0].snippet, snippet);
   assert.equal(cost.reduce((n, part) => n + part.tokens, 0), 200);
+});
+
+test('a nearby related claim can reuse original search text without sharing it with unrelated claims in a batch', async () => {
+  const url = 'https://quelle.test/preise';
+  const snippet = 'Die Lebensmittelpreise stiegen im November um 3 Prozent.';
+  const verdict = { verdict: 'true', confidence: 0.9, finding: 'Stimmt.', reasoning: 'Der Bericht belegt die Zahl.', sources: [{ url, title: 'Preisbericht', snippet }] };
+  const { api, calls } = claude({
+    run: opts => opts.prompt.includes('Belegte Werkzeugauszüge')
+      ? { toolUses: [], sourceUrls: [] }
+      : { toolUses: ['WebSearch'], sourceUrls: [url], sourceTexts: new Map([[url, snippet]]) },
+  }, opts => {
+    if (opts.prompt.includes('ID: c3')) return { results: ['c2', 'c3'].map(claimId => ({ ...verdict, claimId })) };
+    if (opts.prompt.includes('Aussage: Die Inflation')) return { ...verdict, sources: [{ ...verdict.sources[0], snippet: 'Preise lagen höher.' }] };
+    return verdict;
+  });
+
+  const s = session();
+  s.claims[1].researchGroup = 'Verbraucherpreise';
+  s.claims.push({ ...s.claims[1], id: 'c3', start: 200 });
+  await api.checkClaim(s, 'c1');
+  const { result } = await api.checkClaim(s, 'c2');
+  assert.match(calls[1].prompt, /Belegte Werkzeugauszüge/);
+  assert.equal(result.sources[0].snippet, snippet, 'the original tool text is used, not the paraphrase');
+
+  const batch = await api.checkClaims(s, ['c2', 'c3']);
+  assert.match(calls[2].prompt, /"ids":\["c2"\]/);
+  assert.doesNotMatch(calls[3].prompt, /Belegte Werkzeugauszüge/);
+  assert.equal(batch.results.size, 2);
 });

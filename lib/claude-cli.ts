@@ -46,7 +46,7 @@ export interface CliRun {
   /** Namen erfolgreich zurückgekehrter Werkzeuge (z. B. WebSearch, WebFetch) */
   toolUses: string[];
   sourceUrls: string[];
-  fetchedTexts: Map<string, string>;
+  sourceTexts: Map<string, string>;
   cost: Spend[];
 }
 
@@ -111,6 +111,21 @@ function collectSearchUrls(value: unknown, urls: Set<string>) {
   }
 }
 
+/** Nur strukturierte Suchtreffer verknüpfen einen Belegtext eindeutig mit einer URL. */
+function collectSearchTexts(value: unknown, texts: Map<string, string>) {
+  if (typeof value === "string" && /^[\s]*[\[{]/.test(value)) {
+    try { collectSearchTexts(JSON.parse(value), texts); } catch {}
+  } else if (value && typeof value === "object") {
+    const row = value as Record<string, unknown>;
+    const excerpt = row.snippet ?? row.description;
+    if (typeof row.url === "string" && typeof excerpt === "string") {
+      if (!texts.has(row.url)) texts.set(row.url, excerpt.slice(0, 12_000));
+    } else {
+      for (const item of Object.values(row)) collectSearchTexts(item, texts);
+    }
+  }
+}
+
 function toolText(value: unknown): string {
   if (typeof value === "string") return value;
   if (!Array.isArray(value)) return "";
@@ -153,7 +168,7 @@ export function runClaudeCli(opts: {
     const toolUses: string[] = [];
     const pendingTools = new Map<string, { name: string; url?: string }>();
     const sourceUrls = new Set<string>();
-    const fetchedTexts = new Map<string, string>();
+    const sourceTexts = new Map<string, string>();
     let result: Record<string, unknown> | null = null;
     let failure: string | null = null;
     let done = false;
@@ -217,23 +232,25 @@ export function runClaudeCli(opts: {
           const tool = pendingTools.get(b.tool_use_id);
           if (b.type !== "tool_result" || !tool) continue;
           if (!b.is_error) {
+            const meta = content.filter(block => block.type === "tool_result").length === 1 ? ev.tool_use_result : undefined;
             toolUses.push(tool.name);
             if (tool.name === "WebFetch") {
               if (tool.url) sourceUrls.add(tool.url);
               // tool_use_result ist Metadatum des ganzen Events. Nur einem einzelnen
               // Ergebnis zuordnen, damit parallele Abrufe keine Belegtexte vertauschen.
-              const meta = content.filter(block => block.type === "tool_result").length === 1
-                ? ev.tool_use_result as { url?: string; result?: string } | undefined : undefined;
-              const finalUrl = meta?.url;
+              const fetch = meta as { url?: string; result?: string } | undefined;
+              const finalUrl = fetch?.url;
               if (finalUrl) sourceUrls.add(finalUrl);
-              const excerpt = (toolText(b.content) || toolText(meta?.result)).slice(0, 12_000);
+              const excerpt = (toolText(b.content) || toolText(fetch?.result)).slice(0, 12_000);
               if (excerpt) for (const url of new Set([tool.url, finalUrl])) {
-                if (url) fetchedTexts.set(url, excerpt);
+                if (url) sourceTexts.set(url, excerpt);
               }
             }
             if (tool.name === "WebSearch") {
-              collectSearchUrls(ev.tool_use_result, sourceUrls);
+              collectSearchUrls(meta, sourceUrls);
               collectSearchUrls(b.content, sourceUrls);
+              collectSearchTexts(meta, sourceTexts);
+              collectSearchTexts(b.content, sourceTexts);
             }
           }
           pendingTools.delete(b.tool_use_id);
@@ -263,7 +280,7 @@ export function runClaudeCli(opts: {
         const msg = typeof r.result === "string" && r.result ? r.result : String(r.subtype ?? "Fehler");
         return finish(new CliError(`Claude-Abo: ${msg.slice(0, 300)}`, cost));
       }
-      finish(null, { text: typeof r.result === "string" ? r.result : "", structured: r.structured_output, toolUses, sourceUrls: [...sourceUrls], fetchedTexts, cost });
+      finish(null, { text: typeof r.result === "string" ? r.result : "", structured: r.structured_output, toolUses, sourceUrls: [...sourceUrls], sourceTexts, cost });
     });
 
     child.stdin.end(opts.prompt);

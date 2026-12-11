@@ -1365,7 +1365,10 @@ test('subscription stream collects URLs only from successful WebSearch and WebFe
     { type: 'tool_use', id: 'c', name: 'WebFetch', input: { url: 'https://quelle.test/fehler' } },
   ] } });
   send({ type: 'user', message: { content: [
-    { type: 'tool_result', tool_use_id: 'a', content: '[Treffer](https://quelle.test/suche)' },
+    { type: 'tool_result', tool_use_id: 'a', content: [
+      { type: 'text', text: '[Treffer](https://quelle.test/suche)' },
+      { type: 'text', text: JSON.stringify([{ url: 'https://quelle.test/suche', snippet: 'Eindeutiger Beleg aus dem Suchtreffer.' }]) },
+    ] },
     { type: 'tool_result', tool_use_id: 'b', content: [{ type: 'text', text: 'Beleg aus dem Seitenabruf.' }] },
     { type: 'tool_result', tool_use_id: 'c', is_error: true, content: 'Fehlertext' },
   ] } });
@@ -1378,5 +1381,8 @@ test('subscription stream collects URLs only from successful WebSearch and WebFe
   assert.equal(run.cost[0].tokens, 121000);
   assert.equal(run.cost[0].request.observedMaxPromptTokens, 85000);
   assert.deepEqual(Array.from(run.sourceUrls), ['https://quelle.test/suche', 'https://quelle.test/abruf']);
-  assert.deepEqual(Array.from(run.fetchedTexts, entry => Array.from(entry)), [['https://quelle.test/abruf', 'Beleg aus dem Seitenabruf.']]);
+  assert.deepEqual(Array.from(run.sourceTexts, entry => Array.from(entry)), [
+    ['https://quelle.test/suche', 'Eindeutiger Beleg aus dem Suchtreffer.'],
+    ['https://quelle.test/abruf', 'Beleg aus dem Seitenabruf.'],
+  ]);
 });
