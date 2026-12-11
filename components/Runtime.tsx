@@ -241,92 +241,28 @@ function SyncControl({ s }: { s: Snapshot }) {
 
 function LiveCapture({ s }: { s: Snapshot }) {
   const notify = useStore((x) => x.notify);
-  const [rec, setRec] = useState<MediaRecorder | null>(null);
-  const [since, setSince] = useState(0);
-  const [, tick] = useState(0);
-  const chain = useRef(Promise.resolve());
   const id = s.session.id;
   const noTabAudio = useNoTabAudio();
   const recorder = useRecorder(id);
-
-  useEffect(() => {
-    if (!rec) return;
-    const t = setInterval(() => tick((n) => n + 1), 1000);
-    return () => clearInterval(t);
-  }, [rec]);
-
-  async function start() {
-    let stream: MediaStream;
-    try {
-      stream = await navigator.mediaDevices.getDisplayMedia({
-        video: true,
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-        // Chrome: Tab-Audio bzw. Systemaudio anbieten
-        systemAudio: "include",
-        selfBrowserSurface: "exclude",
-      } as DisplayMediaStreamOptions);
-    } catch {
-      return; // abgebrochen
-    }
-    const audio = stream.getAudioTracks();
-    stream.getVideoTracks().forEach((t) => t.stop());
-    if (!audio.length) {
-      notify("Es wurde kein Ton geteilt. Bitte beim Teilen einen Tab wählen und „Tab-Audio teilen“ einschalten.");
-      return;
-    }
-    const res = await fetch(`/api/sessions/${id}/live`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "start" }) });
-    if (!res.ok) {
-      audio.forEach((t) => t.stop());
-      notify(`Start fehlgeschlagen: ${(await res.json().catch(() => ({}))).error ?? res.status}`);
-      return;
-    }
-    const mr = new MediaRecorder(new MediaStream(audio), { mimeType: "audio/webm;codecs=opus", audioBitsPerSecond: 64000 });
-    mr.ondataavailable = (e) => {
-      if (!e.data.size) return;
-      const blob = e.data;
-      chain.current = chain.current.then(() =>
-        fetch(`/api/sessions/${id}/audio`, { method: "POST", body: blob }).then(
-          () => {},
-          () => {},
-        ),
-      );
-    };
-    mr.onstop = () => {
-      audio.forEach((t) => t.stop());
-      chain.current = chain.current.then(() =>
-        fetch(`/api/sessions/${id}/live`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "stop" }) }).then(() => {}),
-      );
-      setRec(null);
-    };
-    audio[0].onended = () => mr.state !== "inactive" && mr.stop();
-    mr.start(1000);
-    setSince(Date.now());
-    setRec(mr);
-  }
-
-  // Seite verlassen = Aufnahme beenden
-  useEffect(() => () => rec?.state === "recording" ? rec.stop() : undefined, [rec]);
 
   const done = s.session.status === "done";
   const end = async () => {
     await fetch(`/api/sessions/${id}/live`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "end" }) });
   };
   // Kompakt in der Werkzeugleiste: Hauptknopf mit fester Mindestbreite, Hinweis-Symbol nur bei Bedarf, Tab-Steuerung nur mit Erweiterung, Beenden.
-  const windowRec = !!recorder?.recording;
-  const recording = windowRec || !!rec;
-  const recSince = windowRec ? recorder!.since : since;
+  const recording = !!recorder?.recording;
   const main = "btn h-7 min-w-[7.5rem] shrink-0 px-2.5 text-xs tabular-nums";
   const note = recorder?.error ? { icon: <AlertTriangle size={14} className="text-bad" />, text: recorder.error }
-    : recorder?.offline ? { icon: <AlertTriangle size={14} className="text-warn" />, text: `Verbindung zur App unterbrochen – das Fenster puffert (${recorder.buffered} s)` }
-    : windowRec && recorder!.buffered > 3 ? { icon: <Loader2 size={14} className="animate-spin text-ink-3" />, text: `Puffer wird nachgeschickt (${recorder!.buffered} s)` }
+    : recorder?.offline ? { icon: <AlertTriangle size={14} className="text-warn" />, text: `Verbindung zur App unterbrochen – das Fenster puffert (${recorder.buffered} Pakete)` }
+    : recording && recorder.buffered > 3 ? { icon: <Loader2 size={14} className="animate-spin text-ink-3" />, text: `Puffer wird nachgeschickt (${recorder.buffered} Pakete)` }
     : recorder && !recorder.recording ? { icon: <ExternalLink size={13} className="text-accent" />, text: "Aufnahmefenster offen – dort den Tab wählen. Klick holt es nach vorn." }
     : null;
   return (
     <div className="flex shrink-0 items-center gap-1.5">
       {recording ? (
-        <button onClick={() => windowRec ? stopRecorder(id) : rec?.stop()} className={`${main} btn-danger`} title="Aufnahme stoppen und auswerten">
+        <button onClick={() => stopRecorder(id)} className={`${main} btn-danger`} title="Aufnahme stoppen und auswerten">
           <span className="size-2 animate-pulse rounded-full bg-white" />
-          <span className="hidden 2xl:inline">Aufnahme</span> {fmtTime((Date.now() - recSince) / 1000)} <Square size={11} fill="currentColor" />
+          <span className="hidden 2xl:inline">Aufnahme</span> {fmtTime((Date.now() - recorder.since) / 1000)} <Square size={11} fill="currentColor" />
         </button>
       ) : noTabAudio ? (
         <span role="note" className={`${main} cursor-default bg-warn/12 text-ink shadow-none`} title="Safari kann beim Teilen keinen Ton mitschicken – bitte diese Seite in Chrome oder Edge öffnen.">
@@ -336,7 +272,7 @@ function LiveCapture({ s }: { s: Snapshot }) {
         <button
           onClick={() => {
             // Eigenes Fenster: Chromes Freigabe-Hinweis sitzt dort, und die Aufnahme übersteht ein Neuladen der App.
-            if (!openRecorder(id)) void start();
+            if (!openRecorder(id)) notify("Bitte Pop-ups für die App erlauben und erneut auf Mithören klicken.");
           }}
           className={`${main} btn-primary`}
           title={`${s.segments.length ? "Weiter mithören. " : ""}Öffnet ein kleines Aufnahmefenster. Dort den Tab mit dem Podcast wählen und „Tab-Audio teilen“ eingeschaltet lassen.`}

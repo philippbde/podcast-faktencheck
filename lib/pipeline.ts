@@ -2,9 +2,10 @@ import { subscriptionActivity } from "./subscription-activity";
 import { analyzeSpeakers, analyzeChunk, assessTopic, checkClaim, checkClaims, friendlyError, researchContext, reviewOutline, writeOverview, type Analysis, type Review, type Spend } from "./claude";
 import { applyAndPublish, claudeCostOf, getSnapshot, recordClaudeCall, recordUsage, savedTranscript, saveTranscript, saveStructure, type UsageRow } from "./db";
 import { withCause, type CallRefs } from "./analytics";
-import { listenerCount, publish } from "./bus";
-import { bootedAt, statsOf, traceAnalysis, traceAudio, traceCall } from "./debugstats";
-import { DEEPGRAM_USD_PER_MIN, DeepgramLive, transcribeFile, transcribeUrl, type RawSegment } from "./deepgram";
+import { listenerCount, publish, publishResync } from "./bus";
+import { bootedAt, statsOf, traceAnalysis, traceCall } from "./debugstats";
+import { DEEPGRAM_USD_PER_MIN, transcribeFile, transcribeUrl, type RawSegment } from "./deepgram";
+import { liveRun, saveLiveBatch, type LiveBatch } from "./live-ingest";
 import { downloadEpisode, episodeFile } from "./episodefile";
 import { stricter } from "./checklevels";
 import { claudeReady, getSettings } from "./settings";
@@ -26,8 +27,6 @@ interface Runner {
   gate: number;
   busy: boolean;
   ended: boolean;
-  live?: DeepgramLive;
-  stoppingLive?: DeepgramLive;
   lastAnalysis: number;
   /** Live: nach einem Gliederungsfehler erst ab diesem Zeitpunkt erneut versuchen */
   retryAt?: number;
@@ -40,12 +39,12 @@ interface Runner {
   analyzingSince?: number;
   /** Läuft gerade ein Kontrolldurchgang? (Für die Fortschrittsanzeige) */
   reviewingSince?: number;
-  lastAudioAt?: number;
+  lastLiveAt?: number;
   timer?: ReturnType<typeof setInterval>;
 }
 
 const g = globalThis as unknown as { __runners?: Map<string, Runner>; __checkQ?: CheckQueue; __prevChecks?: Map<string, Extract<Op, { type: "set_check" }>>; __checkJobs?: Map<string, { sid: string; startedAt: number; controller: AbortController; group?: string }> };
-const runners = (g.__runners ??= new Map());
+const runners = (g.__runners ??= new Map<string, Runner>());
 const failedRunners: Map<string, Runner> = ((g as typeof g & { __failedRunners?: Map<string, Runner> }).__failedRunners ??= new Map());
 
 export function runnerOf(id: string) {
@@ -133,9 +132,9 @@ export function undoThrottle(sid: string): number {
   return backlogFor(sid, getSettings().autoCheckThreshold);
 }
 
-function addDeepgramCost(sid: string, minutes: number, kind: "prerecorded" | "streaming") {
-  const usd = minutes * DEEPGRAM_USD_PER_MIN[kind];
-  recordUsage(sid, [{ purpose: "Transkription", service: "Deepgram", model: kind === "streaming" ? "Nova-3 live" : "Nova-3 Datei", quantity: minutes, unit: "Minuten", usd }]);
+function addFileTranscriptionCost(sid: string, minutes: number) {
+  const usd = minutes * DEEPGRAM_USD_PER_MIN.prerecorded;
+  recordUsage(sid, [{ purpose: "Transkription", service: "Deepgram", model: "Nova-3 Datei", quantity: minutes, unit: "Minuten", usd }]);
   bumpCost(sid, usd);
 }
 
@@ -604,7 +603,11 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[], refine = fals
   for (const c of an.claims) {
     const aspectId = resolveAspect(c.aspect);
     if (!aspectId) continue;
-    const seg = segs.find((x) => x.id === c.segment_id) ?? s.segments.find((x) => x.id === c.segment_id);
+    const segmentId = c.segment_id;
+    const related = s.segments.filter((x) => x.id === segmentId || x.id.startsWith(`${segmentId}~`));
+    const quote = c.quote?.trim();
+    const matching = quote ? related.filter((x) => x.text.includes(quote)) : [];
+    const seg = matching.length === 1 ? matching[0] : related[0] ?? segs.find((x) => x.id === segmentId);
     if (!seg || !c.text.trim()) continue;
     const key = claimKey(seg.id, c.text);
     const duplicate = existing.get(key);
@@ -718,7 +721,7 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[], refine = fals
   return aspectRefs;
 }
 
-function applySpeakerAnalysis(sid: string, an: Pick<Analysis, "speaker_names" | "speaker_matches" | "segment_kinds">) {
+function applySpeakerAnalysis(sid: string, an: Pick<Analysis, "speaker_names" | "speaker_matches" | "segment_kinds">, requested = false) {
   const s = getSnapshot(sid)!;
   for (const item of an.segment_kinds ?? []) {
     if (s.segments.some((x) => x.id === item.segment_id)) emit(sid, { type: "segment_kind", id: item.segment_id, kind: item.kind, quoted: item.quoted ?? undefined });
@@ -727,9 +730,15 @@ function applySpeakerAnalysis(sid: string, an: Pick<Analysis, "speaker_names" | 
   for (const n of an.speaker_names) {
     if (n.speaker_id.endsWith("_sp-1")) continue;
     const sp = fresh.speakers.find((x) => x.id === n.speaker_id);
-    if (sp && !sp.name && n.name.trim()) emit(sid, { type: "rename_speaker", id: sp.id, name: n.name.trim() });
+    const name = n.name.trim();
+    const alreadyNamed = s.session.source === "live" && !requested && fresh.speakers.some((other) =>
+      other.id !== n.speaker_id && other.name?.toLowerCase() === name.toLowerCase() &&
+      speakerRun(sid, other.id) !== speakerRun(sid, n.speaker_id));
+    if (sp && !sp.name && name && !alreadyNamed) emit(sid, { type: "rename_speaker", id: sp.id, name });
   }
-  // Apply contextual matches automatically, preserving the raw voice for undo.
+  // Live-Verbindungen werden automatisch nur anhand des belegten Transkript-Überlapps zugeordnet.
+  if (s.session.source === "live" && !requested) return;
+  // Kontextuelle Treffer aus der ausdrücklich angeforderten Sprecherprüfung.
   for (const m of an.speaker_matches) {
     if (m.speaker_id.endsWith("_sp-1") || m.same_as.endsWith("_sp-1")) continue;
     const current = getSnapshot(sid)!; // user corrections during analysis take precedence
@@ -775,7 +784,7 @@ export async function reassignSpeakers(sid: string) {
   try {
     const result = await analyzeSpeakers(s);
     addClaudeCost(sid, "Sprecherzuordnung", result.cost, { startedAt: t0 });
-    if (getSnapshot(sid)) applySpeakerAnalysis(sid, result.analysis);
+    if (getSnapshot(sid)) applySpeakerAnalysis(sid, result.analysis, true);
   } catch (e) {
     addClaudeCost(sid, "Sprecherzuordnung", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e });
     throw e;
@@ -784,7 +793,6 @@ export async function reassignSpeakers(sid: string) {
 
 async function finish(r: Runner) {
   if (!runners.has(r.sessionId)) return;
-  clearInterval(r.timer);
   const s = getSnapshot(r.sessionId);
   if (!s) return;
   if (s.topics.length) {
@@ -796,7 +804,8 @@ async function finish(r: Runner) {
       console.error("[pipeline] Abschluss fehlgeschlagen", e);
     }
   }
-  if (r.controller.signal.aborted) return;
+  if (r.controller.signal.aborted || !r.ended || r.backlog.length) return;
+  clearInterval(r.timer);
   releaseChecks(r.sessionId);
   meta(r.sessionId, { status: "done", progress: "" });
   if (runners.get(r.sessionId) === r) runners.delete(r.sessionId);
@@ -813,7 +822,6 @@ function fail(sid: string, e: unknown) {
     failedRunners.set(sid, r);
     r.controller.abort();
     clearInterval(r.timer);
-    r.live?.cancel();
     runners.delete(sid);
   }
   emit(sid, { type: "session_meta", patch: { status: "error", progress: msg }, error: msg });
@@ -859,7 +867,7 @@ export async function startEpisode(sid: string, resume = false) {
       }
       const result = file ? await transcribeFile(file.path, file.type, r.controller.signal) : await transcribeUrl(s.session.audioUrl, r.controller.signal);
       r.controller.signal.throwIfAborted();
-      addDeepgramCost(sid, result.duration / 60, "prerecorded");
+      addFileTranscriptionCost(sid, result.duration / 60);
       segments = result.segments;
       if (!segments.length) throw new Error("Im Audio wurde keine Sprache erkannt.");
       saveTranscript(sid, segments);
@@ -944,81 +952,66 @@ export function retrySession(sid: string, playhead = 0) {
 
 // ---------------------------------------------------------------- Live
 
-export function startLive(sid: string) {
-  const old = runners.get(sid);
-  // Ein neuer MediaRecorder beginnt einen neuen WebM-Stream. Auch eine noch offene
-  // Deepgram-Verbindung darf dafür nicht weiterverwendet werden.
-  if (old?.live && !old.live.closed) {
-    if (old.stoppingLive !== old.live) addDeepgramCost(sid, (Date.now() - old.live.startedAt) / 60_000, "streaming");
-    old.live.cancel(true);
-  }
-  const r = old ?? makeRunner(sid);
-  r.stoppingLive = undefined;
-  r.ended = false;
-  let offset = 0;
-  const s = getSnapshot(sid)!;
-  if (!old) {
-    // Nach einem Server-Neustart auch schon gespeicherte, noch ungegliederte Sätze nachholen.
-    r.backlog = s.segments.filter(seg => seg.end > (s.session.analyzedUntil ?? 0));
-    r.shown = new Set(s.segments.map(seg => seg.id));
-  }
-  if (s.segments.length) offset = Math.max(...s.segments.map((x) => x.end)) + 1;
-  // Deepgram zählt Stimmen in jeder Live-Verbindung neu ab 0. Damit Stimme 0 nach „Weiter mithören“
-  // nicht dem alten Sprecher A zugeschlagen wird, bekommt jede weitere Verbindung ein eigenes Kürzel.
-  const run = s.segments.length ? Date.now().toString(36).slice(-5) : "";
-  r.live = new DeepgramLive(
-    (raw) => {
-      if (r.controller.signal.aborted) return;
-      const segs = toSegments(sid, raw.map((x) => ({ ...x, start: x.start + offset, end: x.end + offset })), run);
-      // Live: Text sofort zeigen, die Gliederung folgt im nächsten Analysefenster.
-      for (const seg of segs) {
-        r.shown.add(seg.id);
-        emit(sid, { type: "add_segment", segment: seg });
-      }
-      r.backlog.push(...segs);
-      void pump(r);
-    },
-    (msg) => { if (!r.controller.signal.aborted) fail(sid, new Error(msg)); },
-    (text, sp) => {
-      if (r.controller.signal.aborted) return;
-      // Vorläufige Sprecher-IDs können noch wechseln: keine dauerhaften Stimmen dafür anlegen.
-      const id = sp === null ? null : run ? `${sid}_${run}_sp${sp}` : `${sid}_sp${sp}`;
-      const snap = getSnapshot(sid);
-      // Auch zusammengelegte Stimmen sind bekannt; applyOp löst sie auf die Person auf.
-      const known = id && (snap?.speakers.some((x) => x.id === id) || !!snap?.speakerAliases?.[id]);
-      publish(sid, { type: "interim", text, speakerId: known ? id : null });
-    },
-  );
+function liveRunner(sid: string) {
+  const current = runners.get(sid);
+  if (current) return current;
+  const snapshot = getSnapshot(sid)!;
+  const r = makeRunner(sid);
+  r.backlog = snapshot.segments.filter((seg) => seg.end > (snapshot.session.analyzedUntil ?? 0));
+  r.shown = new Set(snapshot.segments.map((seg) => seg.id));
   meta(sid, { status: "running", progress: "Höre zu …" });
   return r;
 }
 
-export function pushLiveAudio(sid: string, chunk: ArrayBuffer) {
-  const r = runners.get(sid);
-  if (!r?.live || r.live.closed) throw new Error("Keine aktive Aufnahme");
-  r.live.send(chunk);
-  r.lastAudioAt = Date.now();
-  traceAudio(sid, chunk.byteLength);
+export function receiveLiveBatch(sid: string, batch: LiveBatch) {
+  const result = saveLiveBatch(sid, batch);
+  const old = runners.get(sid);
+  // Eine wiederholte Abschlussbestätigung darf eine fertige Folge nicht wieder öffnen.
+  if (!old && result.closed && getSnapshot(sid)?.session.status === "done") return;
+  const r = liveRunner(sid);
+  if (old) {
+    r.backlog = r.backlog.flatMap((seg) => result.replaced.get(seg.id) ?? [seg]);
+    r.backlog.push(...result.appended);
+    if (r.refinement && !r.busy) r.refinement = r.refinement.flatMap((seg) => result.replaced.get(seg.id) ?? [seg]);
+    for (const parts of result.replaced.values()) for (const part of parts) r.shown.add(part.id);
+    for (const seg of result.appended) r.shown.add(seg.id);
+  }
+  if (result.replaced.size || batch.duration !== undefined) publishResync(sid);
+  else {
+    for (const speaker of result.speakers) publish(sid, { type: "add_speaker", speaker });
+    for (const segment of result.appended) publish(sid, { type: "add_segment", segment });
+  }
+  if (result.closed) stopLive(sid);
+  else {
+    r.ended = false;
+    r.lastLiveAt = Date.now();
+    void pump(r);
+  }
+}
+
+export function liveHeartbeat(sid: string, run: string, text: string, speaker: number | null) {
+  const state = liveRun(sid, run);
+  if (state?.closed) return;
+  const r = liveRunner(sid);
+  r.ended = false;
+  r.lastLiveAt = Date.now();
+  const snapshot = getSnapshot(sid)!;
+  const pending = state?.pending ?? [];
+  const confirmed = pending.map((w) => w.punctuated_word ?? w.word).join(" ");
+  const pendingSpeakers = new Set(pending.map((w) => w.speaker ?? null));
+  if (text) pendingSpeakers.add(speaker);
+  const label = pendingSpeakers.size === 1 ? [...pendingSpeakers][0] : null;
+  const voice = label === null ? null : state?.mapped?.[label] ?? `${sid}_${run}_sp${label}`;
+  publish(sid, { type: "interim", text: [confirmed, text].filter(Boolean).join(" "), speakerId: voice && (snapshot.speakers.some((x) => x.id === voice) || snapshot.speakerAliases?.[voice]) ? voice : null });
 }
 
 export function stopLive(sid: string) {
-  const r = runners.get(sid);
-  if (!r) return;
-  const live = r.live;
-  if (live && r.stoppingLive === live) return;
-  r.stoppingLive = live;
-  if (live) {
-    const minutes = (Date.now() - live.startedAt) / 60_000;
-    addDeepgramCost(sid, minutes, "streaming");
-  }
+  const r = liveRunner(sid);
+  if (r.ended) return;
+  r.ended = true;
+  publish(sid, { type: "interim", text: "", speakerId: null });
   meta(sid, { progress: "Werte die letzten Sätze aus …" });
-  // Erst wenn Deepgram alles geliefert hat, den Rest analysieren und abschließen.
-  void (live?.finish() ?? Promise.resolve()).then(() => {
-    // Ein verspäteter Abschluss der alten Verbindung darf eine neue Aufnahme nicht beenden.
-    if (r.controller.signal.aborted || r.live !== live) return;
-    r.ended = true;
-    void pump(r);
-  });
+  void pump(r);
 }
 
 // ---------------------------------------------------------------- Faktencheck-Warteschlange
@@ -1288,7 +1281,6 @@ export function cancelSession(sid: string) {
   if (r) {
     r.controller.abort();
     clearInterval(r.timer);
-    r.live?.cancel();
     runners.delete(sid);
   }
 }
@@ -1361,7 +1353,7 @@ export function getActivity(): Activity {
       id: s.session.id,
       title: s.session.title,
       source: s.session.source,
-      listening: !!r.live && !r.live.closed && !!r.lastAudioAt && now - r.lastAudioAt < 5000,
+      listening: !r.ended && !!r.lastLiveAt && now - r.lastLiveAt < 5000,
       analyzingFor: r.analyzingSince ? Math.round((now - r.analyzingSince) / 1000) : null,
       waitingAudio: Math.round(waiting),
       ...(s.session.mode === "follow" ? { following: true, gliedertBis: s.session.analyzedUntil ?? 0 } : {}),
@@ -1743,11 +1735,8 @@ export function debugInfo(sid: string) {
           analyzingForMs: r.analyzingSince ? now - r.analyzingSince : null,
           lastAnalysisAgoMs: r.lastAnalysis ? now - r.lastAnalysis : null,
           retryInMs: r.retryAt && r.retryAt > now ? r.retryAt - now : null,
-          lastAudioAgoMs: r.lastAudioAt ? now - r.lastAudioAt : null,
-          deepgram: r.live ? deepgramInfo(r.live, now) : null,
         }
       : null,
-    audio: { chunks: st.audioChunks, bytes: st.audioBytes },
     ops: { total: st.ops, interims: st.interims, byType: st.opTypes },
     analyses: st.analyses.slice(-12),
     calls: st.calls.slice(-15),
@@ -1769,20 +1758,6 @@ export function debugInfo(sid: string) {
       throttleUsd: THROTTLE_CLAUDE_USD,
     },
     server: { uptimeMs: now - bootedAt, rssMb: Math.round(mem.rss / 1e6), heapMb: Math.round(mem.heapUsed / 1e6), sseClients: listenerCount(sid), node: process.version },
-  };
-}
-
-/** Verbindungen, die vor einem Hot-Reload entstanden sind, haben die Zähler noch nicht. */
-function deepgramInfo(live: DeepgramLive, now: number) {
-  const st = live.stats ?? { msgs: 0, finals: 0, interims: 0, utteranceEnds: 0, lastMsgAt: 0, sentChunks: 0, keepAlives: 0 };
-  return {
-    open: live.isOpen ?? !live.closed,
-    closed: live.closed,
-    queued: live.queued ?? 0,
-    pendingWords: live.pendingWords ?? 0,
-    uptimeMs: now - live.startedAt,
-    ...st,
-    lastMsgAgoMs: st.lastMsgAt ? now - st.lastMsgAt : null,
   };
 }
 

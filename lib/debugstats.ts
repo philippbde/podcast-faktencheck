@@ -24,8 +24,6 @@ export interface AnalysisTrace {
 }
 
 interface SessionStats {
-  audioChunks: number;
-  audioBytes: number;
   calls: CallTrace[];
   analyses: AnalysisTrace[];
   ops: number;
@@ -40,7 +38,7 @@ export const bootedAt = (g.__debugBoot ??= Date.now());
 export function statsOf(sid: string): SessionStats {
   let s = stats.get(sid);
   if (!s) {
-    s = { audioChunks: 0, audioBytes: 0, calls: [], analyses: [], ops: 0, opTypes: {}, interims: 0 };
+    s = { calls: [], analyses: [], ops: 0, opTypes: {}, interims: 0 };
     stats.set(sid, s);
   }
   return s;
@@ -57,12 +55,6 @@ export function traceCall(sid: string, c: CallTrace) {
 
 export function traceAnalysis(sid: string, a: AnalysisTrace) {
   push(statsOf(sid).analyses, a, 20);
-}
-
-export function traceAudio(sid: string, bytes: number) {
-  const s = statsOf(sid);
-  s.audioChunks++;
-  s.audioBytes += bytes;
 }
 
 export function traceOp(sid: string, type: string) {

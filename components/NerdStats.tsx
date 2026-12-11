@@ -17,7 +17,6 @@ import type { Snapshot } from "@/lib/types";
 const HISTORY = 60;
 
 interface Sample {
-  audioKbps: number;
   opsPerSec: number;
   lagSec: number;
   backlogSec: number;
@@ -42,7 +41,7 @@ function Panel({ s, close }: { s: Snapshot; close: () => void }) {
   const [err, setErr] = useState("");
   const [rtt, setRtt] = useState<number | null>(null);
   const [hist, setHist] = useState<Sample[]>([]);
-  const prev = useRef<{ at: number; bytes: number; ops: number } | null>(null);
+  const prev = useRef<{ at: number; ops: number } | null>(null);
   const playbackTime = useStore((x) => x.playbackTime);
   const connected = useStore((x) => x.connected);
   const rec = useRecorder(sid);
@@ -65,14 +64,13 @@ function Panel({ s, close }: { s: Snapshot; close: () => void }) {
         if (p) {
           const dt = Math.max(0.2, (info.now - p.at) / 1000);
           const sample: Sample = {
-            audioKbps: ((info.audio.bytes - p.bytes) * 8) / 1000 / dt,
             opsPerSec: (ops - p.ops) / dt,
             lagSec: lagOf(info, s, useStore.getState().playbackTime),
             backlogSec: info.runner?.backlogSec ?? 0,
           };
           setHist((h) => [...h.slice(-(HISTORY - 1)), sample]);
         }
-        prev.current = { at: info.now, bytes: info.audio.bytes, ops };
+        prev.current = { at: info.now, ops };
       } catch (e) {
         if (alive) setErr(e instanceof Error ? e.message : String(e));
       }
@@ -91,7 +89,6 @@ function Panel({ s, close }: { s: Snapshot; close: () => void }) {
   const verdicts = countVerdicts(s);
   const last = hist[hist.length - 1];
   const r = d?.runner;
-  const dg = r?.deepgram;
 
   return (
     <div
@@ -139,26 +136,7 @@ function Panel({ s, close }: { s: Snapshot; close: () => void }) {
               )
             }
           />
-          <Row k="Audio rein" v={d ? `${d.audio.chunks} Stücke · ${kb(d.audio.bytes)} · ${last ? last.audioKbps.toFixed(1) : "–"} kbit/s · letztes ${msAgo(r?.lastAudioAgoMs)}` : "–"} />
-          <Graph label="Audio" values={hist.map((h) => h.audioKbps)} unit=" kbit/s" color="#86efac" />
-          <Row
-            k="Deepgram-WS"
-            v={
-              dg ? (
-                <>
-                  <Dot ok={dg.open && !dg.closed} /> {dg.closed ? "geschlossen" : dg.open ? "offen" : "verbindet …"} · {dur(dg.uptimeMs)} · gesendet {dg.sentChunks} · Warteschlange {dg.queued}
-                </>
-              ) : (
-                "keine Live-Verbindung"
-              )
-            }
-          />
-          {dg && (
-            <Row
-              k="Deepgram-Antworten"
-              v={`${dg.msgs} Nachr. · ${dg.finals} final · ${dg.interims} vorläufig · ${dg.utteranceEnds} Satzenden · offene Wörter ${dg.pendingWords} · KeepAlive ${dg.keepAlives} · letzte ${msAgo(dg.lastMsgAgoMs)}`}
-            />
-          )}
+          <Row k="Deepgram im Aufnahmefenster" v={rec?.connected ? "verbunden" : "getrennt"} />
           <Sep />
         </>
       )}
