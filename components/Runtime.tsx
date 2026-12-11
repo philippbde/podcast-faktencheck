@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useStore } from "@/lib/store";
 import { levelOf, stricter } from "@/lib/checklevels";
 import { useCheckThreshold } from "./CheckLevel";
+import { StudioBand } from "./Studio";
 import { fmtTime } from "@/lib/tree";
 import type { Snapshot } from "@/lib/types";
 
@@ -14,8 +15,11 @@ export function SessionRuntime({ s }: { s: Snapshot }) {
   const hasAudio = !!(session.audioFile || session.audioUrl);
   if (session.source === "live" || !hasAudio) return null;
   return (
-    <div className="mx-auto flex max-w-[1600px] items-center gap-3 px-4 pb-2 sm:px-6">
-      <Player key={session.id} s={s} />
+    <div className="mx-auto max-w-[1600px] px-4 pb-2 sm:px-6">
+      <div className="flex items-center gap-3">
+        <Player key={session.id} s={s} />
+      </div>
+      <StudioBand s={s} />
     </div>
   );
 }

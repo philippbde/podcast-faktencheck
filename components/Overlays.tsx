@@ -12,6 +12,9 @@ import type { Snapshot } from "@/lib/types";
 import type { Bucket, LimitsReport } from "@/lib/limits";
 
 import { Disclosure } from "./ui/Disclosure";
+import { QuotaRings, useStudio, VoiceBlobs } from "./Studio";
+import { useVoicePreview } from "./VoiceSamples";
+import { voiceSamples } from "@/lib/voice-samples";
 
 type Tab = "activity" | "speakers" | "context";
 const TAB_LABEL: Record<Tab, string> = { activity: "Aktivität & Verbrauch", context: "Kontext zur Folge", speakers: "Sprecher" };
@@ -181,6 +184,7 @@ function SubscriptionStatus({ subscription }: { subscription: Activity["subscrip
   const { active, windows } = subscription;
   const stages = new Map<string, number>();
   for (const stage of active) stages.set(stage, (stages.get(stage) ?? 0) + 1);
+  const studio = useStudio();
   return (
     <section className="card mt-3 space-y-2.5 p-3 text-[13px]" aria-label="Claude-Abo">
       <div className="flex items-center gap-2 font-semibold">
@@ -188,7 +192,15 @@ function SubscriptionStatus({ subscription }: { subscription: Activity["subscrip
         {active.length ? `Claude-Abo · ${active.length} laufende ${active.length === 1 ? "Anfrage" : "Anfragen"}` : "Claude-Abo · keine laufende Anfrage"}
       </div>
       {stages.size > 0 && <p className="text-ink-2">{[...stages].map(([stage, count]) => count > 1 ? `${stageLabel(stage)} × ${count}` : stageLabel(stage)).join(" · ")}</p>}
-      {(["five_hour", "seven_day"] as const).map((kind) => {
+      {studio ? <QuotaRings rings={(["five_hour", "seven_day"] as const).map((kind) => {
+        const window = windows.find((entry) => entry.kind === kind);
+        return {
+          label: kind === "five_hour" ? "5 Stunden" : "Woche",
+          percent: window?.utilization != null ? Math.round(window.utilization * 100) : null,
+          blocked: window?.status === "rejected",
+          note: window ? `Reset ${quotaDate.format(window.resetsAt)}` : undefined,
+        };
+      })} /> : (["five_hour", "seven_day"] as const).map((kind) => {
         const window = windows.find((entry) => entry.kind === kind);
         const label = kind === "five_hour" ? "5 Stunden" : "Woche";
         const percent = window?.utilization != null ? Math.round(window.utilization * 100) : null;
@@ -734,6 +746,8 @@ function SpeakersView() {
   const [sel, setSel] = useState<string[]>([]);
   const [into, setInto] = useState<string>("");
   const [names, setNames] = useState<Record<string, string>>({});
+  const studio = useStudio();
+  const preview = useVoicePreview(s?.session);
   if (!s) return null;
   const sid = s.session.id;
   const selected = sel.filter((id) => s.speakers.some((sp) => sp.id === id));
@@ -799,6 +813,9 @@ function SpeakersView() {
       <p className="mt-1 text-[13px] text-ink-2">
         Nach dem Weiterhören ordnen wir neue Stimmen anhand des Gesprächskontexts automatisch zu. Jede Zuordnung lässt sich unten lösen. Namen eintragen (Enter speichert). Hat die Erkennung eine Person in mehrere Stimmen aufgeteilt, diese anhaken und zusammenlegen – auch neue Sätze werden dann richtig zugeordnet. Steht nur ein einzelner Absatz bei der falschen Person, im Transkript auf den Namen klicken.
       </p>
+      {studio && <VoiceBlobs speakers={s.speakers} samples={voiceSamples(s.segments)} active={preview.active} canPlay={preview.available}
+        play={preview.toggle} pick={(sp) => document.getElementById(`speaker-name-${sp.id}`)?.focus()} />}
+      {studio && preview.error && <p role="alert" className="mt-2 text-xs text-bad">Hörprobe nicht verfügbar.</p>}
       <ul className="mt-5 space-y-2">
         {s.speakers.map((sp) => {
           const st = stats(sp.id);
@@ -817,6 +834,7 @@ function SpeakersView() {
                 </button>
                 <span className="size-2.5 shrink-0 rounded-full" style={{ background: `var(--sp${sp.color % 4})` }} />
                 <input
+                  id={`speaker-name-${sp.id}`}
                   value={names[sp.id] ?? sp.name ?? ""}
                   placeholder={sp.label}
                   onChange={(e) => setNames((n) => ({ ...n, [sp.id]: e.target.value }))}
