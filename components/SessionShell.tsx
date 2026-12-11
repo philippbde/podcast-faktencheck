@@ -1,5 +1,6 @@
 "use client";
-import { BookOpen, ChevronLeft, Sparkles, Library, Loader2, MoreHorizontal, PanelRightClose, PanelRightOpen, RotateCcw, Text } from "lucide-react";
+import { BookOpen, ChevronLeft, Sparkles, Loader2, MoreHorizontal, PanelRightClose, PanelRightOpen, RotateCcw, Text } from "lucide-react";
+import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import type { Op, Snapshot } from "@/lib/types";
@@ -227,7 +228,7 @@ export function SessionShell({ sessionId, children }: { sessionId: string; child
         <div className="mx-auto flex min-h-[52px] max-w-[1600px] flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5 sm:px-6">
           <div className="flex min-w-0 flex-1 basis-0 items-center sm:basis-48 gap-1.5">
             <a href="/" className="tool -ml-1.5 shrink-0" title="Alle Folgen" aria-label="Alle Folgen">
-              <Library size={17} strokeWidth={1.75} />
+              <Image src="/logo.svg" alt="" width={24} height={24} />
             </a>
             {level.kind === "session" ? (
               <div className="min-w-0">
