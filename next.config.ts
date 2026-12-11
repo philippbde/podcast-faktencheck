@@ -13,6 +13,7 @@ function commit() {
 }
 
 const nextConfig: NextConfig = {
+  distDir: process.env.PODCAST_RUNTIME_DIST_DIR ?? ".next",
   devIndicators: false,
   env: { APP_COMMIT: commit() },
   experimental: {

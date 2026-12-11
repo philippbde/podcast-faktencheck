@@ -111,7 +111,7 @@ npm run typecheck
 npm run build
 ```
 
-GitHub Actions führt Tests, Build und Typprüfung bei Pushes und Pull Requests aus. Die Tests laufen mit dem eingebauten Node-Test-Runner. Der Build benötigt keine echten API-Schlüssel. Für den lokalen Produktionsbetrieb nach dem Build: `npm start -- --hostname 127.0.0.1`.
+GitHub Actions führt Tests, Build und Typprüfung bei Pushes und Pull Requests aus. Die Tests laufen mit dem eingebauten Node-Test-Runner. Der Build benötigt keine echten API-Schlüssel. Für den lokalen Produktionsbetrieb nach dem Build: `npm start -- --hostname 127.0.0.1`. Der laufende Server verwendet eine eigene Kopie des Builds. Sobald ein neuer Build fertig ist, übernimmt ihn der Server beim nächsten Start.
 
 Die App verwendet Next.js App Router, React, TypeScript, Tailwind CSS, Zustand und SQLite. Oberfläche und API-Routen liegen in `app/`, gemeinsame UI in `components/`, Verarbeitung und Speicherung in `lib/`, Regressionstests in `tests/`.
 

@@ -1,5 +1,6 @@
 "use client";
 import { AudioLines, BarChart3, BookOpen, Keyboard, Library, ListChecks, Monitor, PanelLeft, Search, Sparkles, X } from "lucide-react";
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -97,7 +98,10 @@ export function Sidebar({ status }: { status: SidebarStatus }) {
         <button className="tool" onClick={() => setOpen(true)} aria-label="Seitenleiste öffnen" aria-expanded={open}>
           <PanelLeft size={18} strokeWidth={1.75} />
         </button>
-        <span className="text-[13px] font-semibold">Faktencheck</span>
+        <span className="flex items-center gap-2 text-[13px] font-semibold">
+          <Image src="/logo.svg" alt="" width={24} height={24} />
+          Faktencheck
+        </span>
       </div>
       {open && (
         <div className="fixed inset-0 z-50 bg-black/25 md:hidden" onClick={() => setOpen(false)}>
@@ -158,9 +162,7 @@ function Panel({ status, onClose }: { status: SidebarStatus; onClose?: () => voi
       </div>
 
       <div className="flex items-center gap-2.5 px-4 pt-3 pb-2">
-        <span className="grid size-9 shrink-0 place-items-center rounded-full bg-accent text-white">
-          <Sparkles size={17} />
-        </span>
+        <Image src="/logo.svg" alt="" width={36} height={36} className="shrink-0" />
         <span className="min-w-0 leading-tight">
           <span className="block text-[14px] font-semibold">Faktencheck</span>
           <span className="block text-[12px] text-ink-3">Lokal auf diesem Mac</span>

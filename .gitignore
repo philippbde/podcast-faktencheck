@@ -1,5 +1,6 @@
 node_modules
 .next
+.next-run-*/
 data/*.db*
 .env*.local
 next-env.d.ts
