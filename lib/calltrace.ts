@@ -13,6 +13,11 @@ export interface RequestInfo {
   tools?: string[];
   systemChars?: number;
   promptChars?: number;
+  /** Quellenauszüge aus dem lokalen Cache und daraus tatsächlich zitierte URLs */
+  sourceCacheOffered?: number;
+  sourceCacheHits?: number;
+  /** Größter Eingabekontext einer gemeldeten CLI-Hauptrunde (inklusive Prompt-Cache). */
+  observedMaxPromptTokens?: number;
   /** Kurze Prüfsumme des Systemtexts (erkennt geänderte Prompts) */
   systemHash?: string;
   /** Dauer der Anfrage(n) in ms */

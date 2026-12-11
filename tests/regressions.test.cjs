@@ -1359,19 +1359,30 @@ test('subscription stream collects URLs only from successful WebSearch and WebFe
   }, { process: { env: {} } });
   const result = cli.runClaudeCli({ tools: ['WebSearch', 'WebFetch'], model: 'test', system: '', prompt: '', maxTurns: 7 });
   const send = ev => child.stdout.write(JSON.stringify(ev) + '\n');
-  send({ type: 'assistant', message: { content: [
+  send({ type: 'assistant', message: { usage: { input_tokens: 5000, cache_read_input_tokens: 80000 }, content: [
     { type: 'tool_use', id: 'a', name: 'WebSearch' },
     { type: 'tool_use', id: 'b', name: 'WebFetch', input: { url: 'https://quelle.test/abruf' } },
     { type: 'tool_use', id: 'c', name: 'WebFetch', input: { url: 'https://quelle.test/fehler' } },
   ] } });
   send({ type: 'user', message: { content: [
-    { type: 'tool_result', tool_use_id: 'a', content: '[Treffer](https://quelle.test/suche)' },
-    { type: 'tool_result', tool_use_id: 'b' },
-    { type: 'tool_result', tool_use_id: 'c', is_error: true },
+    { type: 'tool_result', tool_use_id: 'a', content: [
+      { type: 'text', text: '[Treffer](https://quelle.test/suche)' },
+      { type: 'text', text: JSON.stringify([{ url: 'https://quelle.test/suche', snippet: 'Eindeutiger Beleg aus dem Suchtreffer.' }]) },
+    ] },
+    { type: 'tool_result', tool_use_id: 'b', content: [{ type: 'text', text: 'Beleg aus dem Seitenabruf.' }] },
+    { type: 'tool_result', tool_use_id: 'c', is_error: true, content: 'Fehlertext' },
   ] } });
-  send({ type: 'result', subtype: 'success' });
+  send({ type: 'assistant', message: { usage: { input_tokens: 5000, cache_creation_input_tokens: 31000 } } });
+  send({ type: 'assistant', parent_tool_use_id: 'b', message: { usage: { input_tokens: 110000 } } });
+  send({ type: 'result', subtype: 'success', modelUsage: { test: { inputTokens: 10000, cacheReadInputTokens: 80000, cacheCreationInputTokens: 31000 } } });
   child.emit('close', 0);
   const run = await result;
   assert.equal(args[args.indexOf('--max-turns') + 1], '7');
+  assert.equal(run.cost[0].tokens, 121000);
+  assert.equal(run.cost[0].request.observedMaxPromptTokens, 85000);
   assert.deepEqual(Array.from(run.sourceUrls), ['https://quelle.test/suche', 'https://quelle.test/abruf']);
+  assert.deepEqual(Array.from(run.sourceTexts, entry => Array.from(entry)), [
+    ['https://quelle.test/suche', 'Eindeutiger Beleg aus dem Suchtreffer.'],
+    ['https://quelle.test/abruf', 'Beleg aus dem Seitenabruf.'],
+  ]);
 });
