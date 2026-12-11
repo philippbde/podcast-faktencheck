@@ -277,6 +277,17 @@ function General() {
             ))}
           </div>
         </div>
+        <Row title="Skin" description="Studio zeigt die Folge als Band, Stimmen als Kleckse und das Abo als Ringe.">
+          <Segmented
+            label="Skin"
+            value={a.skin}
+            onChange={(skin) => set({ skin })}
+            options={[
+              { value: "classic", label: "Klassisch" },
+              { value: "studio", label: "Studio" },
+            ]}
+          />
+        </Row>
         <Row title="Transkriptbreite" description="Wie breit die Transkriptspalte neben einer Folge wird.">
           <Segmented
             label="Transkriptbreite"

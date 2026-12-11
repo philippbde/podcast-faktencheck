@@ -12,6 +12,7 @@ export interface MediaState {
   duration: number | null;
   site?: string;
   title?: string;
+  url?: string;
 }
 
 export interface RecorderStatus {

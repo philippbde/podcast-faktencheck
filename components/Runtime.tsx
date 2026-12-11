@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useStore } from "@/lib/store";
 import { levelOf, stricter } from "@/lib/checklevels";
 import { useCheckThreshold } from "./CheckLevel";
+import { StudioBand, useStudio } from "./Studio";
 import { fmtTime } from "@/lib/tree";
 import type { Snapshot } from "@/lib/types";
 
@@ -14,8 +15,10 @@ export function SessionRuntime({ s }: { s: Snapshot }) {
   const hasAudio = !!(session.audioFile || session.audioUrl);
   if (session.source === "live" || !hasAudio) return null;
   return (
-    <div className="mx-auto flex max-w-[1600px] items-center gap-3 px-4 pb-2 sm:px-6">
-      <Player key={session.id} s={s} />
+    <div className="mx-auto max-w-[1600px] px-4 pb-2 sm:px-6">
+      <div className="flex items-center gap-3">
+        <Player key={session.id} s={s} />
+      </div>
     </div>
   );
 }
@@ -156,6 +159,7 @@ function Player({ s }: { s: Snapshot }) {
   const follow = s.session.mode === "follow";
   const offset = s.session.audioOffset ?? 0;
   const lastSent = useRef(-1);
+  const studio = useStudio();
 
   // Zeitsprünge aus Aussagen/Transkript an den Player geben (Transkriptzeit → Playerzeit)
   useEffect(() => {
@@ -181,8 +185,9 @@ function Player({ s }: { s: Snapshot }) {
   useEffect(() => report(true), [offset]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-2 sm:max-w-xl">
-      <audio ref={ref} src={s.session.audioFile ? `/api/sessions/${s.session.id}/media` : s.session.audioUrl!} controls preload="metadata" className="h-8 min-w-0 flex-1" onTimeUpdate={() => report()} onSeeking={() => report(true)} onEnded={() => report(true)} onLoadedMetadata={() => report(true)} />
+    <div className={`flex min-w-0 flex-1 items-center gap-2 ${studio ? "" : "sm:max-w-xl"}`}>
+      <audio ref={ref} src={s.session.audioFile ? `/api/sessions/${s.session.id}/media` : s.session.audioUrl!} controls={!studio} preload="metadata" className={studio ? "hidden" : "h-8 min-w-0 flex-1"} onTimeUpdate={() => report()} onSeeking={() => report(true)} onEnded={() => report(true)} onLoadedMetadata={() => report(true)} />
+      {studio && <StudioBand s={s} audio={ref} />}
       {s.session.source !== "demo" && (!s.session.audioFile || offset !== 0) && <SyncControl s={s} />}
       {follow && <span className="hidden shrink-0 text-[11px] font-medium text-accent sm:inline" title="Die Gliederung folgt der Wiedergabe">Beim Abspielen</span>}
     </div>

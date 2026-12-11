@@ -7,17 +7,20 @@
 export type Theme = "light" | "system" | "dark" | "black" | "warm";
 export type TranscriptWidth = "narrow" | "medium" | "wide";
 export type Motion = "system" | "reduced";
+/** Skin: „Klassisch“ (Listen und Balken) oder „Studio“ (illustriert aus echten Daten, components/Studio.tsx). */
+export type Skin = "classic" | "studio";
 export interface Appearance {
   theme: Theme;
   width: TranscriptWidth;
   motion: Motion;
+  skin: Skin;
 }
 
 export const APPEARANCE_KEY = "faktencheck.appearance";
-export const DEFAULT_APPEARANCE: Appearance = { theme: "system", width: "medium", motion: "system" };
+export const DEFAULT_APPEARANCE: Appearance = { theme: "system", width: "medium", motion: "system", skin: "classic" };
 
 /** Läuft im <head> vor dem ersten Bild. Muss ohne Importe auskommen. */
-export const appearanceScript = `(function(){try{var a=JSON.parse(localStorage.getItem(${JSON.stringify(APPEARANCE_KEY)})||"{}"),d=document.documentElement;if(a.theme&&a.theme!=="system")d.setAttribute("data-theme",a.theme);if(a.width==="narrow"||a.width==="wide")d.setAttribute("data-width",a.width);if(a.motion==="reduced")d.setAttribute("data-motion","reduced")}catch(e){}})()`;
+export const appearanceScript = `(function(){try{var a=JSON.parse(localStorage.getItem(${JSON.stringify(APPEARANCE_KEY)})||"{}"),d=document.documentElement;if(a.theme&&a.theme!=="system")d.setAttribute("data-theme",a.theme);if(a.width==="narrow"||a.width==="wide")d.setAttribute("data-width",a.width);if(a.motion==="reduced")d.setAttribute("data-motion","reduced");if(a.skin==="studio")d.setAttribute("data-skin","studio")}catch(e){}})()`;
 
 /** Gilt, solange der Browser das Speichern verweigert (gesperrt oder voll). */
 let unsaved: Appearance | null = null;
@@ -38,6 +41,7 @@ export function applyAppearance(a: Appearance) {
   set("data-theme", a.theme === "system" ? null : a.theme);
   set("data-width", a.width === "medium" ? null : a.width);
   set("data-motion", a.motion === "reduced" ? "reduced" : null);
+  set("data-skin", a.skin === "studio" ? "studio" : null);
 }
 
 export function saveAppearance(a: Appearance) {

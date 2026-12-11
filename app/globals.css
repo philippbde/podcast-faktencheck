@@ -496,3 +496,41 @@ html[data-motion="reduced"] :is(.unfold-enter, .unfold-popover, .quota-beat, .te
   .unfold-enter, .unfold-popover, .quota-beat, .text-revision { animation: none; }
   .unfold-grid, .quota-fill, .support-segment { transition: none; }
 }
+
+/* ---------------------------------------------------------------- Skin „Studio“ (components/Studio.tsx)
+   Notion-ruhig: Graustufen, Farbe nur für Einwände, wenig Höhe. */
+.studio-player { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; height: 32px; user-select: none; }
+.studio-btn { flex-shrink: 0; width: 28px; height: 28px; border-radius: 6px; display: grid; place-items: center; color: var(--ink); }
+.studio-btn:hover { background: var(--fill); }
+.studio-time { flex-shrink: 0; min-width: 34px; font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.studio-time.is-total { color: var(--ink-3); text-align: right; }
+.studio-track { position: relative; flex: 1; min-width: 0; height: 24px; cursor: pointer; touch-action: none; }
+.studio-track:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.studio-rail { position: absolute; left: 0; right: 0; top: 10px; height: 4px; border-radius: 2px; overflow: hidden; background: var(--fill); transition: top .12s, height .12s; }
+.studio-track:hover .studio-rail { top: 9px; height: 6px; }
+.studio-played { position: absolute; top: 0; bottom: 0; left: 0; background: var(--ink-3); }
+.studio-ad { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(45deg, transparent 0 2px, var(--line-strong) 2px 3px); }
+.studio-cut { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--bg); }
+.studio-zone { position: absolute; top: 0; bottom: 0; }
+.studio-mark { position: absolute; top: 9px; width: 6px; height: 6px; margin-left: -3px; border-radius: 50%; background: var(--bad); box-shadow: 0 0 0 2px var(--bg); }
+.studio-head { position: absolute; top: 6px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 2px var(--bg); pointer-events: none; opacity: 0; transition: opacity .12s; }
+.studio-track:hover .studio-head, .studio-track:focus-visible .studio-head { opacity: 1; }
+
+.studio-voices { margin-top: 14px; border-top: 1px solid var(--line); }
+.studio-voice { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--line); }
+.studio-voice-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 6px 4px; border-radius: 6px; text-align: left; }
+.studio-voice-main:hover { background: var(--fill); }
+.studio-mono { flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 9px; font-weight: 600; color: var(--ink-2); background: var(--fill); }
+.studio-vname { flex: 1; min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.studio-squiggle { flex-shrink: 0; width: 44px; height: 18px; color: var(--ink-3); }
+.studio-vmeta { flex-shrink: 0; width: 44px; text-align: right; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.studio-play { flex-shrink: 0; width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; color: var(--ink-2); }
+.studio-play:hover { background: var(--fill); color: var(--ink); }
+.studio-voice.is-on .studio-play { color: var(--ink); background: var(--fill); }
+.studio-voice.is-on .studio-squiggle { color: var(--ink); }
+
+.studio-rings { display: flex; flex-direction: column; gap: 6px; }
+.studio-ring { display: grid; grid-template-columns: 18px 1fr auto; align-items: center; column-gap: 8px; font-size: 13px; }
+.studio-ring svg { width: 18px; height: 18px; }
+.studio-ring b { font-weight: 500; font-variant-numeric: tabular-nums; }
+.studio-ring small { grid-column: 2 / -1; font-size: 11px; color: var(--ink-3); }

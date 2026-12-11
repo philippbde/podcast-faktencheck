@@ -16,7 +16,8 @@ test('deselecting the chosen merge target submits the target still displayed', a
   const state = { snap: snapshot, notify() {}, filter: { speakerId: null }, setFilter() {} };
   const mocks = {
     react: { ...require('react'), useState: () => [states.shift(), () => {}] },
-    './ui/Disclosure': {}, 'next/navigation': {}, '@/lib/tree': {}, '@/lib/analytics-labels': {}, '@/lib/store': { useStore: select => select(state) },
+    './ui/Disclosure': {}, 'next/navigation': {}, './Studio': { useStudio: () => false, VoiceBlobs() {}, QuotaRings() {} },
+    './VoiceSamples': { useVoicePreview: () => ({}) }, '@/lib/voice-samples': { voiceSamples: () => new Map() }, '@/lib/tree': {}, '@/lib/analytics-labels': {}, '@/lib/store': { useStore: select => select(state) },
   };
   const context = {
     exports: {}, require: name => mocks[name] ?? require(name),
