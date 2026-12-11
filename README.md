@@ -6,20 +6,23 @@ Podcast-Faktencheck läuft lokal. Deepgram transkribiert das Audio, Claude glied
 
 ## Live, Übersicht und Aufnahmefenster
 
-| Ansicht | Was sie zeigt und wofür sie da ist |
-| --- | --- |
-| **Live** | Beim Hören wachsen Transkript und Themenstruktur mit. Aussagen lassen sich im Gesprächskontext öffnen und prüfen. |
-| **Übersicht** | Fasst den analysierten Teil der Folge nach Themen zusammen. Die wichtigsten Aussagen, Prüfergebnisse und auffälligen Befunde lassen sich nachlesen. |
-| **Kleines Aufnahmefenster** | Wählt den Podcast-Tab aus und hält dessen Audiofreigabe. Es zeigt Aufnahmedauer und Status. Lass es beim Mithören offen. „Mithören beenden“ stoppt die Aufnahme. |
+### Live
 
-```mermaid
-flowchart LR
-    A["Podcast-Tab"] -->|"Tab-Audio teilen"| B["Kleines Aufnahmefenster"]
-    B --> C["Live · Transkript und Themen"]
-    C --> D["Übersicht · Kernaussagen und Prüfergebnisse"]
-```
+Der Live-Ticker zeigt das aktuelle Thema und die Aussagen zur gehörten Stelle. Daneben läuft das Transkript mit.
 
-![Demo-Folge mit Themen, Unterthemen, Prüfstatus und Transkript](docs/images/episode.png)
+![Live-Ansicht der Demo bei Minute 18 mit Aussagen, Prüfergebnissen und synchronisiertem Transkript](docs/images/live.png)
+
+### Übersicht
+
+Die Übersicht fasst die Folge nach Themen zusammen und zeigt die Verteilung der Prüfergebnisse.
+
+![Übersicht der Demo mit Zusammenfassung, Faktencheck-Bilanz und Themen](docs/images/uebersicht.png)
+
+### Kleines Aufnahmefenster
+
+Hier wählst du den Podcast-Tab und teilst dessen Audio. Lass das Fenster beim Mithören offen, damit die Audiofreigabe aktiv bleibt. Du kannst es klein neben den Podcast legen.
+
+![Kleines Aufnahmefenster vor der Tab-Auswahl mit der Schaltfläche „Tab wählen & mithören“](docs/images/aufnahmefenster.png)
 
 [PR #11](https://github.com/philippbde/podcast-faktencheck/pull/11) beschreibt das Konzept, wie ein offenes Aufnahmefenster künftig einen Serverneustart überbrücken und die App überlappende Passagen und Sprecher abgleichen kann.
 
@@ -52,15 +55,13 @@ npm run dev -- --hostname 127.0.0.1
 
 Bei einer leeren Datenbank wird eine Demo angelegt: die komplett vorbereitete RONZHEIMER.-Folge mit lokal gespeichertem Ton, Transkript, Themen und Prüfergebnissen. Sie startet im Mitlauf-Modus: Ton abspielen, dann erscheinen Transkript und Aussagen mit der Wiedergabe. Zum Anhören und Ansehen werden keine API-Zugänge benötigt; eigene Folgen benötigen die folgenden Zugänge.
 
-![Die Einstiegsanleitung führt durch Zugänge, Prüfumfang, die erste Folge und Ergebnisse](docs/images/onboarding.png)
-
 ## Zugänge einrichten
 
 In **Einstellungen** werden eingegebene Schlüssel vor dem Speichern getestet. Die App benötigt Deepgram für die Transkription und einen der beiden Claude-Zugänge:
 
 | Dienst | Einrichtung |
 | --- | --- |
-| **Deepgram** | API-Key mit verfügbarem Guthaben eintragen. Wird auch im Claude-Abo-Modus separat abgerechnet. |
+| **Deepgram** | API-Key mit verfügbarem Guthaben eintragen. Für Live-Aufnahmen braucht der Key mindestens die Projektrolle Member, um temporäre Tokens auszustellen. Deepgram wird separat abgerechnet. |
 | **Claude-Abo** | Claude Code installieren, im Terminal `claude` starten und anmelden. In der App „Claude-Abo“ wählen und speichern. Abo-Limits gelten weiterhin. |
 | **Anthropic-API** | Alternativ „Anthropic-API“ wählen und einen API-Key mit Guthaben hinterlegen. Die API wird separat vom Claude-Abo abgerechnet. |
 
