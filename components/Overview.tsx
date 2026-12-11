@@ -1,6 +1,6 @@
 "use client";
-import { ArrowUpRight, ChevronDown, Loader2, RefreshCw, TriangleAlert } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ArrowUpRight, Loader2, RefreshCw, TriangleAlert } from "lucide-react";
+import { useEffect } from "react";
 import type { Claim, OverviewItem, Snapshot } from "@/lib/types";
 import { bucket, findingOf, fmtTime, overviewDrift, isProblemVerdict, severity, stats, VERDICT_LABEL } from "@/lib/tree";
 import { paths } from "@/lib/nav";
@@ -8,6 +8,8 @@ import { useStore } from "@/lib/store";
 import { DetailControl, Link, TimeButton } from "./Levels";
 import { RefreshRing } from "./RefreshRing";
 import { VerdictBadge, VerdictBar } from "./Verdict";
+import { ContentMotion } from "./ui/ContentMotion";
+import { Disclosure } from "./ui/Disclosure";
 
 /** Folgen, bei denen das automatische Schreiben schon einmal angestoßen wurde (kein Dauerversuch nach Fehlern). */
 const autoStarted = new Set<string>();
@@ -47,6 +49,7 @@ export function Overview({ s }: { s: Snapshot }) {
     drift.claims && (drift.claims === 1 ? "1 neue Aussage" : `${drift.claims} neue Aussagen`),
     drift.results && (drift.results === 1 ? "1 neues Prüfergebnis" : `${drift.results} neue Prüfergebnisse`),
   ].filter(Boolean);
+  const lead = overview?.lead || summary;
   const problems = s.claims.filter(problem).sort(bySeverity);
 
   return (
@@ -56,7 +59,7 @@ export function Overview({ s }: { s: Snapshot }) {
           Übersicht{overview?.shape && <> · <span>{overview.shape}</span></>}
         </div>
         <h1 className="text-[24px] leading-tight font-bold tracking-[-0.01em] text-balance sm:text-[28px]">{title}</h1>
-        {(overview?.lead || summary) && <div className="unfold-enter"><div><p className="mt-3 text-[16px] leading-relaxed">{overview?.lead || summary}</p></div></div>}
+        {lead && <div className="unfold-enter"><div><ContentMotion><p key={lead} className="text-revision mt-3 text-[16px] leading-relaxed">{lead}</p></ContentMotion></div></div>}
         {source !== "demo" && (
           <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3" aria-live="polite">
             {writing ? (
@@ -159,7 +162,6 @@ function Balance({ claims }: { claims: Claim[] }) {
 
 /** Ein Take: wer, was konkret, die Originalstelle und was die Prüfung zu seinen Belegen sagt. */
 function Item({ s, item }: { s: Snapshot; item: OverviewItem }) {
-  const [open, setOpen] = useState(false);
   const refs = item.claimIds.flatMap((cid) => s.claims.find((c) => c.id === cid) ?? []).sort(bySeverity);
   const segment = item.segmentId ? s.segments.find((x) => x.id === item.segmentId) : undefined;
   const topic = item.topicId ? s.topics.find((t) => t.id === item.topicId) : undefined;
@@ -193,23 +195,21 @@ function Item({ s, item }: { s: Snapshot; item: OverviewItem }) {
       <p className={`leading-relaxed ${fact ? "text-[14px] text-ink-2" : "text-[15px]"}`}>{item.text}</p>
       {item.quote && !fact && <p className="mt-1 text-xs leading-relaxed text-ink-3 italic">„{item.quote}“</p>}
       {refs.length > 0 && (
-        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="mt-1.5 inline-flex flex-wrap items-center gap-x-2 text-xs text-ink-3 hover:text-ink">
+        <Disclosure className="mt-1.5 text-xs" label={<>
           <span>Gestützt auf {refs.length === 1 ? "1 Aussage" : `${refs.length} Aussagen`}{tally.length > 0 && ":"}</span>
           {tally.map(([n, label, color]) => <span key={label} className="font-medium" style={{ color }}>{n} {label}</span>)}
-          <ChevronDown size={13} className={`transition-transform ${open ? "rotate-180" : ""}`} />
-        </button>
-      )}
-      {open && (
-        <ul className="mt-2 space-y-1 border-l-2 border-line pl-3">
-          {refs.map((c) => (
-            <li key={c.id}>
-              <Link href={paths.claim(s.session.id, c.id)} className="flex items-start gap-2 rounded-lg py-1 hover:underline" title={VERDICT_LABEL[c.verdict]}>
-                <VerdictBadge v={c.verdict} />
-                <span className="min-w-0 text-[13px] leading-snug text-ink-2">{findingOf(c) || c.text}</span>
-              </Link>
-            </li>
-          ))}
-        </ul>
+        </>}>
+          <ul className="mt-2 space-y-1 border-l-2 border-line pl-3">
+            {refs.map((c) => (
+              <li key={c.id}>
+                <Link href={paths.claim(s.session.id, c.id)} className="flex items-start gap-2 rounded-lg py-1 hover:underline" title={VERDICT_LABEL[c.verdict]}>
+                  <VerdictBadge v={c.verdict} />
+                  <span className="min-w-0 text-[13px] leading-snug text-ink-2">{findingOf(c) || c.text}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </Disclosure>
       )}
     </li>
   );

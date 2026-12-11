@@ -44,13 +44,13 @@ body {
   border-radius: 8px;
 }
 
-/* „neu“-Puls für frisch eingetroffene Elemente */
+/* Neue Einträge kurz sichtbar machen. */
 @keyframes fresh {
-  0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--accent) 55%, transparent); }
-  100% { box-shadow: 0 0 0 10px transparent; }
+  0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--accent) 22%, transparent); }
+  100% { box-shadow: 0 0 0 2px transparent; }
 }
 .is-fresh {
-  animation: fresh 1.4s ease-out 2;
+  animation: fresh 900ms ease-out;
 }
 
 @keyframes flash {
@@ -182,7 +182,7 @@ html[data-motion="reduced"]::view-transition-new(*) { animation: none !important
     font-weight: 500;
     white-space: nowrap;
     box-shadow: var(--shadow-control);
-    transition: filter 120ms, opacity 120ms;
+    transition: filter 120ms, opacity 120ms, translate 220ms ease-out;
   }
   .btn:hover { filter: brightness(0.97); }
   .btn:disabled { opacity: 0.45; filter: none; }
@@ -389,6 +389,9 @@ html[data-motion="reduced"]::view-transition-new(*) { animation: none !important
   min-height: 0;
   overflow: clip;
 }
+.unfold-enter > div {
+  overflow-clip-margin: 4px;
+}
 .unfold-grid {
   transition: grid-template-rows 300ms cubic-bezier(.2, .75, .25, 1), opacity 200ms ease;
 }
@@ -396,13 +399,9 @@ html[data-motion="reduced"]::view-transition-new(*) { animation: none !important
   grid-template-rows: 0fr;
   opacity: 0;
 }
-.unfold-text {
-  overflow: clip;
-  transition: max-height 320ms cubic-bezier(.2, .75, .25, 1);
-}
 .unfold-popover {
   transform-origin: top center;
-  animation: popover-in 240ms cubic-bezier(.18, .8, .26, 1.15) both;
+  animation: popover-in 200ms cubic-bezier(.2, .75, .25, 1) both;
 }
 .quota-fill {
   transition: width 440ms cubic-bezier(.2, .75, .25, 1);
@@ -414,7 +413,7 @@ html[data-motion="reduced"]::view-transition-new(*) { animation: none !important
   from { grid-template-rows: 0fr; opacity: 0; }
 }
 @keyframes popover-in {
-  from { opacity: 0; transform: translateY(-4px) scale(.97); }
+  from { opacity: 0; transform: translateY(-3px); }
 }
 @keyframes quota-beat {
   0%, 65%, 100% { transform: scale(1); }
@@ -422,10 +421,78 @@ html[data-motion="reduced"]::view-transition-new(*) { animation: none !important
   34% { transform: scale(.96); }
   46% { transform: scale(1.06); }
 }
-html[data-motion="reduced"] :is(.unfold-enter, .unfold-popover, .quota-beat) {
+.text-revision {
+  animation: text-revision 280ms ease-out;
+}
+
+@keyframes text-revision {
+  from { opacity: .63; }
+}
+
+.support-segment {
+  transition: background-color 240ms ease-out;
+}
+
+.lit-surface {
+  position: relative;
+  isolation: isolate;
+}
+
+.lit-surface::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    ellipse 180px 110px at var(--light-x, 50%) var(--light-y, 50%),
+    light-dark(rgb(255 255 255 / .52), rgb(255 255 255 / .055)),
+    transparent
+  );
+  box-shadow: var(--shadow-x, 0px) var(--shadow-y, 2px) 7px light-dark(rgb(0 0 0 / .09), rgb(0 0 0 / .27));
+  transition: opacity 180ms ease;
+}
+
+.lit-surface[data-light]::before {
+  opacity: var(--light-strength, .18);
+  transition: none;
+}
+
+.press-control,
+.assessment-surface {
+  transition: translate 220ms ease-out, background-color 160ms ease, color 160ms ease;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion="reduced"]) :is(button.btn, .press-control):enabled:active,
+  html:not([data-motion="reduced"]) .assessment-surface:has([data-disclosure]:active) {
+    translate: 0 1px;
+    transition-duration: 75ms;
+  }
+
+  html:not([data-motion="reduced"]) .assessment-surface:has([data-disclosure]:active) {
+    background-color: var(--surface-2);
+  }
+
+  html:not([data-motion="reduced"]) .assessment-surface [data-disclosure]:active {
+    translate: none;
+  }
+}
+
+html[data-motion="reduced"] .lit-surface::before {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lit-surface::before { display: none; }
+}
+
+html[data-motion="reduced"] :is(.unfold-enter, .unfold-popover, .quota-beat, .text-revision) {
   animation: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  .unfold-enter, .unfold-popover, .quota-beat { animation: none; }
-  .unfold-text, .unfold-grid, .quota-fill { transition: none; }
+  .unfold-enter, .unfold-popover, .quota-beat, .text-revision { animation: none; }
+  .unfold-grid, .quota-fill, .support-segment { transition: none; }
 }

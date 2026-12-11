@@ -1,6 +1,6 @@
 "use client";
 import { ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FileText, List, Play, Quote, RefreshCw, Search, Sparkles, X } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import type { Claim, ConversationTopic, ConversationSubject, Snapshot, Support, TopicReview } from "@/lib/types";
 import {
@@ -37,6 +37,8 @@ import { factSequence, paths, resolvePath, siblingsOf, useGo, useLevel, type Dir
 import { Relevance, StatCounts, VerdictBadge, VerdictBar, verdictColor } from "./Verdict";
 import { requestCheck } from "./Runtime";
 import { Disclosure } from "./ui/Disclosure";
+import { ContentMotion } from "./ui/ContentMotion";
+import { LitSurface } from "./ui/LitSurface";
 import { Overview } from "./Overview";
 import { RefreshRing, pollSchedule, useSchedule } from "./RefreshRing";
 import { Menu } from "./ui/Menu";
@@ -652,7 +654,7 @@ function SupportMeter({ v }: { v: Support }) {
   const level = SUPPORT_LEVEL[v];
   return <span className="flex items-center gap-2" title={`Tragen die Fakten die These? ${label}`}>
     <span className="flex w-28 shrink-0 gap-[2px]" aria-hidden>
-      {[1, 2, 3, 4].map(i => <span key={i} className="h-2 flex-1 first:rounded-l-full last:rounded-r-full" style={{ background: i <= level ? color : "var(--line)" }} />)}
+      {[1, 2, 3, 4].map(i => <span key={i} className="support-segment h-2 flex-1 first:rounded-l-full last:rounded-r-full" style={{ background: i <= level ? color : "var(--line)" }} />)}
     </span>
     <span className="inline-block min-w-[8.5rem] font-semibold" style={{ color }}>{label}</span>
   </span>;
@@ -724,7 +726,7 @@ function Assessment({ s, card, through, pinned = false }: { s: Snapshot; card: C
   }
   const heading = a.kind === "report" ? "Kernaussage der Meldung" : "These des Beitrags";
   // Einspaltig: Kopfzeile mit Überschrift und Aktion an derselben rechten Kante, darunter Text und Kennzahlen.
-  return <div className="unfold-enter"><div><section className="min-w-0 rounded-[10px] bg-surface-2/70 px-3 py-2.5" aria-label="Einordnung des Beitrags">
+  return <div className="unfold-enter"><div><LitSurface className="assessment-surface min-w-0 rounded-[10px] bg-surface-2/70 px-3 py-2.5" aria-label="Einordnung des Beitrags">
     <div className="flex min-h-6 items-center gap-2">
       <h3 className="eyebrow min-w-0 truncate">{heading}{a.who ? <span className="font-normal"> · {a.who}</span> : null}</h3>
       {canRun && ring && <RefreshRing what={a.kind === "report" ? "Die Kernaussage" : "Die These"} running={ring.running || busy} from={ring.from} at={ring.at} onRefresh={run} />}
@@ -745,14 +747,16 @@ function Assessment({ s, card, through, pinned = false }: { s: Snapshot; card: C
         <SupportMeter v={a.support} />
       </span>
     </div>
-    {brokenKey.map(c => <p key={c.id} className="mt-1 text-xs" style={{ color: verdictColor(c.verdict) }}>Tragender Fakt {VERDICT_LABEL[c.verdict].toLowerCase()}: {findingOf(c) || c.text}</p>)}
-    {a.supportNote && <p className="mt-1 text-xs text-ink-2">{a.supportNote}</p>}
+    <ContentMotion>
+      {brokenKey.map(c => <p key={c.id} className="mt-1 text-xs" style={{ color: verdictColor(c.verdict) }}>Tragender Fakt {VERDICT_LABEL[c.verdict].toLowerCase()}: {findingOf(c) || c.text}</p>)}
+      {a.supportNote && <p className="mt-1 text-xs text-ink-2">{a.supportNote}</p>}
+    </ContentMotion>
     {(!!a.points?.length || a.thesisNote) && <Disclosure label="Argumentationslinie" className="mt-1 text-xs text-ink-2">
       {!!a.points?.length && <ol className="mt-1 list-decimal space-y-0.5 pl-5 marker:text-ink-3">{a.points.map((x, i) => <li key={i}>{x}</li>)}</ol>}
       {a.thesisNote && <p className="mt-1">{a.thesisNote}</p>}
     </Disclosure>}
     {stale && !ring && s.session.status !== "running" && <p className="mt-1 text-[11px] text-ink-3">Seitdem gibt es neue Aussagen oder Prüfergebnisse.</p>}
-  </section></div></div>;
+  </LitSurface></div></div>;
 }
 
 /** Wann das nächste Gliederungsfenster das aktuelle Thema fortschreibt. */
@@ -772,16 +776,16 @@ function OutlineRing({ s }: { s: Snapshot }) {
  * Text auf wenige Zeilen begrenzt, damit Karten nicht mit jedem Update wachsen und schrumpfen.
  * Ein Klick klappt den ganzen Text auf und wieder zu.
  */
-function Clamp({ lines, className = "", children }: { lines: number; className?: string; children: React.ReactNode }) {
+function Clamp({ lines, className = "", children }: { lines: number; className?: string; children: string }) {
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [size, setSize] = useState({ full: 0, collapsed: 0 });
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     const measure = () => {
-      const full = el.getBoundingClientRect().height;
+      const full = el.offsetHeight;
       const collapsed = parseFloat(getComputedStyle(el).lineHeight) * lines;
       setSize((prev) => prev.full === full && prev.collapsed === collapsed ? prev : { full, collapsed });
     };
@@ -789,16 +793,18 @@ function Clamp({ lines, className = "", children }: { lines: number; className?:
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [lines]);
+  }, [children, lines]);
   const over = size.full > size.collapsed + 1;
   return <div className={className}>
-    <div id={id} className="unfold-text" style={{ maxHeight: open && over ? size.full : size.collapsed || `calc(${lines} * 1lh)` }}>
-      <div ref={ref}>{children}</div>
-    </div>
-    {over && <button type="button" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)} className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-ink-3 hover:text-accent">
-      <ChevronDown size={12} aria-hidden className={`transition-transform ${open ? "rotate-180" : ""}`} />
-      {open ? "Weniger anzeigen" : "Weiterlesen"}
-    </button>}
+    <ContentMotion>
+      <div id={id} className="overflow-clip" style={{ maxHeight: open && over ? size.full : size.collapsed || `calc(${lines} * 1lh)` }}>
+        <div ref={ref}><span key={children} className="text-revision">{children}</span></div>
+      </div>
+      {over && <button type="button" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)} className="press-control mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-ink-3 hover:text-accent">
+        <ChevronDown size={12} aria-hidden className={`transition-transform ${open ? "rotate-180" : ""}`} />
+        {open ? "Weniger anzeigen" : "Weiterlesen"}
+      </button>}
+    </ContentMotion>
   </div>;
 }
 
@@ -811,21 +817,20 @@ function ConversationTopicCard({ s, card, through, pinned = false }: { s: Snapsh
   const pending = main.filter(c => c.verdict === "pending").length;
   const link = card.researchGroup ? paths.aspect(s.session.id, card.ownerId) : paths.topic(s.session.id, card.topicId);
   const { bar, panel } = useTopicActions({ s, topicId: card.topicId, aspectId: card.researchGroup ? card.ownerId : undefined, members: card.members, subject: card, through });
-  // Einspaltig an einer linken und einer rechten Kante: Kopf (Titel links, Aktionen rechts), Kontext, Einordnung, Fakten.
-  return <article id={tickerAnchor(card)} className="card scroll-mt-[calc(var(--hdr,110px)+180px)]">
-    <div className={pinned ? "sticky top-[var(--hdr,110px)] z-20 max-h-[45dvh] overflow-y-auto rounded-t-[14px] border-b border-line bg-surface px-4 py-3" : "border-b border-line px-4 py-3"}>
-      <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
-        <div className="min-w-0 flex-1 basis-60">
-          <p className="flex flex-wrap items-center gap-x-1.5 text-[12px] text-ink-3">
-            {pinned && <><span className="font-medium text-ink-2">Aktuell im Gespräch</span><span aria-hidden>·</span></>}
-            <span className="tabular-nums" title={`${done} von ${main.length} Aussagen geprüft, ${pending} in Prüfung, ${main.filter(isOpenClaim).length} offen`}>{done}/{main.length} geprüft{pending ? ` · ${pending} in Prüfung` : ""}</span>
-          </p>
-          <Link href={link} className="mt-0.5 block text-[15px] leading-snug font-semibold text-balance hover:underline">{card.title}</Link>
-        </div>
-        <div className="ml-auto shrink-0">{bar}</div>
+  return <article id={tickerAnchor(card)} className="card scroll-mt-[calc(var(--hdr,110px)+16px)]">
+    <header className={`flex flex-wrap items-start gap-x-4 gap-y-2 px-4 pt-3 pb-2 ${pinned ? "sticky top-[var(--hdr,110px)] z-20 rounded-t-[14px] bg-surface" : ""}`}>
+      <div className="min-w-0 flex-1 basis-60">
+        <p className="flex flex-wrap items-center gap-x-1.5 text-[12px] text-ink-3">
+          {pinned && <><span className="font-medium text-ink-2">Aktuell im Gespräch</span><span aria-hidden>·</span></>}
+          <span className="tabular-nums" title={`${done} von ${main.length} Aussagen geprüft, ${pending} in Prüfung, ${main.filter(isOpenClaim).length} offen`}>{done}/{main.length} geprüft{pending ? ` · ${pending} in Prüfung` : ""}</span>
+        </p>
+        <Link href={link} className="mt-0.5 block text-[15px] leading-snug font-semibold text-balance hover:underline">{card.title}</Link>
       </div>
+      <div className="ml-auto shrink-0">{bar}</div>
+    </header>
+    <div className="border-b border-line px-4 pb-3">
       {panel}
-      <div className="mt-3">
+      <div className={panel ? "mt-3" : "mt-1"}>
         <div className="flex min-h-5 items-center gap-2">
           <h3 className="eyebrow">Kontext aus dem Gespräch</h3>
           {pinned && <OutlineRing s={s} />}
@@ -984,21 +989,21 @@ export function ClaimLevel({ s }: { s: Snapshot }) {
             <h1 className="text-xl leading-snug font-bold text-pretty sm:text-[24px]">{c.text}</h1>
           )}
 
-          <figure className="mt-5 rounded-[10px] bg-surface-2/70 p-4">
+          <LitSurface as="figure" className="mt-5 rounded-[10px] bg-surface-2/70 p-4">
             <Quote size={16} className="mb-1 text-ink-3" />
             <blockquote className="text-[15px] leading-relaxed italic">„{c.quote}“</blockquote>
             <figcaption className="mt-2 flex items-center gap-3 text-xs">
               <SpeakerTag s={s} id={c.speakerId} segmentId={c.segmentId} />
               <TimeButton t={c.start} />
             </figcaption>
-          </figure>
+          </LitSurface>
 
           <section className="mt-6">
             <h2 className="mb-2 text-[13px] font-semibold">Begründung</h2>
-            <p className="max-w-3xl text-[15px] leading-relaxed">
+            <ContentMotion><p className="max-w-3xl text-[15px] leading-relaxed">
               {c.reasoning ||
                 (c.verdict === "pending" ? "Die Prüfung läuft – Claude recherchiert gerade …" : c.verdict === "unchecked" ? "Diese Aussage wurde noch nicht geprüft." : "–")}
-            </p>
+            </p></ContentMotion>
           </section>
 
           {c.sources.length > 0 && (
@@ -1155,7 +1160,7 @@ function FactNavigator({ s, current }: { s: Snapshot; current: Claim }) {
         </div>
       </div>
       {open && (
-        <div ref={listRef} className="menu absolute top-full right-0 left-0 z-30 mt-2 max-h-[60vh] overflow-auto scrollbar-thin sm:left-auto sm:w-[30rem]">
+        <div ref={listRef} className="menu unfold-popover absolute top-full right-0 left-0 z-30 mt-2 max-h-[60vh] overflow-auto scrollbar-thin sm:left-auto sm:w-[30rem]">
           <div className="px-2 pt-1 pb-2 text-[11px] text-ink-3">
             {seq.filtered ? "Aussagen im aktuellen Filter" : "Alle Aussagen der Folge"} · {topic?.title} › {aspect?.title}
           </div>

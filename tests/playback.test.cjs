@@ -71,6 +71,11 @@ test('both ticker views render the same scoped card and link the marked original
   s.segments.push({ id: 'opening', text: central.quote });
   s.contexts.push({ ownerId: central.aspectId, researchGroup: central.researchGroup, at: 7460,
     centralClaimId: central.id, current: true, text: 'Im Gespräch geht es um die Modellvorstellung.' });
+  s.assessments = [{
+    ownerId: central.aspectId, researchGroup: central.researchGroup, through: 7500,
+    thesis: 'Die Modelle unterscheiden sich.', support: 'partial', basis: {},
+    keyClaimIds: [], points: ['Die Modellvorstellung liefert einen Vergleich.'],
+  }];
   const state = { snap: s, filter: { mode: 'all', speakerId: null }, sort: 'time', playbackTime: 7600, fresh: {} };
   const useStore = select => select ? select(state) : state;
   const verdict = load('components/Verdict.tsx', { '@/lib/tree': tree });
@@ -79,6 +84,8 @@ test('both ticker views render the same scoped card and link the marked original
     '@/lib/tree': tree, '@/lib/store': { useStore }, 'next/navigation': { useParams: () => ({ id: 's' }) },
     '@/lib/nav': { paths, useGo: () => () => {} }, './Verdict': verdict, './Runtime': {},
     './CheckLevel': { CheckLevelPicker: () => null }, './Overview': {}, './ui/Disclosure': load('components/ui/Disclosure.tsx'), './ui/Menu': { Menu: () => null }, './RefreshRing': { RefreshRing: () => null, useSchedule: () => null },
+    './ui/ContentMotion': load('components/ui/ContentMotion.tsx'),
+    './ui/LitSurface': load('components/ui/LitSurface.tsx'),
   }, {}, '\nexports.view = ConversationTicker;');
   function currentCard(playback) {
     return renderToStaticMarkup(createElement(view, { s, playback })).match(/<article\b[^>]*>([\s\S]*?)<\/article>/)?.[1];
@@ -87,6 +94,10 @@ test('both ticker views render the same scoped card and link the marked original
     const html = currentCard(playback);
     assert.ok(html.includes(central.researchGroup));
     assert.match(html, /Kontext aus dem Gespräch/);
+    const header = html.match(/<header\b[^>]*>[\s\S]*?<\/header>/)[0];
+    assert.match(header, /\bsticky\b/);
+    assert.doesNotMatch(header, /overflow-y-auto|Kontext aus dem Gespräch|These des Beitrags/);
+    assert.match(html.slice(header.length), /Einordnung des Beitrags.*Argumentationslinie/);
     assert.match(html, /Thema prüfen <span[^>]*>\(3\)<\/span>/);
     assert.match(html, /4 von 7 Aussagen geprüft/);
     assert.equal((html.match(/data-claim-id=/g) || []).length, 7);
