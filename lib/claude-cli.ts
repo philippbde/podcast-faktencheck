@@ -1,3 +1,4 @@
+import { beginSubscriptionCall, observeSubscriptionLimits } from "./subscription-activity";
 import { spawn, execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -133,6 +134,7 @@ function toolText(value: unknown): string {
 }
 
 export function runClaudeCli(opts: {
+  stage?: string;
   prompt: string;
   system: string;
   model: string;
@@ -163,6 +165,7 @@ export function runClaudeCli(opts: {
   return new Promise((resolve, reject) => {
     opts.signal?.throwIfAborted();
     const child = spawn(claudeBin(), args, { cwd: workDir(), env: cliEnv(), stdio: ["pipe", "pipe", "pipe"] });
+    const endSubscriptionCall = beginSubscriptionCall(opts.stage ?? "Claude");
     let buf = "";
     let stderr = "";
     const toolUses: string[] = [];
@@ -176,6 +179,7 @@ export function runClaudeCli(opts: {
     const finish = (err: Error | null, value?: CliRun) => {
       if (done) return;
       done = true;
+      endSubscriptionCall();
       clearTimeout(timer);
       opts.signal?.removeEventListener("abort", onAbort);
       if (!child.killed && child.exitCode === null) child.kill("SIGTERM");
@@ -210,6 +214,7 @@ export function runClaudeCli(opts: {
         failure = "Claude Code ist nicht mit dem Abo angemeldet, sondern nutzt einen API-Key.";
         child.kill("SIGTERM");
       }
+      if (!failure && ev.type === "rate_limit_event") observeSubscriptionLimits(ev.rate_limit_info);
       if (ev.type === "assistant") {
         const message = ev.message as {
           content?: { type: string; id: string; name?: string; input?: { url?: string } }[];
@@ -283,6 +288,7 @@ export function runClaudeCli(opts: {
       finish(null, { text: typeof r.result === "string" ? r.result : "", structured: r.structured_output, toolUses, sourceUrls: [...sourceUrls], sourceTexts, cost });
     });
 
+    child.stdin.on("error", (e) => finish(new CliError(`Claude Code konnte die Anfrage nicht lesen (${e.message}).`)));
     child.stdin.end(opts.prompt);
   });
 }

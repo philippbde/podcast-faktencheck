@@ -4,6 +4,7 @@ import { useCallback } from "react";
 import type { Snapshot } from "./types";
 import { aspectsOf, claimsOfAspect, matches, topicsSorted, type Filter } from "./tree";
 import { useStore } from "./store";
+import { reducedMotion } from "./appearance";
 
 export type Dir = "in" | "out" | "next" | "prev" | "jump";
 
@@ -45,7 +46,7 @@ export function useGo() {
       if (isClaimPath(href) && !isClaimPath(from)) useStore.getState().setReturnTo(from);
       else if (!isClaimPath(href)) useStore.getState().setReturnTo(null);
       const doc = document as Document & { startViewTransition?: (cb: () => Promise<void>) => unknown };
-      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const reduce = reducedMotion();
       const nav = () => (replace ? router.replace(href, { scroll: false }) : router.push(href, { scroll: false }));
       if (!doc.startViewTransition || reduce) {
         nav();
@@ -120,3 +121,6 @@ export function siblingsOf(s: Snapshot, level: Level, mergedInto: Record<string,
     return { ids: factSequence(s, filter, p.claim.id).claims.map((c) => c.id), current: p.claim.id, kind: "claim" as const };
   return null;
 }
+
+/** Menü „…“ → „Gliederung der Folge überarbeiten“: öffnet das Feld der ganzen Folge in der aktuellen Ansicht. */
+export const DETAIL_WHOLE_EVENT = "faktencheck:detail-whole";

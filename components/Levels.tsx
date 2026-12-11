@@ -1,6 +1,6 @@
 "use client";
-import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FileText, List, Play, Quote, RefreshCw, Search, Sparkles, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FileText, List, Play, Quote, RefreshCw, Search, Sparkles, X } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import type { Claim, ConversationTopic, ConversationSubject, Snapshot, Support, TopicReview } from "@/lib/types";
 import {
@@ -36,9 +36,10 @@ import { effectiveView, isFresh, useStore } from "@/lib/store";
 import { factSequence, paths, resolvePath, siblingsOf, useGo, useLevel, type Dir } from "@/lib/nav";
 import { Relevance, StatCounts, VerdictBadge, VerdictBar, verdictColor } from "./Verdict";
 import { requestCheck } from "./Runtime";
-import { CheckLevelPicker } from "./CheckLevel";
+import { Disclosure } from "./ui/Disclosure";
 import { Overview } from "./Overview";
 import { RefreshRing, pollSchedule, useSchedule } from "./RefreshRing";
+import { Menu } from "./ui/Menu";
 
 function useSessionId() {
   return useParams<{ id: string }>().id;
@@ -86,7 +87,7 @@ export function TimeButton({ t }: { t: number }) {
         e.stopPropagation();
         seekTo(t);
       }}
-      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] text-ink-2 tabular-nums hover:bg-surface-2 hover:text-ink"
+      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-2 tabular-nums hover:bg-fill hover:text-ink"
       title={live ? "Zur Textstelle im Transkript" : "Zu dieser Stelle springen"}
     >
       {live ? <FileText size={10} /> : <Play size={10} fill="currentColor" />}
@@ -128,28 +129,28 @@ function Tile({
   const st = stats(claims.map((c) => c.verdict));
   return (
     <div
-      className={`group/tile relative flex flex-col rounded-2xl border border-line bg-surface shadow-[0_1px_0_rgba(0,0,0,0.03)] transition hover:border-ink-3/40 hover:shadow-md ${dim ? "opacity-40 hover:opacity-80" : ""} ${isFresh(fresh, id) ? "is-fresh" : ""}`}
+      className={`group/tile card relative flex flex-col transition-colors hover:border-line-strong ${dim ? "opacity-40 hover:opacity-80" : ""} ${isFresh(fresh, id) ? "is-fresh" : ""}`}
       style={{ viewTransitionName: `vt-${id}` } as React.CSSProperties}
     >
-      <Link href={href} data-tile className={`group flex flex-col rounded-2xl p-4 text-left ${active || parts ? "" : "min-h-40"}`}>
+      <Link href={href} data-tile className={`group flex flex-col rounded-[14px] p-4 text-left ${active || parts ? "" : "min-h-36"}`}>
         <div className="mb-1 flex items-start justify-between gap-3">
           <h3 className="text-[15px] leading-snug font-semibold text-balance">{title}</h3>
-          <ArrowUpRight size={16} className="mt-0.5 shrink-0 text-ink-3 transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-ink" />
+          <ChevronRight size={15} className="mt-0.5 shrink-0 text-ink-3 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
         </div>
         {!active && <p className="line-clamp-2 text-[13px] leading-relaxed text-ink-2">{summary}</p>}
         <div className={active ? "pt-2" : "mt-auto pt-4"}>
           <VerdictBar st={st} />
           <div className="mt-2 flex items-center justify-between gap-2">
             <span className="text-xs text-ink-3">{meta}</span>
-            <StatCounts st={st} />
+            <StatCounts st={{ ...st, ok: 0, open: 0, notCheckable: 0 }} />
           </div>
         </div>
       </Link>
       {!active && !!parts?.length && (
-        <ul aria-label={`Unterthemen von ${title}`} className="mx-2 mb-2 space-y-0.5 border-t border-line pt-2">
+        <ul aria-label={`Unterthemen von ${title}`} className="mx-4 mb-2 space-y-0.5 border-t border-line pt-2">
           {parts.map((p) => (
             <li key={p.id}>
-              <Link href={p.href} className={`flex items-baseline justify-between gap-3 rounded-lg px-2 py-1 text-[13px] leading-snug hover:bg-surface-2 ${isFresh(fresh, p.id) ? "is-fresh" : ""}`}>
+              <Link href={p.href} className={`-mx-2 flex items-baseline justify-between gap-3 rounded-md px-2 py-1 text-[13px] leading-snug hover:bg-fill ${isFresh(fresh, p.id) ? "is-fresh" : ""}`}>
                 <span className="min-w-0">{p.title}</span>
                 <span className="shrink-0 text-xs text-ink-3">{p.count}</span>
               </Link>
@@ -158,12 +159,12 @@ function Tile({
         </ul>
       )}
       {shown.length > 0 && (
-        <ul className="mx-2 mb-2 space-y-0.5 border-t border-line pt-2">
+        <ul className="mx-4 mb-2 space-y-0.5 border-t border-line pt-2">
           {shown.map((c) => (
             <li key={c.id}>
               <Link
                 href={paths.claim(sid, c.id)}
-                className={`flex items-start gap-2.5 rounded-lg px-2 py-1.5 hover:bg-surface-2 ${isFresh(fresh, c.id) ? "is-fresh" : ""}`}
+                className={`-mx-2 flex items-start gap-2.5 rounded-md px-2 py-1.5 hover:bg-fill ${isFresh(fresh, c.id) ? "is-fresh" : ""}`}
                 title={c.text}
               >
                 <span className="mt-[5px] h-3 w-[3px] shrink-0 rounded-full" style={{ background: verdictColor(c.verdict) }} />
@@ -179,7 +180,7 @@ function Tile({
           ))}
           {hits.length > shown.length && (
             <li>
-              <Link href={href} className="block rounded-lg px-2 py-1.5 text-xs font-medium text-ink-2 hover:bg-surface-2 hover:text-ink">
+              <Link href={href} className="-mx-2 block rounded-md px-2 py-1.5 text-xs font-medium text-ink-2 hover:bg-fill hover:text-ink">
                 + {hits.length - shown.length} weitere
               </Link>
             </li>
@@ -219,34 +220,33 @@ function LevelHeader({ id, kicker, title, summary, claims, children }: { id?: st
       title={collapsed ? "Details anzeigen" : "Einklappen"}
       aria-label={collapsed ? "Details anzeigen" : "Einklappen"}
       aria-expanded={!collapsed}
-      className="-m-1.5 shrink-0 rounded-full p-1.5 text-ink-3 hover:bg-line/60 hover:text-ink"
+      className="-m-1.5 grid size-7 shrink-0 place-items-center rounded-[7px] text-ink-3 hover:bg-fill hover:text-ink"
     >
       <ChevronDown className={`size-4 transition-transform ${collapsed ? "" : "rotate-180"}`} />
     </button>
   );
   if (collapsed) {
     return (
-      <header className="mb-4 flex items-center gap-3 rounded-2xl border border-line bg-surface px-4 py-2.5 sm:px-5" style={style}>
-        <span className="max-w-[30%] shrink-0 truncate text-[11px] font-semibold tracking-wider text-ink-3 uppercase">{kicker}</span>
+      <header className="card mb-4 flex items-center gap-3 px-4 py-2.5 sm:px-5" style={style}>
+        <span className="eyebrow max-w-[30%] shrink-0 truncate">{kicker}</span>
         <button type="button" onClick={() => setCollapsed(false)} className="min-w-0 flex-1 truncate text-left text-[15px] font-semibold">
           {title}
         </button>
         <div className="hidden w-32 shrink-0 md:block">
           <VerdictBar st={st} />
         </div>
-        <StatCounts st={st} />
         {toggle}
       </header>
     );
   }
   return (
-    <header className="mb-6 rounded-2xl border border-line bg-surface p-5 sm:p-6" style={style}>
+    <header className="mb-6 pt-1" style={style}>
       <div className="mb-1 flex items-start justify-between gap-3">
-        <div className="text-[11px] font-semibold tracking-wider text-ink-3 uppercase">{kicker}</div>
+        <div className="eyebrow">{kicker}</div>
         {toggle}
       </div>
-      <h1 className="text-xl leading-tight font-semibold text-balance sm:text-2xl">{title}</h1>
-      {summary && <p className="mt-2 max-w-3xl text-[14px] leading-relaxed text-ink-2">{summary}</p>}
+      <h1 className="text-[22px] leading-tight font-bold tracking-[-0.01em] text-balance sm:text-[26px]">{title}</h1>
+      {summary && <p className="mt-1.5 max-w-3xl text-[15px] leading-relaxed text-ink-2">{summary}</p>}
       <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
         <VerdictBar st={st} className="max-w-sm flex-1" />
         <StatCounts st={st} />
@@ -259,7 +259,7 @@ function LevelHeader({ id, kicker, title, summary, claims, children }: { id?: st
 
 function SectionTitle({ children, count }: { children: React.ReactNode; count?: number }) {
   return (
-    <h2 className="mb-3 flex items-baseline gap-2 text-[13px] font-semibold text-ink-2">
+    <h2 className="mt-2 mb-2.5 flex items-baseline gap-2 text-[13px] font-semibold text-ink">
       {children}
       {count !== undefined && <span className="font-normal text-ink-3">{count}</span>}
     </h2>
@@ -431,21 +431,14 @@ export function AspectLevel({ s }: { s: Snapshot }) {
 
 /** Beiwerk: erfasst, aber erst auf Wunsch sichtbar. */
 function Aside({ count, children }: { count: number; children: React.ReactNode }) {
-  const [open, setOpen] = useState(false);
   if (!count) return null;
-  return (
-    <div className="mt-3">
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="inline-flex items-center gap-1 text-xs text-ink-3 hover:text-ink">
-        <ChevronDown size={14} className={`transition-transform ${open ? "rotate-180" : ""}`} />
-        Beiwerk ({count})
-      </button>
-      {open && <div className="mt-2">{children}</div>}
-    </div>
-  );
+  return <Disclosure label={`Beiwerk (${count})`} className="mt-3 text-xs">
+    <div className="pt-2">{children}</div>
+  </Disclosure>;
 }
 
 function HistoricalReviews({ reviews }: { reviews?: TopicReview[] }) {
-  return reviews?.map((r, i) => <details key={i} className="my-3 rounded-xl border border-line p-3 text-sm">
+  return reviews?.map((r, i) => <details key={i} className="card my-3 p-3 text-sm">
     <summary className="cursor-pointer font-medium">Frühere Themenprüfung{r.checkedAt && ` vom ${new Date(r.checkedAt).toLocaleDateString("de-DE")}`}</summary>
     <p className="my-2">Damals geprüfter Wortlaut: „{r.statement}“</p>
     <VerdictBadge v={r.verdict} /> {r.finding}
@@ -476,18 +469,18 @@ function TopicCheck({ s, topicId, members, subject, through, grouped = false }: 
     } finally { setBusy(false); }
   }
   return <button type="button" disabled={busy || open.length === 0} onClick={() => void check()} title={open.length ? `Die ${open.length} offenen Aussagen dieses Themas gemeinsam prüfen` : "Alle Aussagen sind schon in Prüfung oder geprüft"}
-    className={grouped ? GROUP_BTN + " text-accent" : "shrink-0 rounded-full border border-accent/40 bg-surface px-3 py-1 text-xs font-medium text-accent disabled:opacity-50"}>
+    className={grouped ? GROUP_BTN + " text-accent" : "btn btn-sm shrink-0 text-accent"}>
     {busy ? <RefreshCw size={12} className="animate-spin" /> : <Search size={12} />}
-    Thema prüfen{" "}<span className="-ml-1 inline-block min-w-[3.5ch] text-left tabular-nums">({open.length})</span>
+    Thema prüfen <span className="-ml-0.5 tabular-nums">({open.length})</span>
   </button>;
 }
 
 /** Ein Knopf innerhalb einer Knopfgruppe (`ActionGroup`). */
-const GROUP_BTN = "inline-flex h-full shrink-0 items-center gap-1.5 whitespace-nowrap px-3 text-xs font-medium hover:bg-surface-2 disabled:opacity-50 disabled:hover:bg-transparent";
+const GROUP_BTN = "inline-flex h-full shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 text-xs font-medium hover:bg-fill disabled:opacity-50 disabled:hover:bg-transparent";
 
 /** Zusammengehörige Bedienknöpfe als eine Leiste. */
 function ActionGroup({ children }: { children: React.ReactNode }) {
-  return <div role="group" aria-label="Bearbeiten" className="inline-flex h-7 shrink-0 items-stretch divide-x divide-line overflow-hidden rounded-full border border-line bg-surface empty:hidden">{children}</div>;
+  return <div role="group" aria-label="Bearbeiten" className="inline-flex h-7 shrink-0 items-stretch divide-x divide-line overflow-hidden rounded-[7px] bg-control-on shadow-[var(--shadow-control)] empty:hidden">{children}</div>;
 }
 
 /** Auf Wunsch genauer gliedern: ein Bereich oder die ganze Folge, optional mit eigener Vorgabe. */
@@ -506,8 +499,15 @@ function useDetailControl({ s, topicId, aspectId, through, grouped = false, shor
   const [mode, setMode] = useState<"finer" | "tidy" | "review">("finer");
   const [busy, setBusy] = useState<"finer" | "tidy" | "review" | null>(null);
   const notify = useStore(x => x.notify);
-  if (s.session.source === "demo" || !s.claims.length) return { button: null, panel: null };
   const whole = !topicId && !aspectId;
+  // Menü „…“ der Folge öffnet das Feld für die ganze Folge (DETAIL_WHOLE_EVENT in lib/nav.ts)
+  useEffect(() => {
+    if (!whole) return;
+    const show = () => setOpen(true);
+    window.addEventListener("faktencheck:detail-whole", show);
+    return () => window.removeEventListener("faktencheck:detail-whole", show);
+  }, [whole]);
+  if (s.session.source === "demo" || !s.claims.length) return { button: null, panel: null };
   const unreviewed = Math.max(0, s.session.analyzedUntil - (s.session.reviewedUntil ?? 0));
   const reviewSpan = unreviewed >= 30 ? unreviewed : s.session.analyzedUntil;
   const cents = mode === "tidy" ? 5 : mode === "review" ? Math.max(1, Math.ceil(reviewSpan / 600)) * 5 : Math.max(1, Math.ceil(s.session.analyzedUntil / 480)) * 5;
@@ -537,24 +537,24 @@ function useDetailControl({ s, topicId, aspectId, through, grouped = false, shor
   }
 
   const button = (
-      <button type="button" disabled={!!busy} aria-expanded={open} aria-busy={!!busy} title={busy ? (busy === "tidy" ? "Führe zusammen …" : busy === "review" ? "Kontrollgang läuft …" : "Gliedere genauer …") : whole ? "Gliederung der ganzen Folge überarbeiten" : undefined} onClick={() => setOpen(!open)} className={grouped ? `${GROUP_BTN} ${open ? "bg-surface-2 text-ink" : "text-ink-2"}` : "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-line bg-surface px-3 text-xs font-medium text-ink-2 hover:border-ink-3 hover:text-ink disabled:opacity-60"}>
+      <button type="button" disabled={!!busy} aria-expanded={open} aria-busy={!!busy} title={busy ? (busy === "tidy" ? "Führe zusammen …" : busy === "review" ? "Kontrollgang läuft …" : "Gliedere genauer …") : whole ? "Gliederung der ganzen Folge überarbeiten" : undefined} onClick={() => setOpen(!open)} className={grouped ? `${GROUP_BTN} ${open ? "bg-fill text-ink" : "text-ink-2"}` : "btn btn-sm shrink-0 text-ink-2"}>
         {busy ? <RefreshCw size={12} className="animate-spin" /> : <Sparkles size={12} />}
         {whole && !short ? "Gliederung der Folge überarbeiten" : "Gliederung überarbeiten"}
         {grouped && <ChevronDown size={12} className={open ? "rotate-180" : ""} />}
       </button>
   );
   const panel = open && (
-    <div className={grouped ? "mt-2 rounded-xl border border-line bg-surface-2/50 p-2.5" : ""}>
-        <div className={`${grouped ? "" : "mt-2 "}flex flex-wrap gap-1.5`} role="radiogroup" aria-label="Wie überarbeiten?">
+    <div className="unfold-enter"><div><div className={grouped ? "popover mt-2 p-3" : "popover mt-2 max-w-xl p-3"}>
+        <div className="seg" role="radiogroup" aria-label="Wie überarbeiten?">
           {([["finer", "Genauer gliedern", "Feinere Unterthemen, übergangene Einzelheiten nachtragen"], ["tidy", "Zusammenführen", "Was dasselbe Thema ist, zusammenlegen; nur echte Themensprünge bleiben getrennt"], ...(whole ? [["review", "Kontrollgang", "Wie der automatische Kontrolldurchgang, nur sofort: umhängen, Dubletten, Übergangenes, Zusammengehöriges"]] as const : [])] as const).map(([m, label, hint]) => (
-            <button key={m} type="button" role="radio" aria-checked={mode === m} title={hint} onClick={() => setMode(m)} className={`rounded-full border px-3 py-1 text-xs font-medium ${mode === m ? "border-ink bg-ink text-bg" : "border-line bg-surface text-ink-2 hover:text-ink"}`}>
+            <button key={m} type="button" role="radio" aria-checked={mode === m} title={hint} onClick={() => setMode(m)}>
               {label}
             </button>
           ))}
         </div>
       {mode === "review" && (
         <form className="mt-2" onSubmit={(e) => { e.preventDefault(); void run(); }}>
-          <button type="submit" className="rounded-full bg-ink px-3.5 py-1.5 text-[13px] font-medium text-bg">Kontrollgang starten</button>
+          <button type="submit" className="btn btn-primary">Kontrollgang starten</button>
         </form>
       )}
       {mode !== "review" && (
@@ -565,13 +565,13 @@ function useDetailControl({ s, topicId, aspectId, through, grouped = false, shor
             onChange={(e) => setWish(e.target.value)}
             aria-label="Was soll genauer werden?"
             placeholder={mode === "tidy" ? "Was zusammen? (optional) z. B. „alles zu Whoop in ein Thema“" : "Was genauer? (optional) z. B. „Jensen Huang als eigenes Thema“"}
-            className="min-w-0 flex-1 rounded-xl border border-line bg-bg px-3 py-2 text-[13px] outline-none focus:border-accent"
+            className="field min-w-0 flex-1"
           />
-          <button type="submit" className="rounded-full bg-ink px-3.5 py-1.5 text-[13px] font-medium text-bg">Los</button>
+          <button type="submit" className="btn btn-primary">Los</button>
         </form>
       )}
-      <p className="mt-1 text-xs text-ink-3">{mode === "review" ? `${unreviewed >= 30 ? `Kontrolliert die noch nicht geprüften ${Math.round(unreviewed / 60) || 1} Minuten` : "Alles ist schon kontrolliert, deshalb geht er das ganze Gespräch noch einmal durch"}, über den API-Key etwa ${cents} Cent.` : mode === "tidy" ? "Geht die Gliederung einmal durch, über den API-Key etwa 5 Cent." : whole ? `Geht das ganze Gespräch noch einmal durch, über den API-Key etwa ${cents} Cent.` : "Geht das Gespräch zu diesem Bereich noch einmal durch."}</p>
-    </div>
+      <p className="mt-2 text-xs text-ink-3">{mode === "review" ? `${unreviewed >= 30 ? `Kontrolliert die noch nicht geprüften ${Math.round(unreviewed / 60) || 1} Minuten` : "Alles ist schon kontrolliert, deshalb geht er das ganze Gespräch noch einmal durch"}, über den API-Key etwa ${cents} Cent.` : mode === "tidy" ? "Geht die Gliederung einmal durch, über den API-Key etwa 5 Cent." : whole ? `Geht das ganze Gespräch noch einmal durch, über den API-Key etwa ${cents} Cent.` : "Geht das Gespräch zu diesem Bereich noch einmal durch."}</p>
+    </div></div></div>
   );
   return { button, panel };
 }
@@ -600,27 +600,33 @@ function ConversationTopicFromClaims({ s, members }: { s: Snapshot; members: Cla
 function ClaimRows({ s, members, centralId, keyIds, through }: { s: Snapshot; members: Claim[]; centralId?: string | null; keyIds?: string[]; through?: number }) {
   const sid = useSessionId();
   const notify = useStore(x => x.notify);
+  // Feste Spalten: Zeit | Aussage mit Zitat, Befund, Quelle | Urteil und Aktion (rechte Kante der Karte).
   const row = (member: Claim) => (
-          <li key={member.id} data-claim-id={member.id} className="relative py-2 pl-4">
-            <span aria-hidden="true" className="absolute -left-[5px] top-4 size-2 rounded-full ring-2 ring-surface" style={{ background: verdictColor(member.verdict) }} />
-            <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-ink-3">
-              {centralId === member.id && <strong className="text-ink">Kernaussage</strong>}
-              {keyIds?.includes(member.id) && <span className="rounded-full border border-accent/40 px-2 py-0.5 font-medium text-accent">Trägt die These</span>}
-              <VerdictBadge v={member.verdict} /><TimeButton t={member.start} />
-              <Relevance value={member.checkworthiness} showLabel={false} />
-              {s.session.source !== "demo" && member.verdict !== "pending" && member.verdict !== "not_checkable" && (
-                <button type="button" className="ml-auto rounded-full border border-line px-2 py-0.5 text-ink-2 hover:border-accent" onClick={() => void requestCheck(sid, member.id, notify, { openOnly: isOpenClaim(member), through })}>
-                  {member.verdict === "unchecked" ? "Einzeln prüfen" : "Erneut prüfen"}
-                </button>
-              )}
-            </div>
-            <Link href={paths.claim(sid, member.id)} className="block text-sm leading-relaxed hover:underline">{member.text}</Link>
-            {member.quote && <blockquote className="my-1 text-xs text-ink-2">„{member.quote}“</blockquote>}
-            {findingOf(member) && <p className="text-xs text-ink-2">{findingOf(member)}</p>}
-            {member.sources[0] && <a className="text-xs text-accent underline" href={member.sources[0].url} target="_blank" rel="noreferrer">{member.sources[0].title}</a>}
-          </li>
+    <li key={member.id} data-claim-id={member.id} className="grid grid-cols-[2.75rem_minmax(0,1fr)_auto] items-start gap-x-3 border-t border-line py-2.5 first:border-t-0">
+      <span className="-ml-1.5 pt-px"><TimeButton t={member.start} /></span>
+      <div className="min-w-0">
+        {(centralId === member.id || keyIds?.includes(member.id)) && (
+          <div className="mb-0.5 flex flex-wrap gap-x-2 text-[11px]">
+            {centralId === member.id && <strong className="text-ink">Kernaussage</strong>}
+            {keyIds?.includes(member.id) && <span className="font-medium text-accent">Trägt die These</span>}
+          </div>
+        )}
+        <Link href={paths.claim(sid, member.id)} className="block text-[14px] leading-snug hover:underline">{member.text}</Link>
+        {member.quote && <blockquote className="mt-0.5 text-[12px] text-ink-3">„{member.quote}“</blockquote>}
+        {findingOf(member) && <p className="mt-1 text-[12px] text-ink-2">{findingOf(member)}</p>}
+        {member.sources[0] && <a className="mt-0.5 inline-block text-[12px] text-accent hover:underline" href={member.sources[0].url} target="_blank" rel="noreferrer">{member.sources[0].title}</a>}
+      </div>
+      <div className="flex flex-col items-end gap-1 sm:w-[8.5rem]">
+        <VerdictBadge v={member.verdict} />
+        {s.session.source !== "demo" && member.verdict !== "pending" && member.verdict !== "not_checkable" && (
+          <button type="button" className="-mr-1.5 rounded-md px-1.5 py-0.5 text-[11px] text-ink-3 hover:bg-fill hover:text-accent" onClick={() => void requestCheck(sid, member.id, notify, { openOnly: isOpenClaim(member), through })}>
+            {member.verdict === "unchecked" ? "Einzeln prüfen" : "Erneut prüfen"}
+          </button>
+        )}
+      </div>
+    </li>
   );
-  const list = "ml-1 border-l-2 border-accent/35";
+  const list = "";
   const side = members.filter(m => m.aside);
   return (
     <>
@@ -666,7 +672,7 @@ function factsLine(members: Claim[]) {
 }
 
 /** Laufende Einordnung des Gesprächsthemas: These des Beitrags, stimmen die Fakten, tragen sie die These? */
-function Assessment({ s, card, through }: { s: Snapshot; card: ConversationTopic; through?: number }) {
+function Assessment({ s, card, through, pinned = false }: { s: Snapshot; card: ConversationTopic; through?: number; pinned?: boolean }) {
   const notify = useStore(x => x.notify);
   const [busy, setBusy] = useState(false);
   const stored = assessmentOf(s, card);
@@ -705,36 +711,48 @@ function Assessment({ s, card, through }: { s: Snapshot; card: ConversationTopic
     } finally { setBusy(false); pollSchedule(s.session.id); }
   }
 
-  return <section className="flow-root min-w-0 rounded-xl border border-accent/30 bg-surface-2/50 px-3 py-2" aria-label="Einordnung des Beitrags">
-    {canRun && <span className="float-right ml-2 flex items-center gap-2">
-      {ring && <RefreshRing what={a?.kind === "report" ? "Die Kernaussage" : "Die These"} running={ring.running || busy} from={ring.from} at={ring.at} onRefresh={run} />}
-      {!ring && <button type="button" disabled={busy} aria-busy={busy} onClick={() => void run()} className="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] text-ink-2 hover:border-accent hover:text-accent disabled:opacity-60">
-        <RefreshCw size={11} className={busy ? "animate-spin" : ""} />{a ? "Neu einordnen" : "Jetzt einordnen"}
+  // Am laufenden Thema bleibt der Kringel stehen, auch wenn gerade nichts Neues einzuordnen ist.
+  const waiting = pinned && s.session.status === "running" && !ring && !!a?.thesis;
+  // Erst mit einer These aufklappen. Läuft die Folge, entsteht sie von selbst; sonst bleibt ein kleiner Knopf zum Anstoßen.
+  if (!a?.thesis) {
+    if (!canRun || s.session.status === "running") return null;
+    return <div className="flex justify-end">
+      <button type="button" disabled={busy} aria-busy={busy} onClick={() => void run()} className="-mr-1.5 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-3 hover:bg-fill hover:text-accent disabled:opacity-60">
+        <RefreshCw size={11} className={busy ? "animate-spin" : ""} />{busy ? "Die Einordnung wird geschrieben …" : "These einordnen"}
+      </button>
+    </div>;
+  }
+  const heading = a.kind === "report" ? "Kernaussage der Meldung" : "These des Beitrags";
+  // Einspaltig: Kopfzeile mit Überschrift und Aktion an derselben rechten Kante, darunter Text und Kennzahlen.
+  return <div className="unfold-enter"><div><section className="min-w-0 rounded-[10px] bg-surface-2/70 px-3 py-2.5" aria-label="Einordnung des Beitrags">
+    <div className="flex min-h-6 items-center gap-2">
+      <h3 className="eyebrow min-w-0 truncate">{heading}{a.who ? <span className="font-normal"> · {a.who}</span> : null}</h3>
+      {canRun && ring && <RefreshRing what={a.kind === "report" ? "Die Kernaussage" : "Die These"} running={ring.running || busy} from={ring.from} at={ring.at} onRefresh={run} />}
+      {canRun && waiting && <RefreshRing what={a.kind === "report" ? "Die Kernaussage" : "Die These"} idle running={busy} onRefresh={run} />}
+      {canRun && !ring && !waiting && <button type="button" disabled={busy} aria-busy={busy} onClick={() => void run()} className="-mr-1.5 ml-auto inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-3 hover:bg-fill hover:text-accent disabled:opacity-60">
+        <RefreshCw size={11} className={busy ? "animate-spin" : ""} />Neu einordnen
       </button>}
-    </span>}
-    {a ? <>
-      <Clamp lines={3} className="text-sm font-medium leading-snug text-pretty"><h3 className="mr-1.5 inline text-xs font-semibold text-ink-2">{a?.kind === "report" ? "Kernaussage der Meldung" : "These des Beitrags"}{a?.who ? <span className="font-normal text-ink-3"> · {a.who}</span> : null}{a ? ":" : ""}</h3>{a.thesis}</Clamp>
-      <div className="clear-both mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-        <span className="flex flex-wrap items-center gap-x-2 gap-y-1" title={factsLine(members)}>
-          <span className="text-ink-3">Fakten</span>
-          <VerdictBar st={stats(members.map(c => c.verdict))} className="!h-2 !w-28 shrink-0" />
-          <StatCounts fixed st={stats(members.map(c => c.verdict))} className="!flex-nowrap" />
-        </span>
-        <span className="flex items-center gap-2 whitespace-nowrap">
-          <span className="text-ink-3">These</span>
-          <SupportMeter v={a.support} />
-        </span>
-      </div>
-      {brokenKey.map(c => <p key={c.id} className="mt-1 text-xs" style={{ color: verdictColor(c.verdict) }}>Tragender Fakt {VERDICT_LABEL[c.verdict].toLowerCase()}: {findingOf(c) || c.text}</p>)}
-      {a.supportNote && <p className="mt-1 text-xs text-ink-2">{a.supportNote}</p>}
-      {(!!a.points?.length || a.thesisNote) && <details className="mt-1 text-xs text-ink-2">
-        <summary className="cursor-pointer text-ink-3 hover:text-ink">Argumentationslinie</summary>
-        {!!a.points?.length && <ol className="mt-1 list-decimal space-y-0.5 pl-5 marker:text-ink-3">{a.points.map((x, i) => <li key={i}>{x}</li>)}</ol>}
-        {a.thesisNote && <p className="mt-1">{a.thesisNote}</p>}
-      </details>}
-      {stale && !ring && s.session.status !== "running" && <p className="mt-1 text-[11px] text-ink-3">Seitdem gibt es neue Aussagen oder Prüfergebnisse.</p>}
-    </> : <p className="text-xs text-ink-3"><h3 className="mr-1.5 inline text-xs font-semibold text-ink-2">These des Beitrags:</h3> {busy ? "Die Einordnung wird geschrieben …" : members.length < 2 ? "Die Einordnung erscheint, sobald mindestens zwei Aussagen zum Thema erfasst sind." : s.session.status === "running" ? "Die Einordnung wird gleich geschrieben." : "Noch keine Einordnung – „Jetzt einordnen“ schreibt sie."}</p>}
-  </section>;
+    </div>
+    <Clamp lines={3} className="mt-0.5 text-[14px] font-medium leading-snug text-pretty">{a.thesis}</Clamp>
+    <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
+      <span className="flex flex-wrap items-center gap-x-2 gap-y-1" title={factsLine(members)}>
+        <span className="w-10 text-ink-3">Fakten</span>
+        <VerdictBar st={stats(members.map(c => c.verdict))} className="!h-2 !w-28 shrink-0" />
+        <StatCounts fixed st={stats(members.map(c => c.verdict))} className="!flex-nowrap" />
+      </span>
+      <span className="flex items-center gap-2 whitespace-nowrap">
+        <span className="w-10 text-ink-3">These</span>
+        <SupportMeter v={a.support} />
+      </span>
+    </div>
+    {brokenKey.map(c => <p key={c.id} className="mt-1 text-xs" style={{ color: verdictColor(c.verdict) }}>Tragender Fakt {VERDICT_LABEL[c.verdict].toLowerCase()}: {findingOf(c) || c.text}</p>)}
+    {a.supportNote && <p className="mt-1 text-xs text-ink-2">{a.supportNote}</p>}
+    {(!!a.points?.length || a.thesisNote) && <Disclosure label="Argumentationslinie" className="mt-1 text-xs text-ink-2">
+      {!!a.points?.length && <ol className="mt-1 list-decimal space-y-0.5 pl-5 marker:text-ink-3">{a.points.map((x, i) => <li key={i}>{x}</li>)}</ol>}
+      {a.thesisNote && <p className="mt-1">{a.thesisNote}</p>}
+    </Disclosure>}
+    {stale && !ring && s.session.status !== "running" && <p className="mt-1 text-[11px] text-ink-3">Seitdem gibt es neue Aussagen oder Prüfergebnisse.</p>}
+  </section></div></div>;
 }
 
 /** Wann das nächste Gliederungsfenster das aktuelle Thema fortschreibt. */
@@ -755,25 +773,33 @@ function OutlineRing({ s }: { s: Snapshot }) {
  * Ein Klick klappt den ganzen Text auf und wieder zu.
  */
 function Clamp({ lines, className = "", children }: { lines: number; className?: string; children: React.ReactNode }) {
+  const id = useId();
   const ref = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
-  const [over, setOver] = useState(false);
+  const [size, setSize] = useState({ full: 0, collapsed: 0 });
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const check = () => setOver(el.scrollHeight > el.clientHeight + 1);
-    check();
-    const ro = new ResizeObserver(check);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [children, open]);
-  return <div
-    ref={ref}
-    className={`${className} ${over || open ? "cursor-pointer" : ""}`}
-    style={open ? undefined : { display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: lines, overflow: "hidden" }}
-    title={over && !open ? "Klicken für den ganzen Text" : undefined}
-    onClick={() => (over || open) && setOpen(!open)}
-  >{children}</div>;
+    const measure = () => {
+      const full = el.getBoundingClientRect().height;
+      const collapsed = parseFloat(getComputedStyle(el).lineHeight) * lines;
+      setSize((prev) => prev.full === full && prev.collapsed === collapsed ? prev : { full, collapsed });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [lines]);
+  const over = size.full > size.collapsed + 1;
+  return <div className={className}>
+    <div id={id} className="unfold-text" style={{ maxHeight: open && over ? size.full : size.collapsed || `calc(${lines} * 1lh)` }}>
+      <div ref={ref}>{children}</div>
+    </div>
+    {over && <button type="button" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)} className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-ink-3 hover:text-accent">
+      <ChevronDown size={12} aria-hidden className={`transition-transform ${open ? "rotate-180" : ""}`} />
+      {open ? "Weniger anzeigen" : "Weiterlesen"}
+    </button>}
+  </div>;
 }
 
 const tickerAnchor = (card: ConversationTopic) => "ticker-" + encodeURIComponent(subjectKey(card));
@@ -785,28 +811,30 @@ function ConversationTopicCard({ s, card, through, pinned = false }: { s: Snapsh
   const pending = main.filter(c => c.verdict === "pending").length;
   const link = card.researchGroup ? paths.aspect(s.session.id, card.ownerId) : paths.topic(s.session.id, card.topicId);
   const { bar, panel } = useTopicActions({ s, topicId: card.topicId, aspectId: card.researchGroup ? card.ownerId : undefined, members: card.members, subject: card, through });
-  return <article id={tickerAnchor(card)} className="scroll-mt-[calc(var(--hdr,110px)+180px)] rounded-xl border border-line bg-surface">
-    <div className={pinned ? "@container sticky top-[var(--hdr,110px)] z-20 max-h-[45dvh] overflow-y-auto rounded-t-xl border-b border-line bg-surface px-4 py-3 shadow-sm" : "@container border-b border-line px-4 py-3"}>
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          {pinned && <p className="flex items-center gap-2 text-xs text-ink-3">Aktuell im Gespräch <OutlineRing s={s} /></p>}
-          <Link href={link} className="text-base font-semibold hover:underline">{card.title}</Link>
+  // Einspaltig an einer linken und einer rechten Kante: Kopf (Titel links, Aktionen rechts), Kontext, Einordnung, Fakten.
+  return <article id={tickerAnchor(card)} className="card scroll-mt-[calc(var(--hdr,110px)+180px)]">
+    <div className={pinned ? "sticky top-[var(--hdr,110px)] z-20 max-h-[45dvh] overflow-y-auto rounded-t-[14px] border-b border-line bg-surface px-4 py-3" : "border-b border-line px-4 py-3"}>
+      <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+        <div className="min-w-0 flex-1 basis-60">
+          <p className="flex flex-wrap items-center gap-x-1.5 text-[12px] text-ink-3">
+            {pinned && <><span className="font-medium text-ink-2">Aktuell im Gespräch</span><span aria-hidden>·</span></>}
+            <span className="tabular-nums" title={`${done} von ${main.length} Aussagen geprüft, ${pending} in Prüfung, ${main.filter(isOpenClaim).length} offen`}>{done}/{main.length} geprüft{pending ? ` · ${pending} in Prüfung` : ""}</span>
+          </p>
+          <Link href={link} className="mt-0.5 block text-[15px] leading-snug font-semibold text-balance hover:underline">{card.title}</Link>
         </div>
-        <div className="flex flex-col items-end gap-1">
-          {bar}
-          <span className="text-[11px] text-ink-3 tabular-nums" title={`${done} von ${main.length} Aussagen geprüft, ${pending} in Prüfung, ${main.filter(isOpenClaim).length} offen`}>{done}/{main.length} geprüft · {pending} in Prüfung · {main.filter(isOpenClaim).length} offen</span>
-        </div>
+        <div className="ml-auto shrink-0">{bar}</div>
       </div>
       {panel}
-      <div className="mt-2 grid items-start gap-x-4 gap-y-2 @min-[760px]:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-        <div>
-          <h3 className="text-xs font-semibold text-ink-2">Kontext aus dem Gespräch</h3>
-          <Clamp lines={pinned ? 3 : 4} className="text-sm leading-snug text-ink-2">{card.context || "Für diesen Gesprächsgegenstand liegt noch keine Beschreibung vor."}</Clamp>
+      <div className="mt-3">
+        <div className="flex min-h-5 items-center gap-2">
+          <h3 className="eyebrow">Kontext aus dem Gespräch</h3>
+          {pinned && <OutlineRing s={s} />}
         </div>
-        <Assessment s={s} card={card} through={through} />
+        <Clamp lines={pinned ? 3 : 4} className="mt-0.5 text-[13px] leading-snug text-ink-2">{card.context || "Für diesen Gesprächsgegenstand liegt noch keine Beschreibung vor."}</Clamp>
       </div>
+      <div className="mt-3 empty:hidden"><Assessment s={s} card={card} through={through} pinned={pinned} /></div>
     </div>
-    <div className="p-4"><ClaimRows s={s} members={card.members} centralId={card.central?.id} keyIds={assessmentOf(s, card)?.keyClaimIds} through={through} /></div>
+    <div className="px-4"><ClaimRows s={s} members={card.members} centralId={card.central?.id} keyIds={assessmentOf(s, card)?.keyClaimIds} through={through} /></div>
   </article>;
 }
 
@@ -818,13 +846,13 @@ function ClaimCard({ s, c, dim }: { s: Snapshot; c: Claim; dim: boolean }) {
     <Link
       href={paths.claim(sid, c.id)}
       data-tile
-      className={`group relative flex flex-col gap-3 overflow-hidden rounded-2xl border border-line bg-surface p-4 pl-5 transition hover:-translate-y-0.5 hover:shadow-md ${dim ? "opacity-40 hover:opacity-80" : ""} ${isFresh(fresh, c.id) ? "is-fresh" : ""}`}
+      className={`card group relative flex flex-col gap-3 overflow-hidden p-4 pl-5 transition-colors hover:border-line-strong ${dim ? "opacity-40 hover:opacity-80" : ""} ${isFresh(fresh, c.id) ? "is-fresh" : ""}`}
       style={{ viewTransitionName: `vt-${c.id}` } as React.CSSProperties}
     >
-      <span className="absolute inset-y-0 left-0 w-1" style={{ background: verdictColor(c.verdict) }} />
+      <span className="absolute inset-y-3 left-0 w-[3px] rounded-r-full" style={{ background: verdictColor(c.verdict) }} />
       <div className="flex items-start justify-between gap-3">
         <VerdictBadge v={c.verdict} />
-        <ArrowUpRight size={16} className="shrink-0 text-ink-3 transition group-hover:text-ink" />
+        <ChevronRight size={15} className="shrink-0 text-ink-3 opacity-0 transition-opacity group-hover:opacity-100" />
       </div>
       {findingOf(c) ? (
         <>
@@ -837,7 +865,6 @@ function ClaimCard({ s, c, dim }: { s: Snapshot; c: Claim; dim: boolean }) {
         <p className="text-[15px] leading-snug font-medium text-pretty">{c.text}</p>
       )}
       <div className="mt-auto flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3">
-        <Relevance value={c.checkworthiness} showLabel={false} />
         <SpeakerTag s={s} id={c.speakerId} segmentId={c.segmentId} />
         <TimeButton t={c.start} />
         {c.sources.length > 0 && <span>{c.sources.length} {c.sources.length === 1 ? "Quelle" : "Quellen"}</span>}
@@ -849,7 +876,7 @@ function ClaimCard({ s, c, dim }: { s: Snapshot; c: Claim; dim: boolean }) {
               e.stopPropagation();
               void requestCheck(s.session.id, c.id, notify);
             }}
-            className="ml-auto inline-flex items-center gap-1 rounded-full border border-line px-2.5 py-1 font-medium text-ink-2 hover:border-accent hover:text-accent"
+            className="btn btn-sm ml-auto text-ink-2"
           >
             <Search size={12} /> Prüfen
           </button>
@@ -869,7 +896,7 @@ function ObjectionBox({ s, c }: { s: Snapshot; c: Claim }) {
     return (
       <div className="mt-6 text-[13px]">
         {c.userNote && (
-          <p className="mb-2 rounded-xl border border-line bg-surface-2/60 px-3 py-2 text-ink-2">
+          <p className="mb-2 rounded-[10px] bg-surface-2/70 px-3 py-2 text-ink-2">
             <span className="font-medium text-ink">Dein Einwand:</span> {c.userNote}
           </p>
         )}
@@ -888,7 +915,7 @@ function ObjectionBox({ s, c }: { s: Snapshot; c: Claim }) {
         onChange={(e) => setText(e.target.value)}
         rows={3}
         placeholder="z. B. „Die Zahl stammt aus dem Bericht 2024, siehe https://…“"
-        className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-[13px] outline-none focus:border-accent"
+        className="field"
       />
       <p className="text-xs text-ink-3">Die Prüfung läuft danach neu und berücksichtigt deinen Hinweis. Der bisherige Befund bleibt erhalten, falls sie fehlschlägt.</p>
       <div className="flex gap-2">
@@ -899,11 +926,11 @@ function ObjectionBox({ s, c }: { s: Snapshot; c: Claim }) {
             void requestCheck(s.session.id, c.id, notify, { note: text });
             setOpen(false);
           }}
-          className="rounded-full bg-ink px-3.5 py-1.5 text-[13px] font-medium text-bg disabled:opacity-40"
+          className="btn btn-primary"
         >
           Mit Einwand erneut prüfen
         </button>
-        <button type="button" onClick={() => setOpen(false)} className="rounded-full px-3 py-1.5 text-[13px] text-ink-3 hover:text-ink">
+        <button type="button" onClick={() => setOpen(false)} className="btn">
           Abbrechen
         </button>
       </div>
@@ -921,8 +948,8 @@ export function ClaimLevel({ s }: { s: Snapshot }) {
   return (
     <>
       <FactNavigator s={s} current={c} />
-      <article className="mb-6 overflow-hidden rounded-2xl border border-line bg-surface" style={{ viewTransitionName: `vt-${c.id}` } as React.CSSProperties}>
-        <div className="h-1.5" style={{ background: verdictColor(c.verdict) }} />
+      <article className="card mb-6 overflow-hidden" style={{ viewTransitionName: `vt-${c.id}` } as React.CSSProperties}>
+        <div className="h-1" style={{ background: verdictColor(c.verdict) }} />
         <div className="p-5 sm:p-7">
           <div className="mb-3 flex flex-wrap items-center gap-3">
             <VerdictBadge v={c.verdict} size="lg" />
@@ -937,27 +964,27 @@ export function ClaimLevel({ s }: { s: Snapshot }) {
             )}
             <Relevance value={c.checkworthiness} />
             <span className="text-xs text-ink-3">· {aspect?.title}</span>
-            {c.byUser && <span className="rounded-full border border-line px-2 py-0.5 text-[11px] text-ink-3">Von dir markiert</span>}
-            {c.aside && <span className="rounded-full border border-line px-2 py-0.5 text-[11px] text-ink-3">Beiwerk</span>}
+            {c.byUser && <span className="text-xs text-ink-3">· Von dir markiert</span>}
+            {c.aside && <span className="text-xs text-ink-3">· Beiwerk</span>}
           </div>
           {c.verdict === "pending" && c.finding && (
-            <p className="mb-3 inline-flex items-center gap-1.5 rounded-full bg-pending/10 px-2.5 py-1 text-xs text-ink-2">
+            <p className="mb-3 inline-flex items-center gap-1.5 rounded-[7px] bg-pending/10 px-2.5 py-1 text-xs text-ink-2">
               <RefreshCw size={12} className="animate-spin" /> Wird aktualisiert – darunter steht der bisherige Befund.
             </p>
           )}
           {findingOf(c) ? (
             <>
-              <h1 className="text-xl leading-snug font-semibold text-pretty sm:text-2xl">{findingOf(c)}</h1>
+              <h1 className="text-xl leading-snug font-bold text-pretty sm:text-[24px]">{findingOf(c)}</h1>
               <p className="mt-3 text-[15px] leading-relaxed text-ink-2">
-                <span className="mr-1.5 text-[11px] font-semibold tracking-wider text-ink-3 uppercase">Behauptet wurde</span>
+                <span className="mr-1.5 text-[12px] font-semibold text-ink-3">Behauptet wurde</span>
                 {c.text}
               </p>
             </>
           ) : (
-            <h1 className="text-xl leading-snug font-semibold text-pretty sm:text-2xl">{c.text}</h1>
+            <h1 className="text-xl leading-snug font-bold text-pretty sm:text-[24px]">{c.text}</h1>
           )}
 
-          <figure className="mt-5 rounded-xl bg-surface-2/70 p-4">
+          <figure className="mt-5 rounded-[10px] bg-surface-2/70 p-4">
             <Quote size={16} className="mb-1 text-ink-3" />
             <blockquote className="text-[15px] leading-relaxed italic">„{c.quote}“</blockquote>
             <figcaption className="mt-2 flex items-center gap-3 text-xs">
@@ -967,7 +994,7 @@ export function ClaimLevel({ s }: { s: Snapshot }) {
           </figure>
 
           <section className="mt-6">
-            <h2 className="mb-2 text-[13px] font-semibold text-ink-2">Begründung</h2>
+            <h2 className="mb-2 text-[13px] font-semibold">Begründung</h2>
             <p className="max-w-3xl text-[15px] leading-relaxed">
               {c.reasoning ||
                 (c.verdict === "pending" ? "Die Prüfung läuft – Claude recherchiert gerade …" : c.verdict === "unchecked" ? "Diese Aussage wurde noch nicht geprüft." : "–")}
@@ -976,11 +1003,11 @@ export function ClaimLevel({ s }: { s: Snapshot }) {
 
           {c.sources.length > 0 && (
             <section className="mt-6">
-              <h2 className="mb-2 text-[13px] font-semibold text-ink-2">Quellen</h2>
+              <h2 className="mb-2 text-[13px] font-semibold">Quellen</h2>
               <ul className="grid gap-2 sm:grid-cols-2">
                 {c.sources.map((src, i) => (
                   <li key={i}>
-                    <a href={src.url} target="_blank" rel="noreferrer" className="group flex items-start gap-3 rounded-xl border border-line p-3 hover:border-accent">
+                    <a href={src.url} target="_blank" rel="noreferrer" className="group flex items-start gap-3 rounded-[10px] border border-line p-3 hover:border-line-strong hover:bg-surface-2/40">
                       <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-md bg-surface-2 text-[11px] font-semibold text-ink-2">{i + 1}</span>
                       <span className="min-w-0">
                         <span className="block text-[13px] font-medium group-hover:text-accent">{src.title}</span>
@@ -1002,7 +1029,7 @@ export function ClaimLevel({ s }: { s: Snapshot }) {
               type="button"
               onClick={() => void requestCheck(s.session.id, c.id, notify)}
               disabled={c.verdict === "not_checkable" || c.verdict === "pending"}
-              className="inline-flex items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[13px] font-medium text-ink-2 hover:border-accent hover:text-accent disabled:opacity-40"
+              className="btn"
             >
               <RefreshCw size={13} /> {c.verdict === "unchecked" ? "Jetzt prüfen" : "Erneut prüfen"}
             </button>
@@ -1012,10 +1039,10 @@ export function ClaimLevel({ s }: { s: Snapshot }) {
 
       <section className="mb-6">
         <SectionTitle>Im Gespräch (±30 s)</SectionTitle>
-        <div className="space-y-1 rounded-2xl border border-line bg-surface p-3">
+        <div className="card space-y-1 p-3">
           {segs.map((x) => (
             <div key={x.id} className={`flex gap-3 rounded-lg px-2 py-1.5 text-[14px] leading-relaxed ${x.id === c.segmentId ? "bg-accent/10" : "text-ink-2"}`}>
-              <span className="w-12 shrink-0 pt-0.5 font-mono text-[11px] text-ink-3 tabular-nums">{fmtTime(x.start)}</span>
+              <span className="w-12 shrink-0 pt-0.5 text-[11px] text-ink-3 tabular-nums">{fmtTime(x.start)}</span>
               <span className="w-16 shrink-0 truncate pt-px text-xs">
                 <SpeakerTag s={s} id={x.speakerId} segmentId={x.id} />
               </span>
@@ -1036,7 +1063,7 @@ function TickerFilter() {
   const setEssential = useStore((x) => x.setEssentialFactsOnly);
   return (
     <div className="flex items-center text-[11px] text-ink-3">
-      <div className="flex h-7 items-center rounded-full border border-line bg-surface p-0.5" role="radiogroup" aria-label="Aussagen im Ticker anzeigen">
+      <div className="seg" role="radiogroup" aria-label="Aussagen im Ticker anzeigen">
         {([false, true] as const).map((value) => (
           <button
             key={String(value)}
@@ -1045,7 +1072,6 @@ function TickerFilter() {
             aria-checked={essential === value}
             onClick={() => setEssential(value)}
             title={value ? "Nur zeigen, was in diesem Gespräch etwas trägt" : "Alle erkannten Aussagen anzeigen, Beiwerk eingeklappt"}
-            className={`h-full whitespace-nowrap rounded-full px-2.5 font-medium transition ${essential === value ? "bg-surface-2 text-ink shadow-sm" : "text-ink-3 hover:text-ink"}`}
           >
             {value ? "Wesentliche" : "Alle Aussagen"}
           </button>
@@ -1100,11 +1126,11 @@ function FactNavigator({ s, current }: { s: Snapshot; current: Claim }) {
   const groups = topicsSorted(s)
     .map((t) => ({ t, claims: seq.claims.filter((c) => s.aspects.find((a) => a.id === c.aspectId)?.topicId === t.id) }))
     .filter((g) => g.claims.length);
-  const btn = "inline-flex h-9 items-center gap-1 rounded-full border border-line bg-surface px-3 text-[13px] font-medium text-ink-2 hover:border-ink-3/50 hover:text-ink disabled:pointer-events-none disabled:opacity-35";
+  const btn = "btn h-8 text-ink-2 disabled:pointer-events-none";
 
   return (
     <div className="sticky top-[calc(var(--hdr,110px)+8px)] z-20 mb-4" ref={box}>
-      <div className="flex items-center gap-2 rounded-full border border-line bg-bg/90 p-1.5 shadow-sm backdrop-blur-md">
+      <div className="flex items-center gap-2 rounded-[12px] bg-bg/85 p-1 backdrop-blur-md">
         <button onClick={() => go(back, "out")} className={`${btn} min-w-0 pl-2.5`} title={`Zurück zu „${backLabel}“ (Esc)`}>
           <X size={15} className="shrink-0" />
           <span className="hidden truncate sm:inline">Zurück zu {backLabel}</span>
@@ -1129,13 +1155,13 @@ function FactNavigator({ s, current }: { s: Snapshot; current: Claim }) {
         </div>
       </div>
       {open && (
-        <div ref={listRef} className="absolute top-full right-0 left-0 z-30 mt-2 max-h-[60vh] overflow-auto rounded-2xl border border-line bg-surface p-2 shadow-2xl scrollbar-thin sm:left-auto sm:w-[30rem]">
+        <div ref={listRef} className="menu absolute top-full right-0 left-0 z-30 mt-2 max-h-[60vh] overflow-auto scrollbar-thin sm:left-auto sm:w-[30rem]">
           <div className="px-2 pt-1 pb-2 text-[11px] text-ink-3">
             {seq.filtered ? "Aussagen im aktuellen Filter" : "Alle Aussagen der Folge"} · {topic?.title} › {aspect?.title}
           </div>
           {groups.map(({ t, claims }) => (
             <div key={t.id} className="mb-1">
-              <div className="sticky top-0 bg-surface px-2 py-1 text-[11px] font-semibold tracking-wide text-ink-3 uppercase">{t.title}</div>
+              <div className="menu-label sticky top-0 bg-surface">{t.title}</div>
               {claims.map((c) => (
                 <button
                   key={c.id}
@@ -1144,7 +1170,7 @@ function FactNavigator({ s, current }: { s: Snapshot; current: Claim }) {
                     setOpen(false);
                     go(paths.claim(sid, c.id), "jump");
                   }}
-                  className={`flex w-full items-start gap-2.5 rounded-lg px-2 py-1.5 text-left text-[13px] ${c.id === current.id ? "bg-surface-2 font-semibold" : "hover:bg-surface-2"}`}
+                  className={`flex w-full items-start gap-2.5 rounded-md px-2 py-1.5 text-left text-[13px] ${c.id === current.id ? "bg-fill font-semibold" : "hover:bg-fill"}`}
                 >
                   <span className="mt-[5px] h-3 w-[3px] shrink-0 rounded-full" style={{ background: verdictColor(c.verdict) }} />
                   <span className="line-clamp-2 flex-1">{findingOf(c) || c.text}</span>
@@ -1176,7 +1202,7 @@ export function SiblingPager() {
   const prev = sib.ids[i - 1];
   const next = sib.ids[i + 1];
   const noun = { topic: "Thema", aspect: "Unterthema", claim: "Aussage" }[sib.kind];
-  const cell = "group flex min-w-0 flex-1 flex-col rounded-xl border border-line bg-surface px-4 py-3 hover:border-ink-3/50";
+  const cell = "card group flex min-w-0 flex-1 flex-col px-4 py-3 hover:border-line-strong";
   return (
     <nav className="mt-8 flex items-stretch gap-3" aria-label={`Weitere ${noun}`}>
       {prev ? (
@@ -1203,13 +1229,13 @@ export function SiblingPager() {
 }
 
 function Empty({ text }: { text: string }) {
-  return <div className="rounded-2xl border border-dashed border-line p-10 text-center text-sm text-ink-3">{text}</div>;
+  return <div className="rounded-[14px] border border-dashed border-line-strong p-10 text-center text-[13px] text-ink-3">{text}</div>;
 }
 
 function Missing() {
   const sid = useSessionId();
   return (
-    <div className="rounded-2xl border border-dashed border-line p-10 text-center text-sm text-ink-3">
+    <div className="rounded-[14px] border border-dashed border-line-strong p-10 text-center text-[13px] text-ink-3">
       Dieses Element gibt es nicht mehr.{" "}
       <Link href={paths.session(sid)} dir="out" className="text-accent underline">
         Zur Übersicht
@@ -1222,6 +1248,35 @@ export { VERDICT_LABEL, Link };
 
 // ---------------------------------------------------------------------------
 
+/** Sprungmenü zu den Themenkarten: das laufende Thema oben, darunter die früheren mit ihrer Startzeit. */
+function TickerJump({ cards, current, onJump }: { cards: ConversationTopic[]; current?: ConversationTopic | null; onJump: (anchor: string) => void }) {
+  const earlier = current ? cards.slice(1) : cards;
+  const item = (card: ConversationTopic, close: () => void) => (
+    <button key={tickerAnchor(card)} type="button" role="menuitem" className="menu-item items-baseline" onClick={() => (close(), onJump(tickerAnchor(card)))}>
+      <span className="min-w-0 flex-1 text-left leading-snug text-pretty">{card.title}</span>
+      {card.members.length > 0 && <span className="shrink-0 text-[11px] tabular-nums text-ink-3">{fmtTime(Math.min(...card.members.map(c => c.start)))}</span>}
+    </button>
+  );
+  return <div className="ml-auto">
+    <Menu
+      width="w-80"
+      trigger={({ open, toggle }) => (
+        <button type="button" disabled={!cards.length} aria-expanded={open} aria-label="Zu Thema im Ticker springen" onClick={toggle} className="btn btn-sm text-ink-2 disabled:opacity-40">
+          <List size={13} /> Themen <ChevronDown size={12} className={open ? "rotate-180" : ""} />
+        </button>
+      )}
+    >
+      {(close) => (
+        <div className="scrollbar-thin max-h-[min(24rem,60vh)] overflow-y-auto">
+          {current && <><div className="menu-label">Aktuell im Gespräch</div>{item(current, close)}</>}
+          {current && earlier.length > 0 && <div className="menu-sep" />}
+          {earlier.length > 0 && <><div className="menu-label">{current ? "Davor" : "Springen zu"}</div>{earlier.map(card => item(card, close))}</>}
+        </div>
+      )}
+    </Menu>
+  </div>;
+}
+
 /** Both tickers use the same heard subjects, visible rows and check targets. */
 function ConversationTicker({ s, playback = false }: { s: Snapshot; playback?: boolean }) {
   const [limit, setLimit] = useState(8);
@@ -1229,7 +1284,6 @@ function ConversationTicker({ s, playback = false }: { s: Snapshot; playback?: b
   const filter = useStore(x => x.filter);
   const sort = useStore(x => x.sort);
   const essential = useStore(x => x.essentialFactsOnly);
-  const notify = useStore(x => x.notify);
   const { current, history } = tickerAt(s, filter, essential, sort, playback ? time : Infinity);
   const wholeDetail = useDetailControl({ s, short: true });
   const allCards = [...(current ? [current] : []), ...history];
@@ -1239,23 +1293,17 @@ function ConversationTicker({ s, playback = false }: { s: Snapshot; playback?: b
   };
   const lastText = !playback && [s.segments.at(-1)?.text, s.interim?.text].filter(Boolean).join(" ");
   return <section className="mb-6 space-y-3" aria-label={playback ? "Live-Ticker zur Wiedergabe" : "Live-Ticker"}>
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-      {/* Die Ansicht heißt schon „Live“; sichtbar nur mit der Wiedergabezeit. */}
-      <h2 className={playback ? "text-sm font-semibold tabular-nums" : "sr-only"}>{playback ? `Live-Ticker · ${fmtTime(time)}` : "Live-Ticker"}</h2>
+    {/* Eine ruhige Zeile über dem Inhalt; Gliederung überarbeiten und Prüfstufe liegen im Menü „…“ der Folge. */}
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-[17px]">
       <TickerFilter />
-      {!playback && wholeDetail.button}
-      <select disabled={!allCards.length} aria-label="Zu Thema im Ticker springen" value="" onChange={event => jumpTo(event.target.value)} className="h-7 w-40 rounded-full border border-line bg-surface px-2.5 text-xs font-medium text-ink-2 disabled:opacity-40">
-        <option value="">Springen zu …</option>
-        {allCards.map((card, i) => <option key={tickerAnchor(card)} value={tickerAnchor(card)}>{i === 0 && current ? `Aktuelles Thema: ${card.title}` : card.title}</option>)}
-      </select>
-      {s.session.source !== "demo" && <span className="ml-auto flex items-center gap-2 text-[11px] text-ink-3">
-        <span title="Was automatisch geprüft wird">Prüfen</span> <CheckLevelPicker compact onSaved={notify} throttledSessionId={s.session.throttle === "on" ? s.session.id : undefined} />
-      </span>}
+      {/* Die Ansicht heißt schon „Live“; sichtbar nur mit der Wiedergabezeit. */}
+      <h2 className={playback ? "text-[13px] font-semibold tabular-nums" : "sr-only"}>{playback ? `Live-Ticker · ${fmtTime(time)}` : "Live-Ticker"}</h2>
+      <TickerJump cards={allCards} current={current} onJump={jumpTo} />
     </div>
-    {!playback && wholeDetail.panel}
+    {wholeDetail.panel}
     {current && <ConversationTopicCard key={subjectKey(current)} s={s} card={current} through={playback ? time : undefined} pinned />}
     {history.slice(0, limit).map(card => <ConversationTopicCard key={subjectKey(card)} s={s} card={card} through={playback ? time : undefined} />)}
-    {history.length > limit && <button className="text-sm text-accent" onClick={() => setLimit(n => n + 8)}>Weitere Einträge anzeigen</button>}
+    {history.length > limit && <button className="btn mx-auto flex" onClick={() => setLimit(n => n + 8)}>Weitere Einträge anzeigen</button>}
     {!current && !history.length && <Empty text="Sobald zu dieser Stelle Themen oder Aussagen vorliegen, erscheinen sie hier." />}
     {lastText && <blockquote className="text-sm italic text-ink-3">„{lastText.slice(-220)}“</blockquote>}
     {!playback && <TopicTimeline s={s} currentId={current?.topicId} />}
@@ -1285,7 +1333,7 @@ function TopicTimeline({ s, currentId }: { s: Snapshot; currentId?: string }) {
   return (
     <div className="mt-4 border-t border-line pt-3">
       <div className="mb-1 flex items-baseline justify-between text-[11px] text-ink-3">
-        <span className="font-semibold tracking-wider uppercase">Themenbereiche der Folge</span>
+        <span className="text-[12px] font-semibold text-ink-2">Themenbereiche der Folge</span>
         <span>Zeitpunkt in der Folge</span>
       </div>
       <ol ref={listRef} className="max-h-72 overflow-y-auto pr-1">
@@ -1297,7 +1345,7 @@ function TopicTimeline({ s, currentId }: { s: Snapshot; currentId?: string }) {
             <li key={t.id} className="relative pl-5">
               {i < rows.length - 1 && <span className="absolute top-4 bottom-0 left-[5px] w-px bg-line" />}
               <span className={`absolute top-[11px] left-0 size-[11px] rounded-full border-2 ${current ? "border-bad bg-bad" : "border-ink-3/50 bg-surface"}`} />
-              <Link href={paths.topic(sid, t.id)} className="block rounded-lg px-2 py-1.5 hover:bg-line/40">
+              <Link href={paths.topic(sid, t.id)} className="block rounded-md px-2 py-1.5 hover:bg-fill">
                 <span className="flex items-baseline gap-2">
                   <span className={`min-w-0 flex-1 truncate text-[13px] ${current ? "font-semibold text-ink" : "text-ink-2"}`}>{t.title}</span>
                   {current && <span className="shrink-0 text-[11px] font-medium text-bad">jetzt</span>}
@@ -1305,7 +1353,7 @@ function TopicTimeline({ s, currentId }: { s: Snapshot; currentId?: string }) {
                 <span className="mt-0.5 flex items-center gap-2 text-[11px] text-ink-3 tabular-nums">
                   <span>{when}</span>
                   {claims.length > 0 && <span>· {claims.length} {claims.length === 1 ? "Aussage" : "Aussagen"}</span>}
-                  <StatCounts st={st} className="ml-auto text-[11px]" />
+                  <StatCounts st={{ ...st, ok: 0, open: 0, notCheckable: 0 }} className="ml-auto text-[11px]" />
                 </span>
               </Link>
             </li>

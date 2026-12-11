@@ -1,44 +1,84 @@
-/* Gemeinsame Farben für Haupt-App und statisches Mithörfenster. */
+/*
+  Gemeinsame Farben für Haupt-App und statisches Mithörfenster (public/aufnahme.html).
+
+  Design (Einstellungen → Allgemein) steht als data-theme auf <html>:
+    (kein Attribut) = System, light = Hell, dark = Dunkel, black = Schwarz, warm = Warm (folgt Hell/Dunkel des Systems).
+  Jede Farbe ist ein light-dark()-Paar; color-scheme entscheidet, welche Hälfte gilt.
+  Das passt auch native Bedienelemente und Scrollleisten an.
+*/
 :root {
-  --bg: #f6f5f2;
-  --surface: #ffffff;
-  --surface-2: #efede8;
-  --line: #e2dfd8;
-  --ink: #1d1c1a;
-  --ink-2: #57544e;
-  --ink-3: #8b877f;
-  --accent: #2f5bd3;
-  --ok: #1f9d6b;
-  --warn: #d48a12;
-  --bad: #d23f4a;
-  --unsup: #7b7f8c;
-  --open: #cfccc4;
-  --pending: #2f7fd3;
-  --sp0: #2f5bd3;
-  --sp1: #b4508f;
-  --sp2: #138a8a;
-  --sp3: #a66a12;
+  color-scheme: light dark;
+
+  --bg: light-dark(#f7f7f8, #1e1e1f);
+  --surface: light-dark(#ffffff, #282829);
+  --surface-2: light-dark(#f0f0f2, #323234);
+  --line: light-dark(#e4e4e7, #3a3a3c);
+  --line-strong: light-dark(#d2d2d7, #4a4a4d);
+  --ink: light-dark(#1d1d1f, #f5f5f7);
+  --ink-2: light-dark(#5f5f66, #b0b0b5);
+  --ink-3: light-dark(#8e8e93, #7f7f84);
+
+  /* Flächen der nativen Bedienelemente */
+  --sidebar: light-dark(#eeeef0, #252527);
+  --fill: light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.08));
+  --control: light-dark(#e6e6e9, #353537);
+  --control-on: light-dark(#ffffff, #636366);
+  --knob: #ffffff;
+
+  --accent: light-dark(#007aff, #0a84ff);
+  --ok: light-dark(#1f8f4e, #32c766);
+  --warn: light-dark(#b8740a, #f0a93b);
+  --attention: light-dark(#f5c542, #e6b632);
+  --bad: light-dark(#d63a3f, #ff6461);
+  --unsup: light-dark(#767b88, #9aa0ad);
+  --open: light-dark(#d1d1d6, #4a4a4d);
+  --pending: light-dark(#2f7fd3, #64a6f0);
+
+  --sp0: light-dark(#2f5bd3, #7c9cf5);
+  --sp1: light-dark(#b4508f, #e07cbb);
+  --sp2: light-dark(#138a8a, #45c2c2);
+  --sp3: light-dark(#a66a12, #e0a450);
+
+  --shadow-pop: 0 12px 32px light-dark(rgb(0 0 0 / 0.14), rgb(0 0 0 / 0.5)), 0 0 0 0.5px light-dark(rgb(0 0 0 / 0.12), rgb(255 255 255 / 0.12));
+  --shadow-control: 0 0.5px 1.5px light-dark(rgb(0 0 0 / 0.14), rgb(0 0 0 / 0.4)), 0 0 0 0.5px light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.06));
+  --font-system: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro", system-ui, "Segoe UI", "Helvetica Neue", sans-serif;
+  --font-mono-system: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+
+  /* Breite der Transkriptspalte (Einstellungen → Allgemein) */
+  --transcript-w: min(400px, 32vw);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #141413;
-    --surface: #1d1d1b;
-    --surface-2: #262624;
-    --line: #34332f;
-    --ink: #f0eee9;
-    --ink-2: #b6b2a9;
-    --ink-3: #807c74;
-    --accent: #7c9cf5;
-    --ok: #3cc28b;
-    --warn: #e9a73a;
-    --bad: #f0646d;
-    --unsup: #9aa0ad;
-    --open: #4a4843;
-    --pending: #64a6f0;
-    --sp0: #7c9cf5;
-    --sp1: #e07cbb;
-    --sp2: #45c2c2;
-    --sp3: #e0a450;
-  }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+/* Schwarz: echtes Schwarz für OLED und dunkle Räume */
+:root[data-theme="black"] {
+  color-scheme: dark;
+  --bg: #000000;
+  --surface: #121213;
+  --surface-2: #1c1c1e;
+  --line: #262628;
+  --line-strong: #38383a;
+  --sidebar: #0d0d0e;
+  --control: #1f1f21;
+  --control-on: #48484a;
 }
+
+/* Warm: Papierton bei Tag, warmes Dunkel bei Nacht (folgt dem System) */
+:root[data-theme="warm"] {
+  --bg: light-dark(#faf7f2, #1f1d1a);
+  --surface: light-dark(#fffdf9, #292622);
+  --surface-2: light-dark(#f2ede4, #33302a);
+  --line: light-dark(#e8e1d5, #3d3832);
+  --line-strong: light-dark(#d9d0c1, #4d4740);
+  --ink: light-dark(#2a2520, #f3eee6);
+  --ink-2: light-dark(#6b6258, #bab1a5);
+  --ink-3: light-dark(#9a9086, #877e73);
+  --sidebar: light-dark(#f2ece2, #24211d);
+  --control: light-dark(#e9e2d6, #36322c);
+  --control-on: light-dark(#fffdf9, #5c564e);
+  --open: light-dark(#d9d0c1, #4d4740);
+}
+
+:root[data-width="narrow"] { --transcript-w: min(340px, 28vw); }
+:root[data-width="wide"] { --transcript-w: min(540px, 40vw); }

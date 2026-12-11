@@ -1,6 +1,5 @@
 "use client";
 import { ArrowRight, BookOpen, Link2, Loader2, Radio } from "lucide-react";
-import Link from "next/link";
 import { useState } from "react";
 import { useCheckThreshold } from "@/components/CheckLevel";
 import { durationMinutes, estimateCheckCost, levelOf } from "@/lib/checklevels";
@@ -32,7 +31,7 @@ export function StartActions({ ready }: { ready: boolean }) {
     const data = await res.json();
     if (!res.ok) {
       setBusy(false);
-      if (data.needsSettings) window.location.href = "/settings";
+      if (data.needsSettings) window.location.href = "/settings#claude";
       else setErr(data.error ?? "Fehler");
       return;
     }
@@ -54,98 +53,92 @@ export function StartActions({ ready }: { ready: boolean }) {
     setFeed(data);
   }
 
-  const card = "rounded-2xl border border-line bg-surface p-5";
   return (
-    <div className="mb-12 grid gap-3 sm:grid-cols-2">
-      <div className={`${card} flex flex-col`}>
-        <div className="mb-2 flex items-center gap-2 font-semibold">
-          <Radio size={18} /> Live mithören
-        </div>
-        <p className="text-[13px] text-ink-2">Einen Browser-Tab (z. B. Spotify Web, YouTube, ARD Audiothek) teilen – die Gliederung wächst beim Hören. Am besten in Chrome.</p>
-        <button
-          disabled={busy || !ready}
-          onClick={() => create({ source: "live" })}
-          className="mt-4 inline-flex items-center gap-2 self-start rounded-full bg-ink px-4 py-2 text-[13px] font-medium text-bg disabled:opacity-40"
-        >
-          Neue Live-Session <ArrowRight size={14} />
-        </button>
-      </div>
-
-      <div className={card}>
-        <div className="mb-2 flex items-center gap-2 font-semibold">
-          <Link2 size={18} /> Episode laden
-        </div>
-        <form onSubmit={load} className="flex gap-2">
-          <input
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            placeholder="Webseite, Apple Podcasts, RSS oder MP3"
-            className="min-w-0 flex-1 rounded-full border border-line bg-bg px-3.5 py-2 text-[13px] outline-none focus:border-accent"
-            disabled={!ready}
-          />
-          <button disabled={busy || !ready || !url.trim()} className="inline-flex items-center gap-1.5 rounded-full bg-ink px-4 py-2 text-[13px] font-medium text-bg disabled:opacity-40">
-            {busy ? <Loader2 size={14} className="animate-spin" /> : <ArrowRight size={14} />}
-          </button>
-        </form>
-        <div className="mt-3 flex gap-1 rounded-full bg-surface-2 p-0.5 text-xs">
-          {(
-            [
-              ["complete", "Komplett analysieren", "Ganze Folge vorab gliedern und prüfen"],
-              ["follow", "Mitlaufen", "Gliederung wächst, während du die Folge abspielst"],
-            ] as const
-          ).map(([k, label, title]) => (
-            <button key={k} type="button" title={title} onClick={() => setMode(k)} className={`flex-1 rounded-full px-3 py-1.5 font-medium ${mode === k ? "bg-surface text-ink shadow-sm" : "text-ink-3"}`}>
-              {label}
+    <section className="mb-10" aria-label="Neue Folge">
+      <div className="card">
+        <div className="card-row flex-col items-stretch gap-3">
+          <div>
+            <div className="flex items-center gap-2 text-[13px] font-medium"><Link2 size={15} className="text-ink-2" /> Episode laden</div>
+            <p className="mt-0.5 text-[12px] text-ink-2">Webseite, Apple Podcasts, RSS-Feed oder direkter Audio-Link.</p>
+          </div>
+          <form onSubmit={load} className="flex gap-2">
+            <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" aria-label="Adresse der Episode oder des Feeds" className="field h-8" disabled={!ready} />
+            <button disabled={busy || !ready || !url.trim()} className="btn btn-primary h-8 shrink-0">
+              {busy ? <Loader2 size={14} className="animate-spin" /> : <ArrowRight size={14} />} Laden
             </button>
-          ))}
-        </div>
-        {level && (
-          <p className="mt-3 text-xs text-ink-3">
-            Automatisch geprüft wird: <span className="font-medium text-ink-2">{level.label}</span> ({level.hint}, {level.cost}).{" "}
-            <Link href="/settings" className="underline hover:text-accent">Ändern</Link>
-          </p>
-        )}
-      </div>
-
-      <div className="sm:col-span-2">
-        {showNotes ? (
-          <div className={card}>
-            <div className="mb-1 flex items-center gap-2 text-[13px] font-semibold">
-              <BookOpen size={15} /> Kontext zur Folge <span className="font-normal text-ink-3">(optional)</span>
+          </form>
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <div className="seg" role="radiogroup" aria-label="Analyse">
+              {(
+                [
+                  ["complete", "Komplett analysieren", "Ganze Folge vorab gliedern und prüfen"],
+                  ["follow", "Mitlaufen", "Gliederung wächst, während du die Folge abspielst"],
+                ] as const
+              ).map(([k, label, title]) => (
+                <button key={k} type="button" role="radio" aria-checked={mode === k} title={title} onClick={() => setMode(k)}>
+                  {label}
+                </button>
+              ))}
             </div>
-            <p className="mb-2 text-xs text-ink-3">Name der Sendung, Link zur Webseite oder Shownotes, Namen der Hosts – Mit eigenen Hinweisen beauftragst du eine zusätzliche Recherche. Vorhandene Folgenbeschreibungen aus dem Feed nutzt die App direkt.</p>
+            {level && (
+              <p className="text-[12px] text-ink-3" title={`${level.hint}, ${level.cost}`}>
+                Automatisch prüfen: <span className="text-ink-2">{level.label}</span> · <a href="/settings#pruefen" className="hover:text-accent hover:underline">Ändern</a>
+              </p>
+            )}
+          </div>
+        </div>
+        <div className="card-row">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 text-[13px] font-medium"><Radio size={15} className="text-ink-2" /> Live mithören</div>
+            <p className="mt-0.5 text-[12px] text-ink-2">Einen Browser-Tab mit dem Podcast teilen (am besten in Chrome). Die Gliederung wächst beim Hören.</p>
+          </div>
+          <button disabled={busy || !ready} onClick={() => create({ source: "live" })} className="btn shrink-0">
+            Live starten
+          </button>
+        </div>
+        <div className={`card-row ${showNotes ? "flex-col items-stretch gap-2" : ""}`}>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 text-[13px] font-medium"><BookOpen size={15} className="text-ink-2" /> Kontext zur Folge <span className="font-normal text-ink-3">optional</span></div>
+            <p className="mt-0.5 text-[12px] text-ink-2">
+              {showNotes
+                ? "Sendung, Hosts, Webseite oder Shownotes. Eigene Hinweise lösen eine zusätzliche Recherche aus; Feed-Beschreibungen nutzt die App direkt. Gilt für die nächste Folge, später in der Folge unter „Kontext“ änderbar."
+                : "Webseite, Shownotes oder Notizen für die nächste Folge."}
+            </p>
+          </div>
+          {showNotes ? (
             <textarea
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               rows={3}
+              autoFocus
+              aria-label="Kontext zur Folge"
               placeholder={"z. B. Name der Sendung und Folge\nhttps://… (Webseite oder Shownotes)"}
-              className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-[13px] outline-none focus:border-accent"
+              className="field"
             />
-            <p className="mt-1 text-xs text-ink-3">Gilt für die nächste Folge, die du oben startest. Später jederzeit in der Folge unter „Kontext“ änderbar.</p>
-          </div>
-        ) : (
-          <button type="button" onClick={() => setShowNotes(true)} className="inline-flex items-center gap-1.5 text-[13px] text-ink-3 hover:text-ink">
-            <BookOpen size={14} /> Kontext zur Folge mitgeben (Webseite, Shownotes, Notizen) …
-          </button>
-        )}
+          ) : (
+            <button type="button" onClick={() => setShowNotes(true)} className="btn shrink-0">
+              Hinzufügen
+            </button>
+          )}
+        </div>
       </div>
 
-      {err && <p className="text-[13px] text-bad sm:col-span-2">{err}</p>}
+      {err && <p role="alert" className="mt-3 px-4 text-[13px] text-bad">{err}</p>}
 
       {feed && (
-        <div className={`${card} sm:col-span-2`}>
-          <div className="mb-3 text-[13px] font-semibold">{feed.title} – Folge wählen</div>
-          <ul className="max-h-[420px] divide-y divide-line overflow-y-auto">
+        <>
+          <h2 className="section-title">{feed.title} · Folge wählen</h2>
+          <ul className="card scrollbar-thin max-h-[420px] overflow-y-auto">
             {feed.episodes.map((ep) => (
-              <li key={ep.audioUrl}>
+              <li key={ep.audioUrl} className="card-row p-0">
                 <button
                   disabled={busy}
                   onClick={() => create({ source: "episode", title: `${feed.title}: ${ep.title}`, audioUrl: ep.audioUrl, sourceUrl: ep.link ?? url, feedDate: ep.date, feedDescription: ep.description, mode })}
-                  className="flex w-full items-center gap-3 px-1 py-2.5 text-left hover:text-accent disabled:opacity-50"
+                  className="flex w-full items-center gap-3 px-4 py-2.5 text-left hover:text-accent disabled:opacity-50"
                 >
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[14px] font-medium">{ep.title}</span>
-                    <span className="text-xs text-ink-3">
+                    <span className="block truncate text-[13px] font-medium">{ep.title}</span>
+                    <span className="text-[12px] text-ink-3">
                       {ep.date ? new Date(ep.date).toLocaleDateString("de-DE") : ""}
                       {ep.duration ? ` · ${fmtDur(ep.duration)}` : ""}
                       {level && durationMinutes(ep.duration) ? ` · Prüfung bei API-Abrechnung ${estimateCheckCost(durationMinutes(ep.duration)!, level.t)}` : ""}
@@ -156,9 +149,9 @@ export function StartActions({ ready }: { ready: boolean }) {
               </li>
             ))}
           </ul>
-        </div>
+        </>
       )}
-    </div>
+    </section>
   );
 }
 

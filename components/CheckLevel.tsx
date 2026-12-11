@@ -81,7 +81,7 @@ export function CheckLevelPicker({ compact = false, onSaved, throttledSessionId 
   }
 
   return (
-    <div className={compact ? "flex h-7 items-center rounded-full border border-line bg-surface p-0.5" : "grid gap-2 sm:grid-cols-4"} role="radiogroup" aria-label="Automatisch prüfen">
+    <div className={compact ? "seg h-7 text-[11px]" : ""} role="radiogroup" aria-label="Automatisch prüfen">
       {CHECK_LEVELS.map((l) => {
         const on = eff?.t === l.t;
         const configured = throttled && cur?.t === l.t;
@@ -102,17 +102,20 @@ export function CheckLevelPicker({ compact = false, onSaved, throttledSessionId 
             }
             className={
               compact
-                ? `h-full whitespace-nowrap rounded-full px-2.5 text-[11px] font-medium transition ${on ? (throttled ? "bg-warn/15 text-ink" : "bg-surface-2 text-ink shadow-sm") : configured ? "text-ink-2 underline decoration-dashed underline-offset-2" : "text-ink-3 hover:text-ink"}`
-                : `rounded-xl border px-3 py-2.5 text-left transition ${on ? "border-accent bg-accent/10" : "border-line bg-surface hover:border-ink-3"}`
+                ? `!px-2 ${on && throttled ? "!bg-warn/15" : ""} ${configured ? "underline decoration-dashed underline-offset-2" : ""}`
+                : "card-row w-full text-left disabled:opacity-50"
             }
           >
             {compact ? (
               ({ "Das Wichtigste": "Wichtigstes", "Alles Prüfbare": "Alles" } as Record<string, string>)[l.label] ?? l.label
             ) : (
               <>
-                <span className="block text-[13px] font-medium">{l.label}</span>
-                <span className="block text-xs text-ink-3">{l.hint}</span>
-                <span className="mt-1 block text-xs text-ink-2 tabular-nums">API: {l.cost}</span>
+                <span aria-hidden className={`size-4 shrink-0 rounded-full border ${on ? "border-accent bg-[radial-gradient(circle,#fff_0_3px,var(--accent)_3.5px)]" : "border-line-strong bg-surface"}`} />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[13px] font-medium">{l.label}</span>
+                  <span className="block text-[12px] text-ink-2">{l.hint}</span>
+                </span>
+                <span className="shrink-0 text-[12px] text-ink-3 tabular-nums">API: {l.cost}</span>
               </>
             )}
           </button>

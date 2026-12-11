@@ -5,25 +5,40 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Mithören · Faktencheck</title>
 <link rel="stylesheet" href="/design-tokens.css" />
+<script>
+  // Design aus den Einstellungen (Allgemein) übernehmen – gleicher Schlüssel wie lib/appearance.ts, vor dem ersten Bild.
+  (function () {
+    var KEY = "faktencheck.appearance";
+    function apply() {
+      try {
+        var a = JSON.parse(localStorage.getItem(KEY) || "{}"), d = document.documentElement;
+        if (a.theme && a.theme !== "system") d.setAttribute("data-theme", a.theme); else d.removeAttribute("data-theme");
+        if (a.motion === "reduced") d.setAttribute("data-motion", "reduced"); else d.removeAttribute("data-motion");
+      } catch (e) {}
+    }
+    apply();
+    window.addEventListener("storage", function (e) { if (e.key === KEY) apply(); });
+  })();
+</script>
 <!--
   Bewusst eine statische Seite ohne Next.js: Sie wird beim Umbauen der App nicht neu geladen,
   die Tab-Freigabe bleibt also bestehen. Ist der Server kurz weg, puffert sie das Audio und schickt es nach.
 -->
 <style>
   * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.45 "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  body { margin: 0; font: 13px/1.45 var(--font-system); background: var(--bg); color: var(--ink); -webkit-font-smoothing: antialiased; }
   main { padding: 16px; display: grid; gap: 12px; }
   .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  h1 { margin: 0; font-size: 15px; }
+  h1 { margin: 0; font-size: 17px; font-weight: 700; }
   .muted { color: var(--ink-3); font-size: 12px; }
-  button { font: inherit; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); padding: 6px 12px; cursor: pointer; }
-  button:hover { border-color: var(--ink-3); }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-  button.stop { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 600; }
-  button:disabled { opacity: .4; cursor: default; }
+  button { font: 500 13px/1 var(--font-system); height: 28px; border-radius: 7px; border: 0; background: var(--control-on); color: var(--ink); padding: 0 12px; cursor: pointer; box-shadow: var(--shadow-control); }
+  button:hover { filter: brightness(0.97); }
+  button.primary { background: var(--accent); color: #fff; box-shadow: none; }
+  button.stop { background: var(--bad); color: #fff; box-shadow: none; }
+  button:disabled { opacity: .4; cursor: default; filter: none; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); animation: pulse 1.2s infinite; }
   @keyframes pulse { 50% { opacity: .35; } }
-  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 12px; display: grid; gap: 8px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 12px 16px; display: grid; gap: 10px; }
   .warn { color: var(--warn); }
   .err { color: var(--bad); }
   [hidden] { display: none !important; }

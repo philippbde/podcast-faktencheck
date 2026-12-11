@@ -6,6 +6,7 @@ import { bucket, findingOf, fmtTime, overviewDrift, isProblemVerdict, severity, 
 import { paths } from "@/lib/nav";
 import { useStore } from "@/lib/store";
 import { DetailControl, Link, TimeButton } from "./Levels";
+import { RefreshRing } from "./RefreshRing";
 import { VerdictBadge, VerdictBar } from "./Verdict";
 
 /** Folgen, bei denen das automatische Schreiben schon einmal angestoßen wurde (kein Dauerversuch nach Fehlern). */
@@ -51,11 +52,11 @@ export function Overview({ s }: { s: Snapshot }) {
   return (
     <article className="mx-auto max-w-3xl">
       <header className="mb-8">
-        <div className="mb-1 text-[11px] font-semibold tracking-wider text-ink-3 uppercase">
-          Übersicht{overview?.shape && <> · <span className="normal-case tracking-normal">{overview.shape}</span></>}
+        <div className="eyebrow mb-1">
+          Übersicht{overview?.shape && <> · <span>{overview.shape}</span></>}
         </div>
-        <h1 className="text-2xl leading-tight font-semibold text-balance sm:text-3xl">{title}</h1>
-        {(overview?.lead || summary) && <p className="mt-3 text-[16px] leading-relaxed">{overview?.lead || summary}</p>}
+        <h1 className="text-[24px] leading-tight font-bold tracking-[-0.01em] text-balance sm:text-[28px]">{title}</h1>
+        {(overview?.lead || summary) && <div className="unfold-enter"><div><p className="mt-3 text-[16px] leading-relaxed">{overview?.lead || summary}</p></div></div>}
         {source !== "demo" && (
           <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3" aria-live="polite">
             {writing ? (
@@ -65,8 +66,12 @@ export function Overview({ s }: { s: Snapshot }) {
             ) : (
               <>
                 {overview && <span>Stand: bis {fmtTime(overview.through)}{running && (s.session.throttle === "on" || s.session.mode === "complete" ? ", wird zum Abschluss automatisch fortgeschrieben" : ", wird nach mindestens zwölf neuen Gesprächsminuten beim nächsten Kontrollgang aktualisiert")}.</span>}
+                {overview && running && s.session.throttle !== "on" && s.session.mode !== "complete" && (
+                  // Gemessen in Gesprächszeit: nach zwölf neuen Minuten schreibt der nächste Kontrollgang sie fort
+                  <RefreshRing what="Die Übersicht" running={writing} progress={(s.session.analyzedUntil - overview.through) / 720} remaining={Math.max(0, 720 - (s.session.analyzedUntil - overview.through))} onRefresh={() => writeOverview(id)} />
+                )}
                 {overview && changed.length > 0 && <span>Seitdem dazugekommen: {changed.join(", ")}.</span>}
-                <button type="button" onClick={() => void writeOverview(id)} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1 font-medium text-ink-2 hover:border-accent hover:text-accent">
+                <button type="button" onClick={() => void writeOverview(id)} className="btn btn-sm text-ink-2">
                   <RefreshCw size={12} /> {overview ? "Jetzt aktualisieren" : "Übersicht schreiben"}
                 </button>
               </>
@@ -81,7 +86,7 @@ export function Overview({ s }: { s: Snapshot }) {
       {overview && overview.sections.length > 1 && (
         <nav aria-label="Abschnitte" className="mb-8 flex flex-wrap gap-2">
           {overview.sections.map((x, i) => (
-            <button key={i} type="button" onClick={() => document.getElementById(`ov-${i}`)?.scrollIntoView({ behavior: "smooth", block: "start" })} className="rounded-full border border-line bg-surface px-3 py-1 text-xs font-medium text-ink-2 hover:border-accent hover:text-accent">
+            <button key={i} type="button" onClick={() => document.getElementById(`ov-${i}`)?.scrollIntoView({ behavior: "smooth", block: "start" })} className="btn btn-sm text-ink-2">
               {x.title} <span className="text-ink-3">{x.items.filter((i) => i.kind === "take").length}</span>
             </button>
           ))}
@@ -90,16 +95,16 @@ export function Overview({ s }: { s: Snapshot }) {
 
       {overview?.sections.map((x, i) => (
         <section key={i} id={`ov-${i}`} className="mb-10 scroll-mt-[calc(var(--hdr,110px)+16px)]">
-          <h2 className="text-lg leading-snug font-semibold text-balance">{x.title}</h2>
-          {x.note && <p className="mt-0.5 text-[13px] text-ink-3">{x.note}</p>}
-          <ul className="mt-3 divide-y divide-line overflow-hidden rounded-2xl border border-line bg-surface">
+          <h2 className="px-1 text-[17px] leading-snug font-bold text-balance">{x.title}</h2>
+          {x.note && <p className="mt-0.5 px-1 text-[13px] text-ink-2">{x.note}</p>}
+          <ul className="card mt-3 divide-y divide-line overflow-hidden">
             {x.items.map((item, n) => <Item key={n} s={s} item={item} />)}
           </ul>
         </section>
       ))}
 
       {problems.length > 0 && (
-        <section className="mb-10 rounded-2xl border border-warn/40 bg-warn/5 p-4">
+        <section className="mb-10 rounded-[14px] bg-warn/8 p-4">
           <h2 className="mb-3 flex items-center gap-1.5 text-[15px] font-semibold">
             <TriangleAlert size={15} className="text-warn" /> Hier hakt es laut Prüfung
           </h2>
@@ -137,7 +142,7 @@ function Balance({ claims }: { claims: Claim[] }) {
     [st.notCheckable, "nicht prüfbar", "var(--ink-3)"],
   ];
   return (
-    <section aria-label="Ergebnis der Prüfung" className="mb-8 rounded-2xl border border-line bg-surface p-4 sm:p-5">
+    <section aria-label="Ergebnis der Prüfung" className="card mb-8 p-4 sm:p-5">
       <h2 className="mb-3 text-[13px] font-semibold text-ink-2">Faktencheck: {claims.length} Aussagen</h2>
       <VerdictBar st={st} />
       <ul className="mt-3 flex flex-wrap gap-x-5 gap-y-1">

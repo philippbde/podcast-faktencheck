@@ -39,8 +39,8 @@ interface State {
   /** Folgen, deren Übersicht dieses Fenster gerade schreiben lässt */
   writingOverview: string[];
   /** Offener Aufklapp-Tab unter der Kopfleiste (erneuter Aufruf mit demselben Wert klappt ihn zu) */
-  overlay: "usage" | "activity" | "speakers" | "context" | null;
-  setOverlay(o: "usage" | "activity" | "speakers" | "context" | null): void;
+  overlay: "activity" | "speakers" | "context" | null;
+  setOverlay(o: "activity" | "speakers" | "context" | null): void;
   /** Einblendung „Statistiken für Nerds“ */
   nerds: boolean;
   toggleNerds(on?: boolean): void;

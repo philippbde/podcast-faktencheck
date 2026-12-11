@@ -1,5 +1,5 @@
 "use client";
-import { BookOpen, Check, ChevronRight, Ear, ExternalLink, ListTree, Loader2, Merge, Receipt, Search, X } from "lucide-react";
+import { Activity as ActivityIcon, BookOpen, Check, ChevronRight, Ear, ExternalLink, ListTree, Loader2, Merge, Search, X } from "lucide-react";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { usePathname, useRouter } from "next/navigation";
@@ -10,8 +10,10 @@ import type { SessionUsage, UsageReport } from "@/lib/db";
 import type { Snapshot } from "@/lib/types";
 import type { Bucket, LimitsReport } from "@/lib/limits";
 
-type Tab = "usage" | "activity" | "speakers" | "context";
-const TAB_LABEL: Record<Tab, string> = { activity: "Aktivität", usage: "Verbrauch", context: "Kontext", speakers: "Sprecher" };
+import { Disclosure } from "./ui/Disclosure";
+
+type Tab = "activity" | "speakers" | "context";
+const TAB_LABEL: Record<Tab, string> = { activity: "Aktivität & Verbrauch", context: "Kontext", speakers: "Sprecher" };
 
 /**
  * Kleines Fenster direkt am jeweiligen Knopf (wie ein Einstellungs-Popover). Muss in einem
@@ -81,31 +83,15 @@ export function Overlays({ id, align = "right" }: { id: Tab; align?: "left" | "r
         role="dialog"
         aria-label={TAB_LABEL[id]}
         style={position}
-        className="fixed z-50 w-[min(26rem,calc(100vw-2rem))] cursor-auto overflow-y-auto overscroll-contain rounded-2xl border border-line bg-bg p-4 text-left text-ink shadow-xl"
+        className="unfold-popover fixed z-50 w-[min(26rem,calc(100vw-2rem))] cursor-auto overflow-y-auto overscroll-contain rounded-[14px] bg-bg p-4 text-left text-ink shadow-[var(--shadow-pop)]"
       >
-        <button onClick={() => setOverlay(null)} className="absolute top-2.5 right-2.5 rounded-full p-1.5 text-ink-3 hover:bg-surface-2 hover:text-ink" title="Schließen (Esc)" aria-label={`${TAB_LABEL[id]} schließen`}>
+        <button onClick={() => setOverlay(null)} className="tool absolute top-2 right-2" title="Schließen (Esc)" aria-label={`${TAB_LABEL[id]} schließen`}>
           <X size={14} />
         </button>
-        {id === "usage" ? <UsageView /> : id === "speakers" ? <SpeakersView /> : id === "context" ? <ContextView /> : <ActivityView />}
+        {id === "speakers" ? <SpeakersView /> : id === "context" ? <ContextView /> : <ActivityPanel />}
       </section>, document.body,
     )}
   </>;
-}
-
-/** Kleine Knöpfe für die Kopfleiste der Startseite. */
-export function HomeButtons() {
-  const setOverlay = useStore((x) => x.setOverlay);
-  return (
-    <>
-      <ActivityButton />
-      <div className="relative">
-        <button onClick={() => setOverlay("usage")} className="rounded-full p-2.5 text-ink-3 hover:bg-surface-2 hover:text-ink" title="Verbrauch">
-          <Receipt size={18} />
-        </button>
-        <Overlays id="usage" />
-      </div>
-    </>
-  );
 }
 
 // ---------------------------------------------------------------- Aktivität
@@ -133,63 +119,132 @@ function useActivity(ms: number) {
 export function ActivityButton() {
   const a = useActivity(3000);
   const setOverlay = useStore((x) => x.setOverlay);
-  const listening = a?.sessions.some((s) => s.listening);
-  const analyzing = a?.sessions.some((s) => s.analyzingFor !== null) || !!a?.detailing.length || !!a?.summarizing?.length;
-  const researching = (a?.checks.filter((c) => c.runningFor !== null).length ?? 0) + (a?.research.length ?? 0);
-  const idle = !listening && !analyzing && !researching;
-  const parts = [listening && "hört zu", analyzing && "gliedert", researching && `recherchiert (${researching})`].filter(Boolean).join(", ");
+  const open = useStore((x) => x.overlay === "activity");
+  const subscription = a?.subscription;
+  const active = subscription?.active.length ?? 0;
+  const short = subscription?.windows.find((w) => w.kind === "five_hour");
+  const waiting = a?.checks.filter((c) => c.runningFor === null).length ?? 0;
+  const blocked = subscription?.windows.some((w) => w.status === "rejected");
+  const near = subscription?.windows.some((w) => w.status === "allowed_warning" || (w.utilization ?? 0) >= 0.9);
+  const percent = short?.utilization != null ? `${Math.round(short.utilization * 100)} %` : null;
+  const state = !a ? "Abo-Status wird geladen" : blocked ? "Abo-Limit erreicht" : active > 0 ? `Abo aktiv · ${active} laufend` : "Abo ruht";
+  const label = blocked ? "Abo-Limit erreicht" : percent ? `Abo · ${percent}` : "Aktivität";
   return (
     <div className="relative">
-    <button
-      onClick={() => setOverlay("activity")}
-      className="flex h-[30px] items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 text-xs text-ink-3 hover:border-ink-3 hover:text-ink"
-      title={idle ? "Gerade läuft nichts – Klick für Details" : `Läuft gerade: ${parts}`}
-      aria-label={idle ? "Aktivität: gerade läuft nichts" : `Aktivität: ${parts}`}
-    >
-      {/* Feste Plätze: Zuhören, Gliedern, Recherchen – inaktive bleiben blass statt zu verschwinden. */}
-      <Ear size={14} className={listening ? "text-bad" : "opacity-30"} aria-hidden />
-      <ListTree size={14} className={analyzing ? "animate-pulse text-accent" : "opacity-30"} aria-hidden />
-      <span className={`flex items-center gap-0.5 ${researching ? "text-pending" : "opacity-30"}`} aria-hidden>
-        <Search size={13} className={researching ? "animate-pulse" : ""} />
-        <span className="inline-block min-w-[1.5ch] font-medium tabular-nums">{researching}</span>
-      </span>
-      <span className="hidden xl:inline">Aktivität</span>
-    </button>
-    <Overlays id="activity" />
+      <button
+        type="button"
+        onClick={() => setOverlay(open ? null : "activity")}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        className="tool relative inline-flex gap-1.5 px-2"
+        title={["Aktivität & Verbrauch", state, percent && `${percent} im 5-Stunden-Fenster`, waiting > 0 && `${waiting} Prüfungen warten`].filter(Boolean).join(" · ")}
+        aria-label={`Aktivität und Verbrauch öffnen · ${state}${percent ? ` · ${percent} im 5-Stunden-Fenster` : ""}`}
+      >
+        <span className="relative" aria-hidden="true">
+          <ActivityIcon size={16} strokeWidth={1.75} className={blocked ? "text-bad" : near ? "text-pending" : active > 0 ? "text-accent" : "text-ink-3"} />
+          {active > 0 && !blocked && <span className="quota-beat absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-accent" />}
+        </span>
+        <span className="whitespace-nowrap text-[11px] font-medium tabular-nums">
+          {blocked ? <><span className="hidden sm:inline">{label}</span><span className="sm:hidden">Abo-Limit</span></> : label}
+        </span>
+      </button>
+      <Overlays id="activity" />
     </div>
   );
 }
 
-function ActivityView() {
+function ActivityPanel() {
+  const [view, setView] = useState<"activity" | "usage">("activity");
   const a = useActivity(1500);
-  if (!a) return <Loader2 size={16} className="animate-spin text-ink-3" />;
+  const pathname = usePathname();
+  const snap = useStore((x) => x.snap);
+  const sessionPath = snap ? `/session/${snap.session.id}` : null;
+  const session = snap && snap.session.source !== "demo" && (pathname === sessionPath || pathname?.startsWith(`${sessionPath}/`)) ? snap : null;
+  return <>
+    <h2 className="pr-8 text-[17px] font-bold">Aktivität &amp; Verbrauch</h2>
+    <div role="group" aria-label="Ansicht" className="seg seg-lg mt-3 flex [&>button]:min-w-0 [&>button]:flex-1">
+      <button type="button" aria-pressed={view === "activity"} onClick={() => setView("activity")}>Aktivität &amp; Abo</button>
+      <button type="button" aria-pressed={view === "usage"} onClick={() => setView("usage")}>
+        Verbrauch{session && <span className="tabular-nums text-ink-3">{usd(session.session.costUsd)}</span>}
+      </button>
+    </div>
+    {view === "activity"
+      ? a ? <ActivityView a={a} session={session?.session} /> : <Loader2 aria-label="Aktivität wird geladen" size={16} className="mt-4 animate-spin text-ink-3" />
+      : <UsageView snap={session} byStage={a?.subscription.byStage} />}
+  </>;
+}
+
+const quotaDate = new Intl.DateTimeFormat("de-DE", { weekday: "short", hour: "2-digit", minute: "2-digit" });
+
+function SubscriptionStatus({ subscription }: { subscription: Activity["subscription"] }) {
+  const { active, windows } = subscription;
+  const stages = new Map<string, number>();
+  for (const stage of active) stages.set(stage, (stages.get(stage) ?? 0) + 1);
+  return (
+    <section className="card mt-3 space-y-2.5 p-3 text-[13px]" aria-label="Claude-Abo">
+      <div className="flex items-center gap-2 font-semibold">
+        <ActivityIcon size={16} aria-hidden className={active.length ? "quota-beat text-accent" : "text-ink-3"} />
+        {active.length ? `Claude-Abo · ${active.length} laufende ${active.length === 1 ? "Anfrage" : "Anfragen"}` : "Claude-Abo · keine laufende Anfrage"}
+      </div>
+      {stages.size > 0 && <p className="text-ink-2">{[...stages].map(([stage, count]) => count > 1 ? `${stage} × ${count}` : stage).join(" · ")}</p>}
+      {(["five_hour", "seven_day"] as const).map((kind) => {
+        const window = windows.find((entry) => entry.kind === kind);
+        const label = kind === "five_hour" ? "5 Stunden" : "Woche";
+        const percent = window?.utilization != null ? Math.round(window.utilization * 100) : null;
+        const blocked = window?.status === "rejected";
+        return <div key={kind}>
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="font-medium">{label}</span>
+            <span className={blocked ? "text-bad" : "text-ink-2"}>{blocked ? "Limit erreicht" : percent !== null ? `${percent} % belegt` : "Kein aktueller Messwert"}</span>
+          </div>
+          {percent !== null && <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-fill" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, percent)} aria-valuetext={`${percent} % belegt`}>
+            <div className={`quota-fill h-full rounded-full ${blocked ? "bg-bad" : percent >= 90 ? "bg-pending" : "bg-accent"}`} style={{ width: `${Math.min(100, percent)}%` }} />
+          </div>}
+          {window && <p className="mt-1 text-[11px] text-ink-3">Reset {quotaDate.format(window.resetsAt)} · Stand {quotaDate.format(window.observedAt)}</p>}
+        </div>;
+      })}
+      <p className="text-[11px] text-ink-3">Auslastung des gesamten Claude-Abos.</p>
+    </section>
+  );
+}
+
+function ActivityView({ a, session }: { a: Activity; session?: Snapshot["session"] }) {
+  const sessionId = session?.id;
+  const aboReset = Math.max(0, ...a.subscription.windows.filter((w) => w.status === "rejected").map((w) => w.resetsAt));
+  const sessions = [...a.sessions].sort((first, second) => Number(second.id === sessionId) - Number(first.id === sessionId));
   return (
     <>
-      <h2 className="text-xl font-semibold">Was gerade läuft</h2>
-      <p className="mt-1 text-[13px] text-ink-2">Zuhören (Deepgram), Gliedern (Claude) und Recherchieren (Claude mit Websuche) – live aktualisiert.</p>
-
-      {a.sessions.length === 0 && a.checks.length === 0 && a.research.length === 0 && a.detailing.length === 0 && a.summarizing.length === 0 && (
-        <p className="mt-6 rounded-xl border border-dashed border-line p-6 text-center text-sm text-ink-3">Gerade läuft nichts – es entstehen keine Kosten.</p>
+      {session && !sessions.some((s) => s.id === sessionId) && (
+        <section className="card mt-3 px-4 py-2.5 text-[13px]">
+          <h3 className="truncate font-semibold">{session.title}</h3>
+          <p className="mt-1 text-ink-2">{session.source === "live" ? "Gerade kommt kein Audio an. Die Gliederung ruht." : "Die Gliederung ruht."}</p>
+        </section>
+      )}
+      {!session && a.subscription.active.length === 0 && a.sessions.length === 0 && a.checks.length === 0 && a.research.length === 0 && a.detailing.length === 0 && a.summarizing.length === 0 && (
+        <p className="mt-3 card p-6 text-center text-sm text-ink-3">In der App läuft gerade keine Aufgabe.</p>
       )}
 
-      {a.sessions.map((s) => {
+      {sessions.map((s) => {
         const checks = a.checks.filter((c) => c.sid === s.id);
+        const paused = s.analyzingFor === null && !!s.pausedUntil;
         return (
-          <section key={s.id} className="mt-6 rounded-xl border border-line bg-surface">
+          <section key={s.id} className="mt-3 card">
             <OLink href={`/session/${s.id}`} className="block truncate border-b border-line px-4 py-2.5 text-[13px] font-semibold hover:underline">
               {s.title}
             </OLink>
             <ul className="divide-y divide-line text-[13px]">
               {s.source === "live" && (
                 <Row icon={<Ear size={15} />} on={s.listening} label="Zuhören">
-                  {s.listening ? "Audio kommt an und wird transkribiert." : "Gerade kein Audio – Aufnahme pausiert oder beendet."}
+                  {s.listening ? "Audio kommt an und wird transkribiert." : "Gerade kommt kein Audio an."}
                 </Row>
               )}
-              <Row icon={<ListTree size={15} />} on={s.analyzingFor !== null} label="Gliedern">
+              <Row icon={<ListTree size={15} />} on={s.analyzingFor !== null} paused={paused} label="Gliedern">
                 {s.analyzingFor !== null
                   ? `Claude ordnet gerade Themen und Aussagen zu (seit ${s.analyzingFor} s).`
-                  : s.pausedUntil
-                    ? `Pausiert – neuer Versuch in ${Math.max(0, Math.round((s.pausedUntil - Date.now()) / 1000))} s. ${s.progress}`
+                  : paused
+                    ? aboReset > 0 && /Claude-Abo/i.test(s.progress)
+                      ? `Abo-Limit erreicht. Reset ${quotaDate.format(aboReset)}.`
+                      : s.progress || "Die App versucht es erneut."
                     : s.waitingAudio > 0
                       ? s.following
                         ? `Ist dem Player bis ${fmtTime(s.gliedertBis ?? 0)} voraus. Der Rest der Folge (${fmtTime(s.waitingAudio)}) folgt beim Abspielen.`
@@ -208,7 +263,7 @@ function ActivityView() {
       {(() => {
         const rest = a.checks.filter((c) => !a.sessions.some((s) => s.id === c.sid));
         return rest.length ? (
-          <section className="mt-6 rounded-xl border border-line bg-surface">
+          <section className="mt-3 card">
             <div className="border-b border-line px-4 py-2.5 text-[13px] font-semibold">Weitere Prüfungen</div>
             <ul className="text-[13px]">
               <Row icon={<Search size={15} />} on label="Recherchieren">
@@ -219,7 +274,7 @@ function ActivityView() {
         ) : null;
       })()}
       {a.detailing.length + a.summarizing.length > 0 && (
-        <section className="mt-6 rounded-xl border border-line bg-surface">
+        <section className="mt-3 card">
           <div className="border-b border-line px-4 py-2.5 text-[13px] font-semibold">Dein Auftrag</div>
           <ul className="text-[13px]">
             {a.summarizing.map((d) => (
@@ -242,7 +297,7 @@ function ActivityView() {
         </section>
       )}
       {a.research.length > 0 && (
-        <section className="mt-6 rounded-xl border border-line bg-surface">
+        <section className="mt-3 card">
           <div className="border-b border-line px-4 py-2.5 text-[13px] font-semibold">Rechercheauftrag</div>
           <ul className="text-[13px]">
             {a.research.map((r) => (
@@ -256,19 +311,19 @@ function ActivityView() {
           </ul>
         </section>
       )}
-      <p className="mt-4 text-xs text-ink-3">Es laufen höchstens 3 Recherchen gleichzeitig, weitere warten in der Schlange. Zusammengehörige Aussagen werden gemeinsam in einer Recherche geprüft.</p>
+      <SubscriptionStatus subscription={a.subscription} />
     </>
   );
 }
 
-function Row({ icon, on, label, children }: { icon: React.ReactNode; on: boolean; label: string; children: React.ReactNode }) {
+function Row({ icon, on, paused, label, children }: { icon: React.ReactNode; on: boolean; paused?: boolean; label: string; children: React.ReactNode }) {
   return (
     <li className="flex gap-3 px-4 py-3">
       <span className={`mt-0.5 shrink-0 ${on ? "text-accent" : "text-ink-3"}`}>{icon}</span>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2 font-medium">
           {label}
-          <span className={`text-[11px] font-normal ${on ? "text-accent" : "text-ink-3"}`}>{on ? "● aktiv" : "○ ruht"}</span>
+          <span className={`text-[11px] font-normal ${paused ? "text-pending" : on ? "text-accent" : "text-ink-3"}`}>{paused ? "pausiert" : on ? "● aktiv" : "○ ruht"}</span>
         </div>
         <div className="mt-0.5 text-ink-2">{children}</div>
       </div>
@@ -320,7 +375,7 @@ const PURPOSE_COLOR: Record<string, string> = {
   Recherche: "var(--sp3)",
   Sprecherzuordnung: "var(--unsup)",
 };
-const H3 = "text-[11px] font-semibold tracking-wide text-ink-3 uppercase";
+const H3 = "text-[12px] font-semibold text-ink-2";
 
 /** „claude-sonnet-5-5 (Abo)“ → „Claude Sonnet (Abo)“, Websuche/Deepgram lesbar benennen. */
 function serviceLabel(r: { service: string; model: string }) {
@@ -380,10 +435,8 @@ function ServiceRows({ rows }: { rows: { service: string; model: string; unit: s
 
 type UsageResponse = UsageReport & { current: SessionUsage | null; throttleUsd: number };
 
-function UsageView() {
-  const pathname = usePathname();
-  const snap = useStore((x) => x.snap);
-  const sid = snap && pathname?.startsWith(`/session/${snap.session.id}`) && snap.session.source !== "demo" ? snap.session.id : null;
+function UsageView({ snap, byStage }: { snap: Snapshot | null; byStage?: Activity["subscription"]["byStage"] }) {
+  const sid = snap?.session.id;
   const [r, setR] = useState<UsageResponse | null>(null);
   useEffect(() => {
     const load = () =>
@@ -399,8 +452,7 @@ function UsageView() {
   const others = r.bySession.filter((s) => s.id !== sid);
   return (
     <div className="text-[12px] leading-snug">
-      <h2 className="pr-6 text-sm font-semibold">Verbrauch</h2>
-      <p className="text-[11px] text-ink-3">Aus Listenpreisen berechnet, kann von der Abrechnung abweichen.</p>
+      <p className="mt-3 text-[11px] text-ink-3">Geschätzte Kosten auf Basis der Listenpreise.</p>
 
       {sid && snap && r.current && <CurrentSession u={r.current} snap={snap} throttleUsd={r.throttleUsd} />}
       {sid && snap && !r.current && <p className="mt-3 text-ink-3">Für diese Folge ist noch nichts angefallen.</p>}
@@ -420,7 +472,15 @@ function UsageView() {
           </div>
         </Fold>
 
-        <Fold id="limits" title="Limits & Guthaben">
+        {byStage && byStage.length > 0 && <Fold id="abo-activity" title="Abo-Aufrufe der App · letzte 24 Stunden">
+          <ul className="space-y-1">
+            {byStage.map(({ stage, calls, tokens }) => <li key={stage} className="flex flex-wrap justify-between gap-x-3">
+              <span>{stage}</span><span className="tabular-nums text-ink-2">{calls} {calls === 1 ? "Aufruf" : "Aufrufe"} · {num(tokens)} Tokens</span>
+            </li>)}
+          </ul>
+          <p className="mt-2 text-[11px] text-ink-3">Die Tokenzahlen lassen sich nicht direkt in Abo-Auslastung umrechnen.</p>
+        </Fold>}
+        <Fold id="limits" title="API-Limits & Guthaben">
           <LimitsSection />
         </Fold>
       </div>
@@ -450,7 +510,7 @@ function CurrentSession({ u, snap, throttleUsd }: { u: SessionUsage; snap: Snaps
   const t = snap.session.throttle;
   const brake = Math.min(1, u.claudeUsd / throttleUsd);
   return (
-    <div className="mt-3 rounded-xl bg-surface p-3">
+    <div className="card mt-3 p-3">
       <div className="flex items-baseline gap-2">
         <span className={H3}>Diese Folge</span>
         <span className="ml-auto text-base font-semibold tabular-nums">{usd(u.usd)}</span>
@@ -469,7 +529,7 @@ function CurrentSession({ u, snap, throttleUsd }: { u: SessionUsage; snap: Snaps
           <Fragment key={p.purpose}>
             <span className="size-2 rounded-full" style={{ background: PURPOSE_COLOR[p.purpose] ?? "var(--open)" }} />
             <span className="truncate">{p.purpose}{p.aboTokens > 0 && <span className="text-ink-3"> · {num(p.aboTokens)} Abo-Tokens</span>}</span>
-            <span className="text-right tabular-nums">{usd(p.usd)}</span>
+            <span className="text-right tabular-nums">{p.usd === 0 && p.aboTokens > 0 ? "im Abo" : usd(p.usd)}</span>
           </Fragment>
         ))}
       </div>
@@ -483,7 +543,7 @@ function CurrentSession({ u, snap, throttleUsd }: { u: SessionUsage; snap: Snaps
             {Math.round(minutes)} Min. Audio · ≈ {usd((u.usd / minutes) * 60)} pro Stunde
           </span>
         )}
-        {viaAbo && <span>Teilweise über das Claude-Abo (0 $)</span>}
+        {viaAbo && <span>Claude-Abo in den Nutzungsdaten enthalten</span>}
         {u.claudeList.usd > 0 && (
           <span title="Was die Claude-Aufrufe dieser Folge über die API kosten würden, auch wenn das Abo zahlt">
             Listenpreis Claude {u.claudeList.complete ? "" : "≥ "}{usd(u.claudeList.usd)}
@@ -503,12 +563,9 @@ function CurrentSession({ u, snap, throttleUsd }: { u: SessionUsage; snap: Snaps
         </div>
       </div>
 
-      <details className="mt-2.5 text-[11px]">
-        <summary className="cursor-pointer text-ink-3 hover:text-ink">Nach Dienst und Modell</summary>
-        <div className="mt-1.5">
-          <ServiceRows rows={u.byService} />
-        </div>
-      </details>
+      <Disclosure label="Nach Dienst und Modell" className="mt-2.5 text-[11px]">
+        <div className="mt-1.5"><ServiceRows rows={u.byService} /></div>
+      </Disclosure>
     </div>
   );
 }
@@ -737,7 +794,7 @@ function SpeakersView() {
 
   return (
     <>
-      <h2 className="text-xl font-semibold">Sprecher</h2>
+      <h2 className="text-[17px] font-bold">Sprecher</h2>
       <p className="mt-1 text-[13px] text-ink-2">
         Nach dem Weiterhören ordnen wir neue Stimmen anhand des Gesprächskontexts automatisch zu. Jede Zuordnung lässt sich unten lösen. Namen eintragen (Enter speichert). Hat die Erkennung eine Person in mehrere Stimmen aufgeteilt, diese anhaken und zusammenlegen – auch neue Sätze werden dann richtig zugeordnet. Steht nur ein einzelner Absatz bei der falschen Person, im Transkript auf den Namen klicken.
       </p>
@@ -746,7 +803,7 @@ function SpeakersView() {
           const st = stats(sp.id);
           const on = selected.includes(sp.id);
           return (
-            <li key={sp.id} className={`rounded-xl border bg-surface p-3 transition ${on ? "border-accent" : "border-line"}`}>
+            <li key={sp.id} className={`rounded-[12px] border bg-surface p-3 transition ${on ? "border-accent" : "border-line"}`}>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <button
                   type="button"
@@ -781,10 +838,10 @@ function SpeakersView() {
                       Nach dem Weiterhören neu erkannt. Vermutlich dieselbe Person wie <b>{g.name || g.label}</b>.
                     </span>
                     <span className="ml-auto flex gap-1.5">
-                      <button onClick={() => void acceptGuess(sp.id, g.id)} className="rounded-full bg-ink px-3 py-1 font-medium text-bg">
+                      <button onClick={() => void acceptGuess(sp.id, g.id)} className="btn btn-primary btn-sm">
                         Zusammenlegen
                       </button>
-                      <button onClick={() => void post({ action: "dismiss_guess", id: sp.id })} className="rounded-full border border-line px-3 py-1">
+                      <button onClick={() => void post({ action: "dismiss_guess", id: sp.id })} className="btn btn-sm">
                         Nein
                       </button>
                     </span>
@@ -803,9 +860,9 @@ function SpeakersView() {
             const target = resolveSpeaker(s, sp.id);
             const person = s.speakers.find((x) => x.id === target);
             return (
-              <div key={sp.id} className="flex items-center justify-between gap-3 rounded-xl border border-line p-3 text-[13px]">
+              <div key={sp.id} className="flex items-center justify-between gap-3 rounded-[12px] border border-line bg-surface p-3 text-[13px]">
                 <span>{sp.name || sp.label} → {person?.name || person?.label || target}</span>
-                <button className="shrink-0 rounded-full border border-line px-3 py-1" onClick={async () => {
+                <button className="btn btn-sm shrink-0" onClick={async () => {
                   if (await post({ action: "unmerge", id: sp.id })) notify(`${sp.label} wieder getrennt. Die automatische Zuordnung bleibt für diese Stimme aus.`);
                 }}>Zuordnung lösen</button>
               </div>
@@ -815,10 +872,10 @@ function SpeakersView() {
       )}
 
       {selected.length >= 2 && (
-        <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-accent/40 bg-accent/5 p-3 text-[13px]">
+        <div className="mt-4 flex flex-wrap items-center gap-2 rounded-[10px] bg-accent/8 p-3 text-[13px]">
           <Merge size={15} className="text-accent" />
           <span>{selected.length} Stimmen zusammenlegen zu</span>
-          <select value={target} onChange={(e) => setInto(e.target.value)} className="rounded-lg border border-line bg-surface px-2 py-1 font-medium">
+          <select value={target} onChange={(e) => setInto(e.target.value)} className="field h-7 w-auto font-medium">
             {selected.map((id) => {
               const sp = s.speakers.find((x) => x.id === id);
               return (
@@ -828,7 +885,7 @@ function SpeakersView() {
               );
             })}
           </select>
-          <button onClick={() => void merge()} className="ml-auto rounded-full bg-ink px-4 py-1.5 font-medium text-bg">
+          <button onClick={() => void merge()} className="btn btn-primary ml-auto">
             Zusammenlegen
           </button>
         </div>
@@ -866,7 +923,7 @@ function ContextView() {
 
   return (
     <>
-      <h2 className="text-xl font-semibold">Kontext zur Folge</h2>
+      <h2 className="text-[17px] font-bold">Kontext zur Folge</h2>
       <p className="mt-1 text-[13px] text-ink-2">
         Titel der Sendung, Link zur Webseite oder Shownotes, Namen der Hosts – Claude liest das, recherchiert ein kurzes Dossier und nutzt es für Gliederung, Namen der Sprecher und die Faktenprüfung. Der Verbrauch hängt von den benötigten Quellen und dem gewählten Zugang ab.
       </p>
@@ -879,13 +936,13 @@ function ContextView() {
             onChange={(e) => setNotes(e.target.value)}
             rows={5}
             placeholder={"z. B. Name der Sendung und Folge\nhttps://… (Webseite, Episodenseite oder Shownotes)\nHosts: …"}
-            className="mt-4 w-full rounded-xl border border-line bg-surface px-3.5 py-2.5 text-[13px] leading-relaxed outline-none focus:border-accent"
+            className="field mt-4 leading-relaxed"
           />
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <button
               disabled={busy || running || !val.trim()}
               onClick={() => void send(true)}
-              className="inline-flex items-center gap-2 rounded-full bg-ink px-4 py-2 text-[13px] font-medium text-bg disabled:opacity-40"
+              className="btn btn-primary"
             >
               {running ? <Loader2 size={14} className="animate-spin" /> : <Search size={14} />}
               {running ? "Recherchiere …" : ss.contextDossier ? "Neu recherchieren" : "Recherchieren"}
@@ -893,7 +950,7 @@ function ContextView() {
             <button
               disabled={busy || val === ss.contextNotes}
               onClick={() => void send(false)}
-              className="rounded-full border border-line px-4 py-2 text-[13px] font-medium text-ink-2 hover:border-ink-3 disabled:opacity-40"
+              className="btn"
             >
               Nur Notizen speichern
             </button>
@@ -906,8 +963,8 @@ function ContextView() {
       {ss.source !== "demo" && <FocusSection key={ss.id} />}
 
       {ss.contextDossier && (
-        <section className="mt-6 rounded-xl border border-line bg-surface p-4">
-          <div className="mb-2 text-[11px] font-semibold tracking-wider text-ink-3 uppercase">Dossier</div>
+        <section className="mt-3 card p-4">
+          <div className="mb-2 text-[12px] font-semibold text-ink-2">Dossier</div>
           <Dossier text={ss.contextDossier} />
         </section>
       )}
@@ -934,8 +991,8 @@ function FocusSection() {
   }
 
   return (
-    <section className="mt-6 rounded-xl border border-line bg-surface p-4">
-      <div className="mb-2 text-[11px] font-semibold tracking-wider text-ink-3 uppercase">Gesprächsprofil</div>
+    <section className="mt-3 card p-4">
+      <div className="mb-2 text-[12px] font-semibold text-ink-2">Gesprächsprofil</div>
       <p className="text-[13px] leading-relaxed text-ink-2">{s.session.profile || "Entsteht nach den ersten Minuten."}</p>
       <label className="mt-3 block text-[13px] font-medium" htmlFor="focus">Was interessiert dich?</label>
       <textarea
@@ -944,9 +1001,9 @@ function FocusSection() {
         onChange={(e) => setText(e.target.value)}
         rows={2}
         placeholder="z. B. Mich interessiert vor allem die Technik, weniger die Firmenpolitik."
-        className="mt-1 w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-[13px] outline-none focus:border-accent"
+        className="field mt-1"
       />
-      <button type="button" disabled={busy || val.trim() === (s.session.focus ?? "")} onClick={() => void save()} className="mt-1 rounded-full bg-ink px-3.5 py-1.5 text-[13px] font-medium text-bg disabled:opacity-40">
+      <button type="button" disabled={busy || val.trim() === (s.session.focus ?? "")} onClick={() => void save()} className="btn btn-primary mt-2">
         Übernehmen
       </button>
     </section>

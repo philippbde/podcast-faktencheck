@@ -17,7 +17,14 @@
   --color-unsup: var(--unsup);
   --color-open: var(--open);
   --color-pending: var(--pending);
-  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --color-line-strong: var(--line-strong);
+  --color-sidebar: var(--sidebar);
+  --color-fill: var(--fill);
+  --color-control: var(--control);
+  --color-control-on: var(--control-on);
+  --color-attention: var(--attention);
+  --font-sans: var(--font-system);
+  --font-mono: var(--font-mono-system);
 }
 
 html,
@@ -27,8 +34,8 @@ body {
 }
 
 body {
-  font-feature-settings: "cv11", "ss01";
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
 :focus-visible {
@@ -97,6 +104,328 @@ html[data-nav="out"]::view-transition-new(root) { animation-name: vt-zoom-in; }
   .is-fresh, .flash { animation: none; }
 }
 
+/* Bewegung „Reduziert“ (Einstellungen → Allgemein): keine Übergänge, Pulse oder Zoom-Animationen.
+   Ladekreisel und Statuspunkte laufen weiter, weil sie Zustand anzeigen. */
+html[data-motion="reduced"] *,
+html[data-motion="reduced"] *::before,
+html[data-motion="reduced"] *::after {
+  transition-duration: 0s !important;
+  scroll-behavior: auto !important;
+}
+html[data-motion="reduced"] .is-fresh,
+html[data-motion="reduced"] .flash { animation: none; }
+html[data-motion="reduced"]::view-transition-group(*),
+html[data-motion="reduced"]::view-transition-old(*),
+html[data-motion="reduced"]::view-transition-new(*) { animation: none !important; }
+
 .scrollbar-thin { scrollbar-width: thin; }
 .scrollbar-none { scrollbar-width: none; }
 .scrollbar-none::-webkit-scrollbar { display: none; }
+
+/* ===========================================================================
+   Native Bausteine (Vorbild: macOS-Einstellungen). Die React-Bausteine in
+   components/ui/ setzen genau diese Klassen; Komponenten ohne eigene Importe
+   (Levels, Overlays, Runtime) nutzen die Klassen direkt.
+   =========================================================================== */
+@layer components {
+  /* Segmented Control: weißer aktiver Reiter auf grauer Schiene */
+  .seg {
+    display: inline-flex;
+    align-items: stretch;
+    gap: 2px;
+    height: 28px;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--control);
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .seg > button,
+  .seg > a,
+  .seg-item {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 0 10px;
+    border-radius: 6px;
+    color: var(--ink-2);
+    transition: background-color 120ms, color 120ms;
+  }
+  .seg > button:hover,
+  .seg > a:hover { color: var(--ink); }
+  .seg > [aria-checked="true"],
+  .seg > [aria-pressed="true"],
+  .seg > [aria-current="page"],
+  .seg > .is-on {
+    background: var(--control-on);
+    color: var(--ink);
+    box-shadow: var(--shadow-control);
+  }
+  .seg > button:disabled { opacity: 0.45; }
+  .seg-lg { height: 32px; font-size: 13px; }
+  .seg-lg > button { padding: 0 14px; }
+
+  /* Knöpfe */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 12px;
+    border-radius: 7px;
+    background: var(--control-on);
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+    box-shadow: var(--shadow-control);
+    transition: filter 120ms, opacity 120ms;
+  }
+  .btn:hover { filter: brightness(0.97); }
+  .btn:disabled { opacity: 0.45; filter: none; }
+  .btn-primary { background: var(--accent); color: #fff; box-shadow: none; }
+  .btn-primary:hover { filter: brightness(1.06); }
+  .btn-danger { background: var(--bad); color: #fff; box-shadow: none; }
+  .btn-lg { height: 32px; padding: 0 16px; }
+  .btn-sm { height: 24px; padding: 0 9px; font-size: 12px; border-radius: 6px; }
+
+  /* Symbolknopf ohne Rahmen (Werkzeugleiste) */
+  .tool {
+    display: inline-grid;
+    place-items: center;
+    min-width: 28px;
+    height: 28px;
+    padding: 0 6px;
+    border-radius: 7px;
+    color: var(--ink-2);
+    transition: background-color 120ms, color 120ms;
+  }
+  .tool:hover, .tool[aria-expanded="true"] { background: var(--fill); color: var(--ink); }
+  .tool:disabled { opacity: 0.4; background: none; }
+
+  /* Karten und Zeilen */
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+  }
+  .card-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 12px 16px;
+  }
+  .card-row + .card-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 16px;
+    right: 16px;
+    height: 1px;
+    background: var(--line);
+  }
+  .section-title {
+    margin: 28px 0 10px 16px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .eyebrow {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink-3);
+  }
+
+  /* Menüs und Popovers */
+  .menu {
+    padding: 5px;
+    border-radius: 10px;
+    background: color-mix(in oklab, var(--surface) 92%, transparent);
+    backdrop-filter: blur(24px) saturate(1.6);
+    box-shadow: var(--shadow-pop);
+    font-size: 13px;
+  }
+  .menu-item {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    text-align: left;
+    color: var(--ink);
+  }
+  .menu-item:hover, .menu-item[aria-selected="true"], .menu-item:focus-visible { background: var(--fill); outline: none; }
+  .menu-item:disabled { opacity: 0.45; background: none; }
+  .menu-sep { height: 1px; margin: 4px 8px; background: var(--line); }
+  .menu-label { padding: 6px 10px 2px; font-size: 11px; font-weight: 600; color: var(--ink-3); }
+  .popover {
+    border-radius: 12px;
+    background: var(--surface);
+    box-shadow: var(--shadow-pop);
+  }
+
+  /* Eingabefelder */
+  .field {
+    height: 30px;
+    width: 100%;
+    padding: 0 10px;
+    border-radius: 7px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: 13px;
+    outline: none;
+    transition: box-shadow 120ms, border-color 120ms;
+  }
+  textarea.field { height: auto; padding: 8px 10px; }
+  .field:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 28%, transparent); }
+  .field::placeholder { color: var(--ink-3); }
+  .search-field {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 8px;
+    background: var(--fill);
+    color: var(--ink-3);
+    font-size: 13px;
+  }
+  .search-field input { min-width: 0; flex: 1; background: transparent; color: var(--ink); outline: none; }
+  .search-field input::placeholder { color: var(--ink-3); }
+  .search-field:focus-within { box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 28%, transparent); }
+
+  /* Schalter */
+  .switch {
+    position: relative;
+    flex-shrink: 0;
+    width: 38px;
+    height: 22px;
+    border-radius: 999px;
+    background: var(--control);
+    box-shadow: inset 0 0 0 0.5px var(--line-strong);
+    transition: background-color 160ms;
+  }
+  .switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    background: var(--knob);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.25), 0 0 0 0.5px rgb(0 0 0 / 0.06);
+    transition: transform 160ms cubic-bezier(0.3, 0.7, 0.3, 1);
+  }
+  .switch[aria-checked="true"] { background: var(--accent); box-shadow: none; }
+  .switch[aria-checked="true"]::after { transform: translateX(16px); }
+  .switch:disabled { opacity: 0.45; }
+
+  /* Radio */
+  .radio {
+    appearance: none;
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    box-shadow: inset 0 0.5px 1px rgb(0 0 0 / 0.06);
+  }
+  .radio:checked { border-color: var(--accent); background: radial-gradient(circle, #fff 0 3px, var(--accent) 3.5px); }
+
+  /* Tastenkappe */
+  .kbd {
+    display: inline-grid;
+    place-items: center;
+    min-width: 22px;
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 6px;
+    border: 1px solid var(--line-strong);
+    border-bottom-width: 2px;
+    background: var(--surface);
+    color: var(--ink-2);
+    font: 500 11px/1 var(--font-system);
+  }
+  .kbd-sm { min-width: 18px; height: 18px; padding: 0 4px; border-radius: 5px; font-size: 10px; border-bottom-width: 1px; }
+
+  /* Hinweiszeile (Warnung) wie „Needs permission“ */
+  .badge-attention {
+    display: inline-grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    background: var(--attention);
+    color: #3a2a00;
+    font-size: 12px;
+    font-weight: 800;
+  }
+
+  /* Werkzeugleiste mit Glas */
+  .toolbar {
+    background: color-mix(in oklab, var(--bg) 82%, transparent);
+    backdrop-filter: blur(20px) saturate(1.5);
+    border-bottom: 1px solid var(--line);
+  }
+}
+
+.unfold-enter, .unfold-grid {
+  display: grid;
+  grid-template-rows: 1fr;
+}
+.unfold-enter {
+  animation: unfold-in 380ms cubic-bezier(.2, .75, .25, 1) both;
+}
+.unfold-enter > div, .unfold-grid > div {
+  min-height: 0;
+  overflow: clip;
+}
+.unfold-grid {
+  transition: grid-template-rows 300ms cubic-bezier(.2, .75, .25, 1), opacity 200ms ease;
+}
+.unfold-grid[data-open="false"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+.unfold-text {
+  overflow: clip;
+  transition: max-height 320ms cubic-bezier(.2, .75, .25, 1);
+}
+.unfold-popover {
+  transform-origin: top center;
+  animation: popover-in 240ms cubic-bezier(.18, .8, .26, 1.15) both;
+}
+.quota-fill {
+  transition: width 440ms cubic-bezier(.2, .75, .25, 1);
+}
+.quota-beat {
+  animation: quota-beat 2.4s ease-in-out infinite;
+}
+@keyframes unfold-in {
+  from { grid-template-rows: 0fr; opacity: 0; }
+}
+@keyframes popover-in {
+  from { opacity: 0; transform: translateY(-4px) scale(.97); }
+}
+@keyframes quota-beat {
+  0%, 65%, 100% { transform: scale(1); }
+  20% { transform: scale(1.13); }
+  34% { transform: scale(.96); }
+  46% { transform: scale(1.06); }
+}
+html[data-motion="reduced"] :is(.unfold-enter, .unfold-popover, .quota-beat) {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .unfold-enter, .unfold-popover, .quota-beat { animation: none; }
+  .unfold-text, .unfold-grid, .quota-fill { transition: none; }
+}

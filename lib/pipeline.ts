@@ -1,3 +1,4 @@
+import { subscriptionActivity } from "./subscription-activity";
 import { analyzeSpeakers, analyzeChunk, assessTopic, checkClaim, checkClaims, friendlyError, researchContext, reviewOutline, writeOverview, type Analysis, type Review, type Spend } from "./claude";
 import { applyAndPublish, claudeCostOf, getSnapshot, recordClaudeCall, recordUsage, savedTranscript, saveTranscript, saveStructure, type UsageRow } from "./db";
 import { withCause, type CallRefs } from "./analytics";
@@ -1324,6 +1325,7 @@ function backlogFor(sid: string, threshold: number): number {
 // ---------------------------------------------------------------- Aktivitätsanzeige
 
 export interface Activity {
+  subscription: ReturnType<typeof subscriptionActivity>;
   sessions: {
     id: string;
     title: string;
@@ -1381,7 +1383,7 @@ export function getActivity(): Activity {
   const writing: Activity["summarizing"] = [...summarizing].map(([sid, startedAt]) => ({
     sid, title: getSnapshot(sid)?.session.title ?? "?", runningFor: Math.round((now - startedAt) / 1000),
   }));
-  return { sessions, checks, research: researchActivity(), detailing: outlining, summarizing: writing };
+  return { sessions, checks, research: researchActivity(), detailing: outlining, summarizing: writing, subscription: subscriptionActivity(now) };
 }
 
 // ---------------------------------------------------------------- Übersicht
@@ -1526,7 +1528,8 @@ async function assessNext(sid: string) {
   let wait = Infinity;
   const due = assessableTopics(s).filter(({ subject, members }) => {
     const previous = assessmentOf(s, subject);
-    if (members.some(c => c.verdict === "pending") || !assessmentStale(previous, members)) return false;
+    // Die erste These wartet nicht auf laufende Prüfungen, sonst bliebe das laufende Thema lange ohne.
+    if ((previous && members.some(c => c.verdict === "pending")) || !assessmentStale(previous, members)) return false;
     const key = subjectKey(subject);
     if (st.failedBasis?.get(key) === assessmentInput(members)) return false;
     if (s.session.throttle === "on" && live && previous && current && sameSubject(current, subject)) return false;

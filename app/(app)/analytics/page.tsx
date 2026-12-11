@@ -1,15 +1,16 @@
 "use client";
-import { ArrowLeft, Download, GitCompare, Loader2, Snowflake } from "lucide-react";
+import { Download, GitCompare, Loader2, Snowflake } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import type { AnalyticsFilter, analyticsOptions, analyticsReport } from "@/lib/analytics";
 import { QUALITY_LABELS } from "@/lib/analytics-labels";
+import { PageHeader } from "@/components/ui/controls";
 
 type Report = ReturnType<typeof analyticsReport>;
 type Options = ReturnType<typeof analyticsOptions>;
 type TestSet = { id: string; name: string; created_at: string; items: number; labels: number; criteria: { windowMinutes: number; sessionIds: string[] } };
 
-const H3 = "text-[11px] font-semibold tracking-wide text-ink-3 uppercase";
-const SELECT = "min-w-0 rounded-lg border border-line bg-bg px-2 py-1.5 text-[12px]";
+const H3 = "text-[13px] font-semibold text-ink";
+const SELECT = "field h-7 w-auto min-w-0 text-[12px]";
 
 const usd = (n: number | null | undefined, digits?: number) =>
   n === null || n === undefined ? "–" : `${n.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: digits ?? (Math.abs(n) < 0.1 && n !== 0 ? 4 : 2) })} $`;
@@ -68,22 +69,17 @@ export default function AnalyticsPage() {
   const rb = compare ? B.data?.report : undefined;
 
   return (
-    <div className="mx-auto max-w-6xl px-4 py-8 text-[13px] sm:px-6">
-      <div className="mb-6 flex items-center gap-3">
-        <a href="/" className="rounded-full p-2 text-ink-3 hover:bg-surface-2 hover:text-ink" title="Zurück">
-          <ArrowLeft size={18} />
-        </a>
-        <div className="min-w-0">
-          <h1 className="text-xl font-semibold">Auswertung</h1>
-          <p className="text-ink-2">Kosten, Verbrauch und Qualitätssignale aller Folgen, normiert auf Gesprächsstunden und geprüfte Fakten.</p>
-        </div>
-        {(A.busy || B.busy) && <Loader2 size={16} className="ml-auto animate-spin text-ink-3" />}
-      </div>
+    <div className="mx-auto max-w-6xl text-[13px]">
+      <PageHeader
+        title="Auswertung"
+        subtitle="Kosten, Verbrauch und Qualitätssignale aller Folgen, normiert auf Gesprächsstunden und geprüfte Fakten."
+        actions={(A.busy || B.busy) && <Loader2 size={16} className="animate-spin text-ink-3" />}
+      />
 
       {options && <Filters label={compare ? "A" : undefined} f={a} set={setA} options={options} />}
       {options && compare && <Filters label="B" f={b} set={setB} options={options} />}
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        <button type="button" onClick={() => setCompare(!compare)} aria-pressed={compare} className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12px] ${compare ? "border-accent text-ink" : "border-line text-ink-2 hover:text-ink"}`}>
+        <button type="button" onClick={() => setCompare(!compare)} aria-pressed={compare} className={`btn btn-sm ${compare ? "text-accent" : "text-ink-2"}`}>
           <GitCompare size={13} /> Zwei Zeiträume oder Konfigurationen vergleichen
         </button>
       </div>
@@ -157,7 +153,7 @@ function Filters({ label, f, set, options }: { label?: string; f: FilterState; s
 function Tile({ label, value, sub, b, better }: { label: string; value: string; sub?: string; b?: { value: string; delta: number | null }; better?: "lower" | "higher" }) {
   const good = b?.delta === null || b?.delta === undefined || !better ? null : better === "lower" ? b.delta < 0 : b.delta > 0;
   return (
-    <div className="rounded-xl bg-surface p-3">
+    <div className="card p-3">
       <div className="text-[11px] text-ink-3">{label}</div>
       <div className="mt-0.5 text-lg font-semibold tabular-nums">{value}</div>
       {sub && <div className="text-[11px] text-ink-3">{sub}</div>}
@@ -453,7 +449,7 @@ function Exports({ query }: { query: string }) {
     <Section title="Rohdaten exportieren" right="mit den Filtern von A">
       <div className="flex flex-wrap gap-2 text-[12px]">
         {kinds.map(([k, label]) => (
-          <span key={k} className="flex items-center gap-1 rounded-full border border-line px-3 py-1">
+          <span key={k} className="btn btn-sm">
             <Download size={12} className="text-ink-3" />
             {label}
             <a className="text-accent hover:underline" href={`/api/analytics/export?kind=${k}&format=json&${query}`}>JSON</a>
@@ -507,7 +503,7 @@ function TestSets({ options }: { options?: Options | null }) {
         <label className="flex items-center gap-1">
           Minuten je Ausschnitt <input type="number" min={1} max={120} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} className={`${SELECT} w-16`} />
         </label>
-        <button disabled={busy || !name.trim()} className="flex items-center gap-1.5 rounded-full bg-ink px-3 py-1.5 text-bg disabled:opacity-50">
+        <button disabled={busy || !name.trim()} className="btn btn-primary">
           {busy ? <Loader2 size={13} className="animate-spin" /> : <Snowflake size={13} />} Einfrieren
         </button>
         {msg && <span className="text-ink-2">{msg}</span>}

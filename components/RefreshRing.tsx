@@ -92,7 +92,7 @@ export function fmtWait(sec: number) {
  * Der Kringel: füllt sich bis zur nächsten Aktualisierung, dreht sich, solange sie läuft.
  * Entweder Uhrzeiten (`from`/`at` in ms) oder ein fertiger Anteil samt Restsekunden.
  */
-export function RefreshRing({ what, running = false, from, at, progress, remaining, label = true, className = "", onRefresh }: {
+export function RefreshRing({ what, running = false, from, at, progress, remaining, label = true, idle = false, className = "", onRefresh }: {
   /** Klick auf den Kringel: sofort aktualisieren. Wirft bei Fehlern; die Meldung erscheint als Hinweis. */
   onRefresh?: () => Promise<unknown>;
   /** Was sich aktualisiert, für den Tooltip, z. B. „Die Einordnung“ */
@@ -103,6 +103,8 @@ export function RefreshRing({ what, running = false, from, at, progress, remaini
   progress?: number;
   remaining?: number;
   label?: boolean;
+  /** Gerade ist nichts geplant, weil seit dem letzten Mal nichts dazugekommen ist: leerer Kringel */
+  idle?: boolean;
   className?: string;
 }) {
   const [busy, setBusy] = useState(false);
@@ -118,8 +120,8 @@ export function RefreshRing({ what, running = false, from, at, progress, remaini
     rest = Math.max(0, (at - now) / 1000);
   }
   p = Math.min(1, Math.max(0, p));
-  const text = running ? "läuft" : fmtWait(rest);
-  const title = running ? `${what} wird gerade aktualisiert.` : rest <= 3 ? `${what} aktualisiert sich gleich.` : `${what} aktualisiert sich ${fmtWait(rest).replace("in ", "in etwa ").replace(" s", " Sekunden").replace(" min", " Minuten")}.`;
+  const text = running ? "läuft" : idle ? "aktuell" : fmtWait(rest);
+  const title = running ? `${what} wird gerade aktualisiert.` : idle ? `${what} ist auf dem Stand des Gesprächs.` : rest <= 3 ? `${what} aktualisiert sich gleich.` : `${what} aktualisiert sich ${fmtWait(rest).replace("in ", "in etwa ").replace(" s", " Sekunden").replace(" min", " Minuten")}.`;
   const r = 5.5;
   const c = 2 * Math.PI * r;
   const clickable = !!onRefresh && !running;
@@ -133,13 +135,13 @@ export function RefreshRing({ what, running = false, from, at, progress, remaini
   const Tag = onRefresh ? "button" : "span";
   return <Tag
     {...(onRefresh ? { type: "button" as const, onClick: () => void click(), disabled: running } : { role: "status" })}
-    className={`inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-ink-3 ${onRefresh ? "-mx-1 rounded-full px-1 hover:bg-surface-2 hover:text-accent disabled:cursor-default disabled:hover:bg-transparent" : ""} ${className}`}
+    className={`inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-ink-3 ${onRefresh ? "-mx-1 rounded-md px-1 hover:bg-fill hover:text-accent disabled:cursor-default disabled:hover:bg-transparent" : ""} ${className}`}
     title={fullTitle} aria-label={fullTitle}>
     <svg width="14" height="14" viewBox="0 0 14 14" className={running ? "animate-spin" : ""} aria-hidden>
       <circle cx="7" cy="7" r={r} fill="none" stroke="var(--line)" strokeWidth="2" />
       <circle
         cx="7" cy="7" r={r} fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round"
-        strokeDasharray={c} strokeDashoffset={running ? c * 0.7 : c * (1 - p)}
+        strokeDasharray={c} strokeDashoffset={running ? c * 0.7 : idle ? c : c * (1 - p)} opacity={idle && !running ? 0 : 1}
         transform="rotate(-90 7 7)" style={{ transition: running ? undefined : "stroke-dashoffset 0.5s linear" }}
       />
     </svg>

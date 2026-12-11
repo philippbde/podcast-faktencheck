@@ -1,6 +1,7 @@
 "use client";
 import { Overlays } from "./Overlays";
-import { ChevronDown, ChevronRight, Command, Filter as FilterIcon, RefreshCw, Pencil, Search } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, RefreshCw, Pencil, Search, SlidersHorizontal, X } from "lucide-react";
+import { Menu } from "./ui/Menu";
 import { useParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Snapshot } from "@/lib/types";
@@ -100,7 +101,7 @@ function CrumbItem({ c, last, depth }: { c: Crumb; last: boolean; depth: number 
       <Link
         href={c.href}
         dir={last ? "jump" : "out"}
-        className={`truncate rounded-md px-1.5 py-1 ${last ? "font-semibold text-ink" : "text-ink-2 hover:bg-surface-2 hover:text-ink"} ${depth > 1 ? "max-w-[9rem]" : last ? "max-w-[18rem]" : "max-w-[14rem]"}`}
+        className={`truncate rounded-md px-1.5 py-1 ${last ? "font-semibold text-ink" : "text-ink-2 hover:bg-fill hover:text-ink"} ${depth > 1 ? "max-w-[9rem]" : last ? "max-w-[18rem]" : "max-w-[14rem]"}`}
         title={c.label}
       >
         {c.label}
@@ -111,20 +112,20 @@ function CrumbItem({ c, last, depth }: { c: Crumb; last: boolean; depth: number 
           aria-label="Geschwister anzeigen"
           aria-expanded={open}
           onClick={() => setOpen(!open)}
-          className="rounded-md p-0.5 text-ink-3 hover:bg-surface-2 hover:text-ink"
+          className="rounded-md p-0.5 text-ink-3 hover:bg-fill hover:text-ink"
         >
           <ChevronDown size={14} />
         </button>
       )}
       {open && c.siblings && (
-        <div className="absolute top-full left-0 z-40 mt-1 max-h-[60vh] w-80 overflow-auto rounded-xl border border-line bg-surface p-1 shadow-xl scrollbar-thin">
+        <div className="menu absolute top-full left-0 z-40 mt-1 max-h-[60vh] w-80 overflow-auto scrollbar-thin">
           {c.siblings.map((x) => (
             <Link
               key={x.id}
               href={x.href}
               dir="jump"
               onClickCapture={() => setOpen(false)}
-              className={`flex items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] ${x.id === c.currentId ? "bg-surface-2 font-semibold" : "hover:bg-surface-2"}`}
+              className={`menu-item ${x.id === c.currentId ? "bg-fill font-semibold" : ""}`}
             >
               {x.dot}
               <span className="line-clamp-2 flex-1">{x.label}</span>
@@ -138,7 +139,7 @@ function CrumbItem({ c, last, depth }: { c: Crumb; last: boolean; depth: number 
 }
 
 // ---------------------------------------------------------------------------
-// Filter- und Sortierleiste
+// Filter: Ansicht (Alle/Problematisch/Offen) als Segmented Control, alles Weitere im Filter-Menü
 
 export function FilterBar({ s }: { s: Snapshot }) {
   const { filter, setFilter, sort, setSort } = useStore();
@@ -149,71 +150,81 @@ export function FilterBar({ s }: { s: Snapshot }) {
   ];
   const st = stats(s.claims.map((c) => c.verdict));
   const count = { all: st.total, problems: st.bad + st.warn + st.unsup, open: st.open };
+  const speaker = filter.speakerId ? s.speakers.find((x) => x.id === filter.speakerId) : null;
+  const tuned = filter.mode !== "all" || !!filter.speakerId || sort !== "time";
+  const modeSeg = (cls = "") => (
+    <div className={`seg ${cls}`} role="radiogroup" aria-label="Filter">
+      {modes.map(([m, label]) => (
+        <button key={m} role="radio" aria-checked={filter.mode === m} onClick={() => setFilter({ mode: m })} title={`${count[m]} Aussagen`}>
+          {label}
+          {m !== "all" && count[m] > 0 && <span className="text-ink-3 tabular-nums">{count[m]}</span>}
+        </button>
+      ))}
+    </div>
+  );
   return (
-    <div className="flex flex-wrap items-center gap-2 md:flex-nowrap">
-      <FilterIcon size={14} className="shrink-0 text-ink-3" />
-      <div className="flex h-7 shrink-0 items-center rounded-full border border-line bg-surface p-0.5" role="radiogroup" aria-label="Filter">
-        {modes.map(([m, label]) => (
-          <button
-            key={m}
-            role="radio"
-            aria-checked={filter.mode === m}
-            onClick={() => setFilter({ mode: m })}
-            className={`h-full whitespace-nowrap rounded-full px-3 text-xs font-medium transition ${filter.mode === m ? "bg-ink text-bg" : "text-ink-2 hover:text-ink"}`}
-          >
-            {label} <span className="inline-block min-w-[2ch] text-left opacity-60 tabular-nums">{count[m]}</span>
-          </button>
-        ))}
-      </div>
-      {/* Viele Stimmen: die Namen scrollen in einer Zeile, statt die Filterzeile umzubrechen. */}
-      <div className="flex h-7 min-w-0 max-w-full items-center rounded-full border border-line bg-surface p-0.5 sm:max-w-[40rem]">
-      <div className="scrollbar-none flex min-w-0 flex-nowrap items-center overflow-x-auto" role="radiogroup" aria-label="Sprecher">
+    <div className="flex min-w-0 items-center gap-1.5">
+      {modeSeg("hidden 2xl:inline-flex")}
+      {speaker && (
         <button
-          role="radio"
-          aria-checked={!filter.speakerId}
           onClick={() => setFilter({ speakerId: null })}
-          className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium ${!filter.speakerId ? "bg-surface-2 text-ink" : "text-ink-2 hover:text-ink"}`}
+          className="btn btn-sm max-w-[9rem] shrink-0"
+          style={{ color: `var(--sp${speaker.color % 4})` }}
+          title="Sprecherfilter aufheben"
         >
-          Alle Stimmen
+          <span className="truncate">{speakerName(s, speaker.id)}</span> <X size={11} className="shrink-0 text-ink-3" />
         </button>
-        {s.speakers.map((sp) => (
-          <button
-            key={sp.id}
-            role="radio"
-            aria-checked={filter.speakerId === sp.id}
-            onClick={() => setFilter({ speakerId: filter.speakerId === sp.id ? null : sp.id })}
-            className={`max-w-[10rem] shrink-0 truncate rounded-full px-3 py-1 text-xs font-medium ${filter.speakerId === sp.id ? "bg-surface-2" : "hover:bg-surface-2/60"}`}
-            style={{ color: `var(--sp${sp.color % 4})` }}
-            title={speakerName(s, sp.id)}
-          >
-            {speakerName(s, sp.id)}
+      )}
+      <Menu
+        width="w-72"
+        trigger={({ open, toggle }) => (
+          <button onClick={toggle} aria-expanded={open} className={`tool relative ${tuned ? "text-accent" : ""}`} title="Filter, Sprecher und Sortierung" aria-label="Filter, Sprecher und Sortierung">
+            <SlidersHorizontal size={16} strokeWidth={1.75} />
+            {tuned && <span className="absolute top-1 right-1 size-1.5 rounded-full bg-accent" />}
           </button>
-        ))}
-      </div>
-        <ReassignSpeakersButton s={s} />
-        <span className="relative shrink-0">
-        <button
-          onClick={() => useStore.getState().setOverlay("speakers")}
-          className="rounded-full px-2 py-1 text-ink-3 hover:bg-surface-2 hover:text-ink"
-          title="Sprecher benennen oder zusammenlegen"
-          aria-label="Sprecher bearbeiten"
-        >
-          <Pencil size={12} />
-        </button>
-        <Overlays id="speakers" align="left" />
-        </span>
-      </div>
-      <label className="ml-auto flex shrink-0 items-center text-xs text-ink-3" title="Sortieren">
-        <span className="sr-only">Sortieren</span>
-        <select
-          value={sort}
-          onChange={(e) => setSort(e.target.value as "time" | "critical")}
-          className="h-7 w-32 rounded-full xl:w-36 border border-line bg-surface px-2.5 text-xs font-medium text-ink-2"
-        >
-          <option value="time">Nach Zeit</option>
-          <option value="critical">Kritischste zuerst</option>
-        </select>
-      </label>
+        )}
+        extra={<Overlays id="speakers" />}
+      >
+        {(close) => (
+          <>
+            <div className="menu-label">Anzeigen</div>
+            <div className="px-2 pb-2">{modeSeg("w-full [&>button]:flex-1")}</div>
+            <div className="menu-label">Sortieren</div>
+            <div className="px-2 pb-2">
+              <div className="seg w-full [&>button]:flex-1" role="radiogroup" aria-label="Sortieren">
+                <button role="radio" aria-checked={sort === "time"} onClick={() => setSort("time")}>Nach Zeit</button>
+                <button role="radio" aria-checked={sort === "critical"} onClick={() => setSort("critical")}>Kritischste zuerst</button>
+              </div>
+            </div>
+            <div className="menu-sep" />
+            <div className="menu-label">Stimme</div>
+            <div role="radiogroup" aria-label="Sprecher" className="scrollbar-thin max-h-56 overflow-y-auto">
+              <button role="radio" aria-checked={!filter.speakerId} onClick={() => setFilter({ speakerId: null })} className="menu-item">
+                <Check size={13} className={filter.speakerId ? "invisible" : "text-accent"} /> Alle Stimmen
+              </button>
+              {s.speakers.map((sp) => (
+                <button
+                  key={sp.id}
+                  role="radio"
+                  aria-checked={filter.speakerId === sp.id}
+                  onClick={() => setFilter({ speakerId: filter.speakerId === sp.id ? null : sp.id })}
+                  className="menu-item"
+                  title={speakerName(s, sp.id)}
+                >
+                  <Check size={13} className={filter.speakerId === sp.id ? "text-accent" : "invisible"} />
+                  <span className="size-2 shrink-0 rounded-full" style={{ background: `var(--sp${sp.color % 4})` }} />
+                  <span className="truncate">{speakerName(s, sp.id)}</span>
+                </button>
+              ))}
+            </div>
+            <div className="menu-sep" />
+            <button className="menu-item" onClick={() => (close(), useStore.getState().setOverlay("speakers"))}>
+              <Pencil size={13} className="text-ink-3" /> Sprecher benennen oder zusammenlegen …
+            </button>
+            <ReassignSpeakersButton s={s} />
+          </>
+        )}
+      </Menu>
     </div>
   );
 }
@@ -275,8 +286,8 @@ export function CommandPalette({ s }: { s: Snapshot }) {
     go(h.href, "jump");
   };
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 px-4 pt-[12vh] backdrop-blur-[2px]" onMouseDown={() => setPalette(false)}>
-      <div className="w-full max-w-xl overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl" onMouseDown={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/20 px-4 pt-[12vh]" onMouseDown={() => setPalette(false)}>
+      <div className="popover w-full max-w-xl overflow-hidden" onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2 border-b border-line px-4">
           <Search size={16} className="text-ink-3" />
           <input
@@ -293,7 +304,7 @@ export function CommandPalette({ s }: { s: Snapshot }) {
             placeholder="Thema, Unterthema oder Aussage suchen …"
             className="h-12 min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-ink-3"
           />
-          <kbd className="rounded border border-line px-1.5 py-0.5 text-[10px] text-ink-3">Esc</kbd>
+          <kbd className="kbd kbd-sm">Esc</kbd>
         </div>
         <ul className="max-h-[50vh] overflow-auto p-1 scrollbar-thin">
           {hits.map((h, i) => (
@@ -301,9 +312,9 @@ export function CommandPalette({ s }: { s: Snapshot }) {
               <button
                 onMouseEnter={() => setSel(i)}
                 onClick={() => choose(h)}
-                className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left ${i === sel ? "bg-surface-2" : ""}`}
+                className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left ${i === sel ? "bg-fill" : ""}`}
               >
-                <span className="w-20 shrink-0 text-[10px] font-semibold tracking-wide text-ink-3 uppercase">{h.kind}</span>
+                <span className="w-20 shrink-0 text-[11px] text-ink-3">{h.kind}</span>
                 {h.dot}
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[13px] font-medium">{h.label}</span>
@@ -322,15 +333,8 @@ export function CommandPalette({ s }: { s: Snapshot }) {
 export function PaletteHint() {
   const setPalette = useStore((x) => x.setPalette);
   return (
-    <button
-      onClick={() => setPalette(true)}
-      aria-label="Suchen"
-      className="flex shrink-0 items-center gap-2 rounded-full border border-line bg-surface px-3 py-1.5 text-xs text-ink-3 hover:text-ink"
-    >
-      <Search size={13} /> <span className="hidden sm:inline">Suchen</span>
-      <kbd className="hidden items-center rounded border border-line px-1 text-[10px] sm:inline-flex">
-        <Command size={10} />K
-      </kbd>
+    <button onClick={() => setPalette(true)} aria-label="Suchen" title="Thema, Unterthema oder Aussage suchen (⌘K)" className="tool">
+      <Search size={16} strokeWidth={1.75} />
     </button>
   );
 }
@@ -345,7 +349,7 @@ export function Notices() {
         <button
           key={n.id}
           onClick={() => dismiss(n.id)}
-          className="pointer-events-auto rounded-xl bg-ink px-4 py-3 text-left text-[13px] text-bg shadow-xl"
+          className="popover pointer-events-auto px-4 py-3 text-left text-[13px] text-ink"
         >
           {n.text}
         </button>
@@ -361,10 +365,9 @@ function ReassignSpeakersButton({ s }: { s: Snapshot }) {
   return <button
     type="button"
     disabled={busy || !s.segments.length}
-    title={busy ? "Sprecher werden neu zugeordnet …" : "Sprecher anhand des bisherigen Gesprächs neu zuordnen"}
-    aria-label="Sprecher neu zuordnen"
+    title="Sprecher anhand des bisherigen Gesprächs neu zuordnen"
     aria-busy={busy}
-    className="shrink-0 rounded-full px-2 py-1 text-ink-3 hover:bg-surface-2 hover:text-ink disabled:opacity-50"
+    className="menu-item"
     onClick={async () => {
       setBusy(true);
       try {
@@ -376,5 +379,5 @@ function ReassignSpeakersButton({ s }: { s: Snapshot }) {
       } catch (e) { notify(e instanceof Error ? e.message : "Zuordnung fehlgeschlagen."); }
       finally { setBusy(false); }
     }}
-  ><RefreshCw size={12} className={busy ? "animate-spin" : ""} /></button>;
+  ><RefreshCw size={13} className={`text-ink-3 ${busy ? "animate-spin" : ""}`} /> {busy ? "Sprecher werden neu zugeordnet …" : "Sprecher neu zuordnen"}</button>;
 }

@@ -12,7 +12,7 @@ function load(file) {
   if (cache.has(file)) return cache.get(file);
   const context = { exports: {}, console, process, Date, Math, JSON, setTimeout, clearTimeout };
   context.globalThis = context;
-  context.require = (n) => (n.startsWith('./') ? load(`lib/${n.slice(2)}.ts`) : require(n));
+  context.require = (n) => n === './db' ? {} : n.startsWith('./') ? load(`lib/${n.slice(2)}.ts`) : require(n);
   cache.set(file, context.exports);
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(root, file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
