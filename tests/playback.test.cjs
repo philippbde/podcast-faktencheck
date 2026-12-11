@@ -78,7 +78,7 @@ test('both ticker views render the same scoped card and link the marked original
   const { view } = load('components/Levels.tsx', {
     '@/lib/tree': tree, '@/lib/store': { useStore }, 'next/navigation': { useParams: () => ({ id: 's' }) },
     '@/lib/nav': { paths, useGo: () => () => {} }, './Verdict': verdict, './Runtime': {},
-    './CheckLevel': { CheckLevelPicker: () => null }, './Overview': {}, './RefreshRing': { RefreshRing: () => null, useSchedule: () => null },
+    './CheckLevel': { CheckLevelPicker: () => null }, './Overview': {}, './ui/Disclosure': load('components/ui/Disclosure.tsx'), './ui/Menu': { Menu: () => null }, './RefreshRing': { RefreshRing: () => null, useSchedule: () => null },
   }, {}, '\nexports.view = ConversationTicker;');
   function currentCard(playback) {
     return renderToStaticMarkup(createElement(view, { s, playback })).match(/<article\b[^>]*>([\s\S]*?)<\/article>/)?.[1];

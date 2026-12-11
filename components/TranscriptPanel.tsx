@@ -210,13 +210,13 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
         <div className="flex items-center gap-1">
           <button
             onClick={resume}
-            className="rounded-md p-1.5 text-ink-3 hover:bg-surface-2 hover:text-ink"
+            className="tool"
             title={playback ? "Zur gehörten Stelle springen" : "Zum Ende springen"}
           >
             <ArrowDownToLine size={15} />
           </button>
           {onClose && (
-            <button onClick={onClose} className="rounded-md p-1.5 text-ink-3 hover:bg-surface-2 hover:text-ink" title="Transkript schließen">
+            <button onClick={onClose} className="tool" title="Transkript schließen">
               <X size={15} />
             </button>
           )}
@@ -234,7 +234,7 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
         onMouseLeave={() => (hover.current = false)}
       >
         {syncPick && (
-          <div className="sticky top-0 z-10 mb-1 flex items-center justify-between gap-2 rounded-lg bg-ink px-3 py-2 text-xs text-bg shadow">
+          <div className="popover sticky top-0 z-10 mb-1 flex items-center justify-between gap-2 px-3 py-2 text-xs text-ink">
             <span>Klicke auf den Absatz, der gerade zu hören ist.</span>
             <button type="button" onClick={() => useStore.getState().setSyncPick(false)} className="font-semibold underline">Abbrechen</button>
           </div>
@@ -263,7 +263,7 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
                 }
                 if (c) go(paths.claim(sid, c.id), "jump");
               }}
-              className={`group relative rounded-lg px-3 ${cont ? "pt-0 pb-1.5" : "pt-2 pb-1.5"} text-[13px] leading-relaxed transition ${c || syncPick ? "cursor-pointer hover:bg-surface-2" : ""} ${syncPick ? "hover:ring-1 hover:ring-accent" : ""} ${x.id === activeSeg || x.id === playingSeg ? "bg-accent/10" : hl ? "bg-surface-2/80" : ""} ${dimmed ? "opacity-55" : ""} ${flashId === x.id ? "flash" : ""} ${isFresh(fresh, x.id) ? "is-fresh" : ""}`}
+              className={`group relative rounded-lg px-3 ${cont ? "pt-0 pb-1.5" : "pt-2 pb-1.5"} text-[13px] leading-relaxed transition ${c || syncPick ? "cursor-pointer hover:bg-fill" : ""} ${syncPick ? "hover:ring-1 hover:ring-accent" : ""} ${x.id === activeSeg || x.id === playingSeg ? "bg-accent/10" : hl ? "bg-surface-2/80" : ""} ${dimmed ? "opacity-55" : ""} ${flashId === x.id ? "flash" : ""} ${isFresh(fresh, x.id) ? "is-fresh" : ""}`}
             >
               {c && <span className="absolute top-2.5 bottom-2.5 left-0.5 w-[3px] rounded-full" style={{ background: verdictColor(c.verdict) }} title="Enthält eine geprüfte Aussage" />}
               {!cont && <div className="mb-0.5 flex items-center gap-2 text-[11px]">
@@ -282,9 +282,9 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
                 </button>
                 {x.manualSpeakerId && <span className="text-ink-3" title="Von dir für diesen Absatz zugeordnet">· von dir</span>}
                 {(x.kind === "advertisement" || x.kind === "disclaimer") && (
-                  <span className="rounded border border-line px-1.5 text-ink-2">{x.kind === "advertisement" ? "Werbung" : "Disclaimer"}</span>
+                  <span className="rounded-[5px] bg-fill px-1.5 text-ink-2">{x.kind === "advertisement" ? "Werbung" : "Disclaimer"}</span>
                 )}
-                <span className="font-mono text-ink-3 tabular-nums">{fmtTime(x.start)}</span>
+                <span className="text-ink-3 tabular-nums">{fmtTime(x.start)}</span>
                 {x.id === playingSeg && <span className="font-semibold text-accent">Gerade zu hören</span>}
               </div>}
               {assigning === x.id && (
@@ -295,7 +295,7 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
                       key={p.id}
                       type="button"
                       onClick={() => void assignSpeaker(x.id, p.id)}
-                      className={`rounded-full border px-2 py-0.5 text-[11px] ${p.id === x.speakerId ? "border-accent text-accent" : "border-line text-ink-2 hover:border-accent hover:text-accent"}`}
+                      className={`btn btn-sm ${p.id === x.speakerId ? "text-accent" : "text-ink-2"}`}
                     >
                       {p.name || p.label}
                     </button>
@@ -304,14 +304,14 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
                     <button
                       type="button"
                       onClick={() => void setClip(x.id, x.kind !== "clip")}
-                      className={`rounded-full border px-2 py-0.5 text-[11px] ${x.kind === "clip" ? "border-accent text-accent" : "border-line text-ink-2 hover:border-accent hover:text-accent"}`}
+                      className={`btn btn-sm ${x.kind === "clip" ? "text-accent" : "text-ink-2"}`}
                       title="Eingespielter O-Ton statt Gespräch"
                     >
                       Einspieler
                     </button>
                   )}
                   {x.manualSpeakerId && (
-                    <button type="button" onClick={() => void assignSpeaker(x.id, null)} className="rounded-full px-2 py-0.5 text-[11px] text-ink-3 hover:text-ink">
+                    <button type="button" onClick={() => void assignSpeaker(x.id, null)} className="btn btn-sm text-ink-3">
                       Wie erkannt
                     </button>
                   )}
@@ -319,7 +319,7 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
               )}
               <div className={`${hl || !scopeClaims.length ? "text-ink" : "text-ink-2"} ${x.kind === "clip" ? "border-l-2 border-line pl-2 italic" : ""}`}>{upToPlayer ? spokenText(x, playbackTime) : x.text}</div>
               {editing?.id !== x.id && (cont || (canMark && !c && (!x.kind || x.kind === "conversation" || x.kind === "clip"))) && (
-                <span className="absolute top-1 right-1.5 hidden items-center gap-1 rounded-full bg-surface/95 p-0.5 shadow-sm group-focus-within:inline-flex group-hover:inline-flex">
+                <span className="absolute top-1 right-1.5 hidden items-center gap-1 rounded-[8px] bg-surface/95 p-0.5 shadow-[var(--shadow-control)] group-focus-within:inline-flex group-hover:inline-flex">
                   {cont && (
                     <button
                       type="button"
@@ -327,7 +327,7 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
                         e.stopPropagation();
                         setAssigning(x.id);
                       }}
-                      className="rounded-full border border-line px-2 py-0.5 text-[11px] text-ink-3 hover:border-accent hover:text-accent"
+                      className="rounded-[6px] px-2 py-0.5 text-[11px] text-ink-2 hover:bg-fill hover:text-accent"
                       title="Diesen Absatz einer anderen Person zuordnen"
                     >
                       Person
@@ -340,7 +340,7 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
                         e.stopPropagation();
                         setEditing({ id: x.id, text: x.text });
                       }}
-                      className="inline-flex items-center gap-1 rounded-full border border-line px-2 py-0.5 text-[11px] text-ink-3 hover:border-accent hover:text-accent"
+                      className="inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11px] text-ink-2 hover:bg-fill hover:text-accent"
                       title="Diese Aussage mit Websuche prüfen lassen"
                     >
                       <Search size={11} /> Prüfen
@@ -355,14 +355,14 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
                     onChange={(e) => setEditing({ id: x.id, text: e.target.value })}
                     rows={3}
                     aria-label="Zu prüfende Aussage"
-                    className="w-full rounded-lg border border-line bg-bg px-2.5 py-2 text-[13px] outline-none focus:border-accent"
+                    className="field"
                   />
                   <p className="text-[11px] text-ink-3">Kürze oder präzisiere die Aussage, wenn nur ein Teil des Satzes geprüft werden soll.</p>
                   <div className="flex gap-2">
-                    <button type="button" disabled={sending || !editing.text.trim()} onClick={() => void markForCheck()} className="rounded-full bg-ink px-3 py-1 text-[11px] font-medium text-bg disabled:opacity-40">
+                    <button type="button" disabled={sending || !editing.text.trim()} onClick={() => void markForCheck()} className="btn btn-primary btn-sm">
                       Prüfen
                     </button>
-                    <button type="button" onClick={() => setEditing(null)} className="rounded-full px-3 py-1 text-[11px] text-ink-3 hover:text-ink">
+                    <button type="button" onClick={() => setEditing(null)} className="btn btn-sm">
                       Abbrechen
                     </button>
                   </div>
@@ -386,7 +386,7 @@ export function TranscriptPanel({ s, onClose }: { s: Snapshot; onClose?: () => v
         {!follow && (live || playback) && (
           <button
             onClick={resume}
-            className="sticky bottom-2 z-10 ml-auto mr-1 flex w-fit items-center gap-1.5 rounded-full bg-ink px-3 py-1.5 text-[11px] font-semibold text-bg shadow-lg"
+            className="btn btn-sm sticky bottom-2 z-10 ml-auto mr-1 flex w-fit rounded-full shadow-[var(--shadow-pop)]"
           >
             <span className="size-1.5 animate-pulse rounded-full bg-bad" /> {playback ? "Zur gehörten Stelle" : `Live${unseen > 0 ? ` · ${unseen} neu` : ""}`} ↓
           </button>

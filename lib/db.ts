@@ -53,6 +53,9 @@ CREATE TABLE IF NOT EXISTS claims (
   verdict TEXT NOT NULL, confidence REAL, reasoning TEXT NOT NULL DEFAULT '', sources TEXT NOT NULL DEFAULT '[]',
   checked_at TEXT, position INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS subscription_windows (
+  kind TEXT PRIMARY KEY, utilization REAL, resets_at INTEGER NOT NULL, status TEXT, observed_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS usage (
   id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, session_title TEXT NOT NULL, at TEXT NOT NULL,
   purpose TEXT NOT NULL, service TEXT NOT NULL, model TEXT NOT NULL, quantity REAL NOT NULL, unit TEXT NOT NULL, usd REAL NOT NULL

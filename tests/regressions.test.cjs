@@ -211,6 +211,7 @@ function pipeline(overrides = {}) {
   let nextId = 0;
   const ops = [], usage = [];
   const api = load('lib/pipeline.ts', {
+    './subscription-activity': { subscriptionActivity: () => ({ active: [], windows: [], byStage: [] }) },
     './claude': { friendlyError: String, analyzeChunk: async () => ({ analysis: emptyAnalysis, cost: [] }),
       reviewOutline: async () => ({ review: { ...emptyAnalysis, move_claims: [], merge_claims: [], group_contexts: [], weights: [], profile: null }, cost: [] }), ...overrides.claude },
     './db': {
@@ -1318,7 +1319,7 @@ test('subscription results must cite a source returned by the web tools', async 
   await assert.rejects(api.checkClaim(snapshot(), 'c'), /verwendbare Quelle/);
 });
 
-test('topic assessments wait for checks and stop retrying an unchanged failed input', async () => {
+test('the first topic assessment ignores running checks, later ones wait, failed input is not retried', async () => {
   let calls = 0, now = 1_000_000;
   const timers = [];
   const { api, snap } = pipeline({ claude: { assessTopic: async () => { calls++; throw Error('offline'); } },
@@ -1332,9 +1333,13 @@ test('topic assessments wait for checks and stop retrying an unchanged failed in
     timers.shift()();
     await flush();
   };
+  const members = () => Object.fromEntries(snap.claims.filter(c => c.aspectId === 'a').map(c => [c.id, 'unchecked']));
+  // Mit vorhandener Einordnung wird nicht mitten in einer Prüfung neu geschrieben.
+  snap.assessments = [{ ownerId: 'a', researchGroup: 'Strang', basis: { ...members(), alt: 'unchecked' } }];
   await tick();
   assert.equal(calls, 0);
-  snap.claims[0].verdict = 'unchecked';
+  // Ohne Einordnung wartet die erste These nicht auf die Prüfung.
+  snap.assessments = [];
   await tick();
   assert.equal(calls, 1);
   now += 360_000;
@@ -1352,13 +1357,26 @@ test('subscription stream collects URLs only from successful WebSearch and WebFe
   const { PassThrough } = require('node:stream');
   const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), exitCode: 0 });
   let args;
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(':memory:');
+  db.exec(/const SCHEMA = `([\s\S]*?)`;/.exec(fs.readFileSync(path.join(__dirname, '../lib/db.ts'), 'utf8'))[1]);
+  db.exec(analytics.ANALYTICS_SCHEMA);
+  const subscription = load('lib/subscription-activity.ts', { './db': { db: () => db } });
   const cli = load('lib/claude-cli.ts', {
+    './subscription-activity': subscription,
     'node:child_process': { spawn: (_bin, argv) => { args = argv; return child; } },
     'node:fs': { existsSync: () => false, mkdirSync() {} },
     './calltrace': calltrace,
   }, { process: { env: {} } });
   const result = cli.runClaudeCli({ tools: ['WebSearch', 'WebFetch'], model: 'test', system: '', prompt: '', maxTurns: 7 });
   const send = ev => child.stdout.write(JSON.stringify(ev) + '\n');
+  const resetsAt = Math.ceil(Date.now() / 1000) + 3600;
+  assert.equal(subscription.subscriptionActivity().active.length, 1);
+  send({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: {
+    five_hour: { utilization: 0.94, status: 'allowed_warning', resetsAt },
+    seven_day: { utilization: 0.81, status: 'allowed', resetsAt: resetsAt + 86400 },
+  } } });
+  send({ type: 'rate_limit_event', rate_limit_info: { rateLimitType: 'five_hour', status: 'rejected', resetsAt } });
   send({ type: 'assistant', message: { usage: { input_tokens: 5000, cache_read_input_tokens: 80000 }, content: [
     { type: 'tool_use', id: 'a', name: 'WebSearch' },
     { type: 'tool_use', id: 'b', name: 'WebFetch', input: { url: 'https://quelle.test/abruf' } },
@@ -1377,6 +1395,15 @@ test('subscription stream collects URLs only from successful WebSearch and WebFe
   send({ type: 'result', subtype: 'success', modelUsage: { test: { inputTokens: 10000, cacheReadInputTokens: 80000, cacheCreationInputTokens: 31000 } } });
   child.emit('close', 0);
   const run = await result;
+  const activity = subscription.subscriptionActivity();
+  assert.equal(activity.active.length, 0);
+  assert.equal(activity.windows[0].utilization, 0.94);
+  assert.equal(activity.windows[0].status, 'rejected');
+  assert.equal(activity.windows[1].utilization, 0.81);
+  assert.equal(subscription.subscriptionActivity(resetsAt * 1000).windows.length, 1);
+  analytics.recordCall(db, { sessionId: 's', stage: 'Faktencheck', spends: run.cost });
+  assert.equal(subscription.subscriptionActivity().byStage[0].tokens, 121000);
+  db.close();
   assert.equal(args[args.indexOf('--max-turns') + 1], '7');
   assert.equal(run.cost[0].tokens, 121000);
   assert.equal(run.cost[0].request.observedMaxPromptTokens, 85000);

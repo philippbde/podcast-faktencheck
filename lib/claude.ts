@@ -110,9 +110,9 @@ const AnalysisZ = z.object({
 export type Analysis = z.infer<typeof AnalysisZ>;
 
 /** Gliederung über das Abo: Haiku per `claude -p`, ohne Werkzeuge, Ergebnis als strukturierte Ausgabe. */
-async function structureViaCli<T extends z.ZodTypeAny>(schema: T, system: string, prompt: string, signal?: AbortSignal, model: string = MODEL_STRUCTURE): Promise<{ analysis: z.infer<T>; cost: Spend[] }> {
+async function structureViaCli<T extends z.ZodTypeAny>(stage: string, schema: T, system: string, prompt: string, signal?: AbortSignal, model: string = MODEL_STRUCTURE): Promise<{ analysis: z.infer<T>; cost: Spend[] }> {
   const { $schema: _drop, ...json } = z.toJSONSchema(schema) as Record<string, unknown>;
-  const run = await runClaudeCli({ prompt, system, model, tools: [], maxTurns: 3, effort: model === MODEL_STRUCTURE ? "low" : "medium", schema: json, signal, timeoutMs: 3 * 60_000 });
+  const run = await runClaudeCli({ stage, prompt, system, model, tools: [], maxTurns: 3, effort: model === MODEL_STRUCTURE ? "low" : "medium", schema: json, signal, timeoutMs: 3 * 60_000 });
   const parsed = schema.safeParse(run.structured);
   if (!parsed.success) throw new CliError("Gliederung unvollständig (ungültige Antwort über das Abo).", run.cost);
   return { analysis: parsed.data, cost: run.cost };
@@ -120,7 +120,7 @@ async function structureViaCli<T extends z.ZodTypeAny>(schema: T, system: string
 
 /** Strukturierte redaktionelle Aufgaben ohne Recherchewerkzeuge. */
 async function editorial<T extends z.ZodTypeAny>(label: string, schema: T, system: string, prompt: string, model: string, maxTokens: number, signal?: AbortSignal) {
-  const sub = await viaSubscription(label, () => structureViaCli(schema, system, prompt, signal, model), signal, "aux");
+  const sub = await viaSubscription(label, () => structureViaCli(label, schema, system, prompt, signal, model), signal, "aux");
   if (sub.value) return sub.value;
   const cost = [...sub.cost];
   try {
@@ -346,7 +346,7 @@ export async function analyzeChunk(
       : "",
   ].join("\n");
 
-  const sub = await viaSubscription("Gliederung", () => structureViaCli(AnalysisZ, STRUCTURE_SYSTEM, user, signal), signal, "aux");
+  const sub = await viaSubscription("Gliederung", () => structureViaCli("Gliederung", AnalysisZ, STRUCTURE_SYSTEM, user, signal), signal, "aux");
   if (sub.value) return sub.value;
 
   const cost = [...sub.cost];
@@ -920,6 +920,7 @@ export async function checkClaims(s: Snapshot, ids: string[], forceFast = false,
           JSON.stringify(sources.map(({ source: { url, title, snippet }, ids }) => ({ url, title, snippet, ...(grouped ? { ids } : {}) }))) : "";
         try {
           const run = await runClaudeCli({
+            stage: "Faktencheck",
             prompt: researchBudget + groupRule + "\n\n" + user + sourceBlock + earlierLinks(excluded),
             system: cliSystem,
             model, effort,
@@ -1088,6 +1089,7 @@ export async function researchContext(s: Snapshot, notes: string, signal?: Abort
     "Recherche",
     async () => {
       const run = await runClaudeCli({
+        stage: "Recherche",
         prompt: task,
         system: RESEARCH_SYSTEM.replace("mit web_fetch", "mit WebFetch").replace("mit web_search", "mit WebSearch"),
         model: MODEL_CHECK_FAST, effort: "low", maxTurns: 6,
