@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS segments (
   id TEXT PRIMARY KEY, session_id TEXT NOT NULL, speaker_id TEXT NOT NULL,
   start REAL NOT NULL, end REAL NOT NULL, text TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS live_runs (
+  session_id TEXT NOT NULL, id TEXT NOT NULL, state TEXT NOT NULL,
+  PRIMARY KEY (session_id, id)
+);
 CREATE TABLE IF NOT EXISTS topics (
   id TEXT PRIMARY KEY, session_id TEXT NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL
 );
@@ -304,7 +308,7 @@ export function saveTranscript(sid: string, segments: RawSegment[]) {
 
 export function deleteSession(id: string) {
   const d = db();
-  for (const t of ["episode_transcripts", "speakers", "segments", "topics", "aspects", "claims", "conversation_contexts", "historical_reviews", "topic_assessments"]) d.prepare(`DELETE FROM ${t} WHERE session_id = ?`).run(id);
+  for (const t of ["episode_transcripts", "live_runs", "speakers", "segments", "topics", "aspects", "claims", "conversation_contexts", "historical_reviews", "topic_assessments"]) d.prepare(`DELETE FROM ${t} WHERE session_id = ?`).run(id);
   d.prepare("DELETE FROM sessions WHERE id = ?").run(id);
   removeEpisodeFile(id);
 }

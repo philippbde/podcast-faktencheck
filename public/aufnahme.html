@@ -22,7 +22,7 @@
 </script>
 <!--
   Bewusst eine statische Seite ohne Next.js: Sie wird beim Umbauen der App nicht neu geladen,
-  die Tab-Freigabe bleibt also bestehen. Ist der Server kurz weg, puffert sie das Audio und schickt es nach.
+  die Tab-Freigabe bleibt also bestehen. Sie hält Deepgram verbunden und sendet bestätigte Wörter nach, sobald die App wieder erreichbar ist.
 -->
 <style>
   * { box-sizing: border-box; }
@@ -59,7 +59,7 @@
   <section class="card" id="live" hidden>
     <div class="row"><span class="dot"></span><strong id="clock">0:00</strong><span class="muted" id="status">Audio kommt an</span></div>
     <div class="row">
-      <button id="back" title="15 Sekunden zurück" disabled>« 15 s</button>
+      <button id="back" title="Aufnahme stoppen und 15 Sekunden zurückspulen" disabled>« 15 s</button>
       <button id="toggle" disabled>Pause</button>
       <button id="fwd" title="15 Sekunden vor" disabled>15 s »</button>
       <span class="muted" id="media"></span>
@@ -78,8 +78,11 @@
   const bc = new BroadcastChannel("faktencheck-aufnahme");
   const ORIGIN = location.origin;
 
-  let mr = null, stream = null, header = null, since = 0;
-  let queue = [], sending = false, needStart = true, failingSince = 0, pausedByUs = false, error = "";
+  let mr = null, stream = null, since = 0;
+  let socket = null, opening = false, closing = false, connectedAt = 0;
+  let run, seq, duration, lastChunkAt = 0, interim = "", speaker = null;
+  let sending = false, offline = false, error = "";
+  const queue = [];
   let media = null;
 
   // ---- Erweiterung „Faktencheck – Podcast-Steuerung“ (optional)
@@ -103,70 +106,99 @@
   const announce = (active) => window.postMessage({ source: "faktencheck", type: "recorder", active }, ORIGIN);
 
   // ---- Server
-  const post = (path, body) => fetch(`/api/sessions/${sid}/${path}`, {
+  const post = (body) => fetch(`/api/sessions/${encodeURIComponent(sid)}/live`, {
     method: "POST",
-    ...(body instanceof Blob ? { body } : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(8000),
   });
 
   async function pump() {
-    if (sending) return;
+    if (sending || !queue.length) return;
     sending = true;
-    let restarts = 0;
     try {
       while (queue.length) {
-        if (needStart) {
-          const r = await post("live", { action: "start" });
-          if (r.status === 400) {
-            const msg = (await r.json().catch(() => ({}))).error;
-            fail(msg || "Die Folge nimmt gerade kein Audio an.");
-            return;
+        const res = await post(queue[0]);
+        if (!res.ok) {
+          if (res.status === 400 || res.status === 404) {
+            error = (await res.json().catch(() => ({}))).error ?? "Transkript konnte nicht gespeichert werden.";
           }
-          if (!r.ok) throw new Error("start");
-          needStart = false;
-          // Neue Verbindung braucht den WebM-Kopf der Aufnahme
-          if (queue[0] !== header) queue.unshift(header);
+          throw new Error(String(res.status));
         }
-        const res = await post("audio", queue[0]);
-        if (res.status === 409) {
-          if (++restarts > 3) throw new Error("409");
-          needStart = true;
-          continue;
-        }
-        if (!res.ok) throw new Error(String(res.status));
         queue.shift();
-        online();
+        offline = false;
       }
     } catch {
-      offline();
-      setTimeout(() => { sending = false; pump(); }, 2000);
-      return;
+      offline = true;
+    } finally {
+      sending = false;
+      render();
     }
-    sending = false;
   }
 
-  function online() {
-    failingSince = 0;
-    // Erst weiterspielen, wenn der Puffer nachgeschickt ist
-    if (pausedByUs && queue.length <= 2) { pausedByUs = false; remote("play"); }
-    render();
+  function enqueue(words, flush, finishedDuration) {
+    queue.push({ action: "batch", run, seq: seq++, words, flush, duration: finishedDuration });
+    void pump();
   }
-  function offline() {
-    if (!failingSince) failingSince = Date.now();
-    if (Date.now() - failingSince > 4000 && !pausedByUs && media?.playing !== false) {
-      pausedByUs = true;
-      remote("pause");
+
+  function onTranscript(event) {
+    const message = JSON.parse(event.data);
+    if (message.type === "Results") {
+      const result = message.channel?.alternatives?.[0];
+      const words = result?.words ?? [];
+      duration = Math.max(duration, (message.start ?? 0) + (message.duration ?? 0));
+      if (message.is_final) {
+        if (words.length || message.speech_final) enqueue(words, !!message.speech_final);
+        interim = "";
+        speaker = null;
+      } else {
+        interim = (result?.transcript ?? "").slice(0, 2000);
+        const labels = new Set(words.map((w) => w.speaker));
+        speaker = labels.size === 1 ? words[0].speaker ?? null : null;
+      }
+    } else if (message.type === "UtteranceEnd") {
+      enqueue([], true);
+    } else if (message.type === "Metadata") {
+      duration = Math.max(duration, message.duration ?? 0);
     }
-    render();
   }
-  function fail(msg) {
-    error = msg;
-    stop(false);
+
+  async function connect() {
+    const res = await post({ action: "token" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error ?? "Deepgram-Zugang fehlgeschlagen.");
+    const ws = new WebSocket(data.url, data.token ? ["bearer", data.token] : []);
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        ws.close();
+        reject(new Error("Deepgram antwortet nicht."));
+      }, 8000);
+      ws.onopen = () => { clearTimeout(timer); resolve(); };
+      ws.onclose = () => { clearTimeout(timer); reject(new Error("Deepgram hat die Live-Verbindung abgelehnt.")); };
+    });
+    socket = ws;
+    connectedAt = Date.now();
+    ws.onmessage = onTranscript;
+    ws.onclose = ({ code }) => {
+      if (!closing || (code !== 1000 && code !== 1005)) {
+        error = "Die Verbindung zu Deepgram wurde unterbrochen. Spule im Podcast zurück und starte erneut.";
+        void remote("pause");
+      }
+      release();
+      socket = null;
+      closing = false;
+      enqueue([], true, duration || (Date.now() - connectedAt) / 1000);
+      render();
+    };
   }
 
   // ---- Aufnahme
   const baseH = window.outerHeight; // Höhe ohne Teilen-Leiste, damit das Fenster bei jeder neuen Aufnahme nicht weiter wächst
   async function start() {
+    if (opening || socket || queue.length) return;
+    opening = true;
     error = "";
+    render();
     // Chromes Tab-Auswahl erscheint in diesem Fenster. Im kleinen Format sieht man die Tabs nicht,
     // also für die Auswahl kurz groß machen und danach wieder an die alte Stelle schrumpfen.
     const before = { x: window.screenX, y: window.screenY, w: window.outerWidth };
@@ -190,63 +222,95 @@
         selfBrowserSurface: "exclude",
         preferCurrentTab: false,
       });
-    } catch { restore(); return; }
+    } catch { opening = false; restore(); render(); return; }
     restore();
     const audio = stream.getAudioTracks();
     stream.getVideoTracks().forEach((t) => t.stop());
     if (!audio.length) {
+      opening = false;
+      release();
       error = "Es wurde kein Ton geteilt. Bitte einen Tab wählen und „Tab-Audio teilen“ einschalten.";
       render();
       return;
     }
-    header = null; queue = []; needStart = true; pausedByUs = false; failingSince = 0;
-    mr = new MediaRecorder(new MediaStream(audio), { mimeType: "audio/webm;codecs=opus", audioBitsPerSecond: 64000 });
-    mr.ondataavailable = (e) => {
-      if (!e.data.size) return;
-      if (!header) header = e.data;
-      queue.push(e.data);
-      pump();
-    };
-    // Freigabe in Chrome beendet: Podcast anhalten, damit nichts verloren geht
-    audio[0].onended = () => { if (mr?.state === "recording") { remote("pause"); stop(true); } };
-    mr.start(1000);
-    since = Date.now();
-    announce(true);
-    render();
-  }
-
-  function stop(finish = true) {
-    announce(false);
-    if (mr && mr.state !== "inactive") mr.stop();
-    stream?.getTracks().forEach((t) => t.stop());
-    mr = null; stream = null;
-    if (finish) {
-      // Rest nachschicken, dann auswerten
-      const wait = () => (queue.length && failingSince === 0 ? setTimeout(wait, 300) : post("live", { action: "stop" }).catch(() => {}));
-      setTimeout(wait, 1200);
+    run = crypto.randomUUID();
+    seq = 0;
+    duration = 0;
+    try {
+      await connect();
+      mr = new MediaRecorder(new MediaStream(audio), { mimeType: "audio/webm;codecs=opus", audioBitsPerSecond: 64000 });
+      mr.ondataavailable = (event) => {
+        if (event.data.size && socket?.readyState === WebSocket.OPEN) {
+          socket.send(event.data);
+          lastChunkAt = Date.now();
+        }
+      };
+      mr.onstop = () => {
+        release();
+        const ws = socket;
+        if (ws?.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "CloseStream" }));
+          setTimeout(() => { if (socket === ws) ws.close(4000); }, 15000);
+        }
+      };
+      audio[0].onended = () => { if (mr?.state === "recording") { void remote("pause"); stop(); } };
+      mr.onerror = () => { error = "Die Tab-Aufnahme wurde unterbrochen."; stop(); };
+      mr.start(1000);
+      lastChunkAt = since = Date.now();
+      announce(true);
+    } catch (e) {
+      error = e.message || "Aufnahme konnte nicht gestartet werden.";
+      release();
+      socket?.close();
+    } finally {
+      opening = false;
+      render();
     }
-    render();
   }
 
-  window.addEventListener("beforeunload", () => {
-    if (mr) fetch(`/api/sessions/${sid}/live`, { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "stop" }) });
+  function release() {
+    if (mr) {
+      mr.onstop = null;
+      if (mr.state !== "inactive") mr.stop();
+    }
+    mr = null;
+    stream?.getTracks().forEach((t) => t.stop());
+    stream = null;
+    announce(false);
+  }
+
+  function stop() {
+    if (mr?.state === "recording") {
+      closing = true;
+      mr.stop();
+      render();
+    }
+  }
+
+  window.addEventListener("beforeunload", (event) => {
+    if (socket || queue.length) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
   });
 
   // ---- Anzeige und Austausch mit der App
   const fmt = (s) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = String(s % 60).padStart(2, "0"); return h ? `${h}:${String(m).padStart(2, "0")}:${x}` : `${m}:${x}`; };
   function status() {
-    return { type: "status", sid, recording: !!mr, since, buffered: queue.length, offline: !!failingSince, error, ext: ext.ready, media };
+    return { type: "status", sid, recording: !!socket || !!queue.length, since, buffered: queue.length, offline, connected: !!socket, error, ext: ext.ready, media };
   }
   function render() {
-    $("idle").hidden = !!mr;
-    $("live").hidden = !mr;
+    $("idle").hidden = !!socket || !!queue.length;
+    $("live").hidden = !$("idle").hidden;
+    $("start").disabled = !sid || opening;
+    $("stop").disabled = !mr || closing;
     $("clock").textContent = fmt((Date.now() - since) / 1000);
-    $("status").textContent = failingSince
-      ? `App nicht erreichbar – puffere ${queue.length} s${pausedByUs ? ", Podcast angehalten" : ""}`
-      : queue.length > 3 ? `schicke Puffer nach (${queue.length} s) …` : "Audio kommt an";
-    $("status").className = failingSince ? "warn" : "muted";
+    $("status").textContent = offline
+      ? `App nicht erreichbar – ${queue.length} Transkriptpakete warten`
+      : closing || !socket ? "Speichere die letzten Sätze …" : "Audio kommt an";
+    $("status").className = offline ? "warn" : "muted";
     $("ext").textContent = ext.ready ? "Steuerung verbunden" : "";
-    for (const id of ["back", "toggle", "fwd"]) $(id).disabled = !ext.ready;
+    for (const id of ["back", "toggle", "fwd"]) $(id).disabled = !ext.ready || closing;
     $("toggle").textContent = media?.playing === false ? "Weiter" : "Pause";
     $("media").textContent = media ? `${media.site || ""} ${media.currentTime != null ? fmt(media.currentTime) : ""}`.trim() : ext.ready ? "" : "Für Pause/Spulen: Erweiterung installieren";
     $("error").hidden = !error;
@@ -256,17 +320,38 @@
   }
 
   $("start").onclick = start;
-  $("stop").onclick = () => stop(true);
-  $("toggle").onclick = () => { pausedByUs = false; remote(media?.playing === false ? "play" : "pause"); };
-  $("back").onclick = () => remote("seek", { delta: -15 });
+  $("stop").onclick = stop;
+  $("toggle").onclick = () => { remote(media?.playing === false ? "play" : "pause"); };
+  $("back").onclick = async () => {
+    if (mr?.state === "recording") {
+      stop();
+      await remote("pause");
+    }
+    await remote("seek", { delta: -15 });
+  };
   $("fwd").onclick = () => remote("seek", { delta: 15 });
   bc.onmessage = (e) => {
     const d = e.data;
     if (d?.sid && d.sid !== sid) return;
-    if (d?.type === "stop" && mr) stop(true);
+    if (d?.type === "stop" && mr) stop();
     if (d?.type === "ping") bc.postMessage(status());
   };
-  setInterval(() => { if (failingSince) offline(); render(); }, 1000);
+  let heartbeatPending = false;
+  setInterval(() => {
+    void pump();
+    if (socket?.readyState === WebSocket.OPEN && !closing && Date.now() - lastChunkAt > 8000) {
+      socket.send(JSON.stringify({ type: "KeepAlive" }));
+      lastChunkAt = Date.now();
+    }
+    if (socket && !closing && !heartbeatPending) {
+      heartbeatPending = true;
+      post({ action: "heartbeat", run, text: interim, speaker })
+        .then((res) => { if (!queue.length) offline = !res.ok; })
+        .catch(() => { offline = true; })
+        .finally(() => { heartbeatPending = false; });
+    }
+    render();
+  }, 1000);
   if (!sid) { error = "Keine Folge angegeben."; $("start").disabled = true; }
   render();
 })();

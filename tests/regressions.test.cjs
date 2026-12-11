@@ -231,7 +231,25 @@ function pipeline(overrides = {}) {
       savedTranscript: () => undefined, saveTranscript() {}, ...overrides.db,
       recordUsage: (_sid, rows) => usage.push(...rows), recordClaudeCall: () => undefined, claudeCostOf: () => 0,
     },
-    './bus': { publish: () => {}, listenerCount: () => 0 },
+    './bus': { publish: (_sid, op) => ops.push(op), publishResync() {}, listenerCount: () => 0 },
+    './live-ingest': {
+      liveRun: () => undefined,
+      saveLiveBatch: (_sid, batch) => {
+        const appended = batch.segments.map(raw => ({
+          ...raw, id: `seg${++nextId}`, speakerId: `s_${batch.run}_sp${raw.speaker}`,
+        }));
+        const speakers = [];
+        for (const seg of appended) {
+          if (!snap.speakers.some(sp => sp.id === seg.speakerId)) {
+            const sp = { id: seg.speakerId, label: 'Sprecher', color: 0 };
+            speakers.push(sp);
+            snap.speakers.push(sp);
+          }
+          snap.segments.push(seg);
+        }
+        return { appended, speakers, replaced: new Map(), closed: batch.duration !== undefined };
+      },
+    },
     './analytics': { withCause: (_cause, fn) => fn() },
     './debugstats': { bootedAt: 0, statsOf: () => ({ audioChunks: 0, audioBytes: 0, calls: [], analyses: [], ops: 0, opTypes: {}, interims: 0 }), traceAnalysis() {}, traceAudio() {}, traceCall() {} },
     './settings': { claudeReady: () => true, getSettings: () => ({ autoCheckThreshold: .75, checkQuality: 'fast' }) },
@@ -243,7 +261,12 @@ function pipeline(overrides = {}) {
       transcribeUrl: async () => ({ segments: [{ speaker: 0, start: 0, end: 240, text: 'Test' }], duration: 240 }),
       ...overrides.deepgram },
   }, overrides.globals);
-  return { api, snap, ops, usage };
+  const heartbeat = () => {
+    api.liveHeartbeat('s', 'run', '', null);
+    return api.runnerOf('s');
+  };
+  const emitLive = (segments) => api.receiveLiveBatch('s', { run: 'run', segments });
+  return { api, snap, ops, usage, heartbeat, emitLive };
 }
 
 test('reconnecting during final analysis keeps the session running until completion', async () => {
@@ -320,103 +343,22 @@ test('cancelling final analysis aborts the request and ignores its late tree cha
   assert.equal(ops.length, count);
 });
 
-test('live cancellation discards buffered audio and detaches result callbacks', () => {
-  let socket;
-  class Socket {
-    constructor() { socket = this; }
-    close() { this.didClose = true; }
-  }
-  const { DeepgramLive } = load('lib/deepgram.ts', {
-    './settings': { getSettings: () => ({ deepgramKey: 'mock' }) },
-  }, { WebSocket: Socket });
-  const live = new DeepgramLive(() => assert.fail('Unexpected result'), () => assert.fail('Unexpected error'));
-  live.send(new ArrayBuffer(4));
-  live.cancel();
-  assert.equal(live.closed, true);
-  assert.equal(socket.didClose, true);
-  assert.equal(socket.onmessage, null);
-  assert.equal(socket.onopen, null);
-  assert.equal(socket.onclose, null);
-});
-
-test('a live connection failure aborts concurrent analysis before removing its runner', async () => {
-  const analysis = deferred();
-  let failLive, signal;
-  class Live {
-    constructor(onSegments, onError) {
-      failLive = onError;
-      this.closed = false;
-      this.emit = onSegments;
-    }
-    cancel() { this.closed = true; }
-  }
-  const { api, snap } = pipeline({
-    deepgram: { DeepgramLive: Live },
-    claude: { analyzeChunk: (_s, _segs, _before, _final, s) => { signal = s; return analysis.promise; } },
-  });
-  snap.session.source = 'live';
-  snap.session.mode = 'live';
-  const runner = api.startLive('s');
-  runner.live.emit([{ speaker: 0, start: 0, end: 40, text: 'Test' }]);
-  const originalError = console.error;
-  try {
-    console.error = () => {};
-    failLive('Connection lost');
-  } finally {
-    console.error = originalError;
-  }
-  assert.equal(signal.aborted, true);
-  assert.equal(runner.live.closed, true);
-  assert.equal(api.runnerOf('s'), undefined);
-  analysis.resolve({ analysis: emptyAnalysis, cost: [] });
-  await flush();
-  assert.equal(snap.session.status, 'error');
-});
-
-
-test('a fresh recording replaces an open stream and an old stop cannot finish the new recording', async () => {
-  const closing = deferred();
-  class Live {
-    constructor(onSegments) { this.emit = onSegments; this.closed = false; this.startedAt = Date.now(); }
-    cancel(preserve) { this.closed = true; this.preserved = preserve; }
-    finish() { return closing.promise; }
-  }
-  const { api, snap } = pipeline({ deepgram: { DeepgramLive: Live } });
-  snap.session.source = 'live';
-  snap.session.mode = 'live';
-  const runner = api.startLive('s');
-  const old = runner.live;
-  api.stopLive('s');
-  api.startLive('s');
-  assert.notEqual(runner.live, old);
-  assert.equal(old.closed, true);
-  assert.equal(old.preserved, true);
-  closing.resolve();
-  await flush();
-  assert.equal(runner.ended, false);
-  assert.equal(snap.session.status, 'running');
-  assert.equal(api.runnerOf('s'), runner);
-  api.cancelSession('s');
-});
-
 test('live restart restores stored transcript that has not been analyzed', () => {
-  class Live { constructor() { this.closed = false; } cancel() { this.closed = true; } }
-  const { api, snap } = pipeline({ deepgram: { DeepgramLive: Live } });
+  const { api, snap, heartbeat } = pipeline();
   snap.session.source = 'live';
   snap.session.mode = 'live';
   snap.session.analyzedUntil = 20;
   snap.segments.push({ id: 'done', start: 0, end: 20 }, { id: 'waiting', start: 21, end: 30 });
-  const runner = api.startLive('s');
+  const runner = heartbeat();
   assert.deepEqual(Array.from(runner.backlog, x => x.id), ['waiting']);
   assert.equal(runner.shown.size, 2);
   api.cancelSession('s');
 });
 
 test('historical refinement adds facts serially, prioritizes live audio and preserves current state', async () => {
-  class Live { constructor() { this.closed = false; } cancel() { this.closed = true; } }
   const pending = deferred();
   const calls = [];
-  const { api, snap, ops } = pipeline({ deepgram: { DeepgramLive: Live }, claude: {
+  const { api, snap, ops, heartbeat } = pipeline({ claude: {
     analyzeChunk: async (_s, segs, _before, _final, _signal, refine) => {
       calls.push({ ids: segs.map(s => s.id), refine });
       if (calls.length === 1) return pending.promise;
@@ -426,7 +368,7 @@ test('historical refinement adds facts serially, prioritizes live audio and pres
   Object.assign(snap.session, { source: 'live', mode: 'live', analyzedUntil: 250, currentTopicId: 't' });
   snap.aspects.push({ id: 'a', topicId: 't', title: 'Thema' });
   snap.segments.push(...[0, 130, 230].map((start, i) => ({ id: `old${i}`, speakerId: 's_sp0', start, end: start + 20, text: 'Ein Detail' })));
-  const runner = api.startLive('s');
+  const runner = heartbeat();
   assert.equal(api.refineSession('s'), 3);
   assert.equal(api.refineSession('s'), 3); // repeated request shares the same queue
   runner.backlog.push({ id: 'live', speakerId: 's_sp0', start: 251, end: 290, text: 'Aktuell' });
@@ -451,18 +393,17 @@ test('historical refinement adds facts serially, prioritizes live audio and pres
 });
 
 test('failed historical refinement keeps its queue and leaves the live recording active', async () => {
-  class Live { constructor() { this.closed = false; } cancel() { this.closed = true; } }
-  const { api, snap } = pipeline({ deepgram: { DeepgramLive: Live }, claude: {
+  const { api, snap, heartbeat } = pipeline({ claude: {
     analyzeChunk: async () => { throw new Error('offline'); },
   } });
   Object.assign(snap.session, { source: 'live', mode: 'live', analyzedUntil: 20 });
   snap.segments.push({ id: 'old', speakerId: 's_sp0', start: 0, end: 20, text: 'Detail' });
-  const runner = api.startLive('s');
+  const runner = heartbeat();
   api.refineSession('s');
   await flush();
   assert.equal(runner.refinement.length, 1);
   assert.ok(runner.refinementRetryAt > Date.now());
-  assert.equal(runner.live.closed, false);
+  assert.equal(runner.ended, false);
   assert.equal(snap.session.status, 'running');
   assert.equal(snap.session.analyzedUntil, 20);
   api.cancelSession('s');
@@ -484,31 +425,21 @@ test('completed recordings can be refined without transcribing audio again', asy
   assert.equal(api.runnerOf('s'), undefined);
 });
 
-test('resumed live voices are merged automatically and dismissed voices stay separate', async () => {
-  class Live {
-    constructor(onSegments) { this.emit = onSegments; this.closed = false; }
-    cancel() { this.closed = true; }
-  }
-  for (const dismissed of [false, true]) {
-    const { api, snap, ops } = pipeline({
-      deepgram: { DeepgramLive: Live },
-      claude: { analyzeChunk: async (s) => {
-        const voice = s.speakers.find(x => x.id !== 's_sp0');
-        if (dismissed) voice.guess = ''; // user correction while analysis is running
-        return { analysis: { ...emptyAnalysis, speaker_matches: [{ speaker_id: voice.id, same_as: 's_sp0' }] }, cost: [] };
-      } },
-    });
-    snap.session.source = 'live';
-    snap.session.mode = 'live';
-    snap.speakers.push({ id: 's_sp0', label: 'Host', color: 0 });
-    snap.segments.push({ id: 'old', speakerId: 's_sp0', start: 0, end: 5, text: 'Eine Frage' });
-    api.startLive('s').live.emit([{ speaker: 0, start: 0, end: 40, text: 'Noch eine Frage' }]);
-    await flush();
-    assert.equal(ops.some(x => x.type === 'merge_speakers'), !dismissed);
-    api.cancelSession('s');
-  }
+test('live analysis leaves cross-connection speaker matches to the overlap check', async () => {
+  const { api, snap, ops, emitLive } = pipeline({
+    claude: { analyzeChunk: async (s) => ({
+      analysis: { ...emptyAnalysis, speaker_matches: [{ speaker_id: s.speakers.at(-1).id, same_as: 's_sp0' }] },
+      cost: [],
+    }) },
+  });
+  Object.assign(snap.session, { source: 'live', mode: 'live' });
+  snap.speakers.push({ id: 's_sp0', label: 'Host', color: 0 });
+  snap.segments.push({ id: 'old', speakerId: 's_sp0', start: 0, end: 5, text: 'Eine Frage' });
+  emitLive([{ speaker: 0, start: 6, end: 40, text: 'Noch eine Frage' }]);
+  await flush();
+  assert.ok(!ops.some(x => x.type === 'merge_speakers'));
+  api.cancelSession('s');
 });
-
 
 test('explicit speaker repair rechecks existing transcript without changing topics or claims', async () => {
   const pending = deferred();
@@ -543,49 +474,22 @@ test('transcript segmentation splits at pauses and speaker turns, bounds monolog
   assert.equal(wordsToSegments(flowing).map(s => s.text).join('|'), 'Erstens. Zweitens. Drittens.|Neu.');
 });
 
-test('live results keep the running statement open and release it at a pause or speaker turn', () => {
-  let socket;
-  class Socket { constructor() { socket = this; } close() {} }
-  const { DeepgramLive } = load('lib/deepgram.ts', {
-    './settings': { getSettings: () => ({ deepgramKey: 'mock' }) },
-  }, { WebSocket: Socket });
-  const segments = [], interim = [];
-  const live = new DeepgramLive(s => segments.push(...s), assert.fail, (text, speaker) => interim.push({ text, speaker }));
-  const emit = msg => socket.onmessage({ data: JSON.stringify(msg) });
-  emit({ type: 'Results', is_final: true, channel: { alternatives: [{ words: [{ word: 'Ich', start: 0, end: .3, speaker: 0 }] }] } });
-  emit({ type: 'Results', is_final: true, channel: { alternatives: [{ words: [{ word: 'meine', start: .4, end: .7, speaker: 0 }] }] } });
-  assert.equal(segments.length, 0);
-  assert.equal(interim.at(-1).text, 'Ich meine');
-  emit({ type: 'Results', is_final: false, channel: { alternatives: [{ words: [{ word: 'das', start: .8, end: 1, speaker: 0 }] }] } });
-  assert.equal(interim.at(-1).text, 'Ich meine das');
-  assert.equal(interim.at(-1).speaker, 0);
-  emit({ type: 'Results', is_final: true, channel: { alternatives: [{ words: [{ word: 'Antwort', start: 1.1, end: 1.5, speaker: 1 }] }] } });
-  assert.equal(segments.map(s => s.text).join('|'), 'Ich meine');
-  emit({ type: 'UtteranceEnd' });
-  assert.equal(segments.map(s => s.text + ':' + s.speaker).join('|'), 'Ich meine:0|Antwort:1');
-  assert.equal(interim.at(-1).text, '');
-  live.cancel();
-});
-
 test('live analysis starts early and continues during uninterrupted speech', async () => {
   let calls = 0;
-  class Live { constructor(emit) { this.emit = emit; } cancel() {} }
-  const { api, snap } = pipeline({
-    deepgram: { DeepgramLive: Live },
+  const { api, snap, emitLive } = pipeline({
     claude: { analyzeChunk: async () => { calls++; return { analysis: emptyAnalysis, cost: [] }; } },
   });
   snap.session.mode = 'live';
   snap.session.source = 'live';
   snap.topics = [];
-  const runner = api.startLive('s');
-  runner.live.emit([{ speaker: 0, start: 0, end: 12, text: 'Erster Gedanke.' }]);
+  emitLive([{ speaker: 0, start: 0, end: 12, text: 'Erster Gedanke.' }]);
   await flush();
   assert.equal(calls, 1);
   snap.topics.push({ id: 't', title: 'Thema' });
-  runner.live.emit([{ speaker: 0, start: 12, end: 24, text: 'Fortsetzung.' }]);
+  emitLive([{ speaker: 0, start: 12, end: 24, text: 'Fortsetzung.' }]);
   await flush();
   assert.equal(calls, 1);
-  runner.live.emit([{ speaker: 0, start: 24, end: 37, text: 'Weiter ohne Pause.' }]);
+  emitLive([{ speaker: 0, start: 24, end: 37, text: 'Weiter ohne Pause.' }]);
   await flush();
   assert.equal(calls, 2);
   api.cancelSession('s');
@@ -612,14 +516,11 @@ test('follow transcript advances during a pending analysis without duplicate seg
 });
 
 test('provisional live speaker IDs do not create lasting speakers', () => {
-  let interim;
-  class Live { constructor(_emit, _error, onInterim) { interim = onInterim; } cancel() {} }
-  const { api, snap } = pipeline({ deepgram: { DeepgramLive: Live } });
-  snap.session.mode = 'live';
-  snap.session.source = 'live';
-  api.startLive('s');
-  interim('Noch vorläufig', 7);
+  const { api, snap, ops } = pipeline();
+  Object.assign(snap.session, { source: 'live', mode: 'live' });
+  api.liveHeartbeat('s', 'run', 'Noch vorläufig', 7);
   assert.equal(snap.speakers.length, 0);
+  assert.equal(ops.at(-1).speakerId, null);
   api.cancelSession('s');
 });
 
@@ -755,10 +656,8 @@ test('a running re-check keeps the previous finding and sources visible', () => 
 });
 
 test('live research holds related claims across windows, flushes on subject change and respects the threshold', async () => {
-  class Live { constructor(emit) { this.emit = emit; } cancel() {} }
   const batches = [];
-  const { api, snap } = pipeline({
-    deepgram: { DeepgramLive: Live },
+  const { api, snap, emitLive } = pipeline({
     claude: {
       analyzeChunk: async (_s, segs) => ({ cost: [], analysis: { ...emptyAnalysis,
         claims: segs.map(seg => ({ aspect: 'a', segment_id: seg.id, text: seg.text,
@@ -772,9 +671,8 @@ test('live research holds related claims across windows, flushes on subject chan
   });
   snap.session.mode = snap.session.source = 'live';
   snap.aspects.push({ id: 'a', topicId: 't' });
-  const runner = api.startLive('s');
   async function emit(start, end, text) {
-    runner.live.emit([{ speaker: 0, start, end, text }]);
+    emitLive([{ speaker: 0, start, end, text }]);
     await flush();
   }
   await emit(0, 25, 'Snowflake Umsatz');
@@ -889,9 +787,8 @@ test('one click checks one Ergo claim; a group click takes only the remaining vi
 
 test('analysis resolves new and existing claim references and changing context never starts research', async () => {
   const calls = [];
-  class Live { constructor(emit) { this.emit = emit; } cancel() {} }
   let makeAnalysis;
-  const { api, snap } = pipeline({ deepgram: { DeepgramLive: Live }, claude: {
+  const { api, snap, emitLive } = pipeline({ claude: {
     analyzeChunk: async (s, segs) => ({ cost: [], analysis: { ...emptyAnalysis, ...makeAnalysis(s, segs[0]) } }),
     checkClaim: (...args) => { calls.push(args); throw Error('unexpected check'); },
     checkClaims: (...args) => { calls.push(args); throw Error('unexpected batch'); },
@@ -903,10 +800,9 @@ test('analysis resolves new and existing claim references and changing context n
   snap.topics[0].historicalReviews = [{ statement: 'Früher geprüfter Wortlaut', verdict: 'true' }];
   const context = (owner, name, ref, text = 'Gespräch über die Modellvorstellung.') =>
     ({ owner, research_group: name, central_claim: ref, context: text, current: true });
-  const runner = api.startLive('s');
   async function emit(start, text, analysis) {
     makeAnalysis = analysis;
-    runner.live.emit([{ speaker: 0, start, end: start + 26, text }]);
+    emitLive([{ speaker: 0, start, end: start + 26, text }]);
     await flush();
   }
   await emit(0, 'Das Modell heißt Ergo.', (_s, seg) => ({
@@ -1102,11 +998,10 @@ test('conversation topics use one representation in detail and ticker with exact
 });
 
 test('the outline review runs after enough new talk, adds missing facts and keeps listening on failure', async () => {
-  class Live { constructor() { this.closed = false; } cancel() { this.closed = true; } }
   let fail = true;
   const reviewed = [];
   const empty = { ...emptyAnalysis, move_claims: [], merge_claims: [], group_contexts: [], weights: [], profile: null };
-  const { api, snap } = pipeline({ deepgram: { DeepgramLive: Live }, claude: {
+  const { api, snap, heartbeat } = pipeline({ claude: {
     reviewOutline: async (_s, segs) => {
       reviewed.push(Array.from(segs, x => x.id));
       if (fail) throw new Error('offline');
@@ -1118,7 +1013,7 @@ test('the outline review runs after enough new talk, adds missing facts and keep
   snap.claims[0].aspectId = 'a';
   snap.aspects.push({ id: 'a', topicId: 't', title: 'Alt' });
   snap.segments.push({ id: 'old', speakerId: 's_sp0', start: 0, end: 300, text: 'Detail' });
-  const runner = api.startLive('s');
+  const runner = heartbeat();
   runner.backlog = [];
   api.setPlayhead('s', 0);
   await flush();
@@ -1132,7 +1027,7 @@ test('the outline review runs after enough new talk, adds missing facts and keep
   assert.equal(snap.session.reviewedUntil, 300);
   assert.equal(snap.aspects.length, 1);
   assert.equal(snap.claims[0].aspectId, snap.aspects[0].id);
-  assert.equal(runner.live.closed, false);
+  assert.equal(runner.ended, false);
   api.cancelSession('s');
 });
 
@@ -1412,4 +1307,205 @@ test('subscription stream collects URLs only from successful WebSearch and WebFe
     ['https://quelle.test/suche', 'Eindeutiger Beleg aus dem Suchtreffer.'],
     ['https://quelle.test/abruf', 'Beleg aus dem Seitenabruf.'],
   ]);
+});
+
+const liveAlignment = load('lib/live-alignment.ts', {});
+const liveDeepgram = load('lib/deepgram.ts', { './settings': { getSettings: () => ({ deepgramKey: 'mock' }) } });
+
+function liveDatabase(t) {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'live-ingest-'));
+  let store;
+  function reopen() {
+    store?.db().close();
+    store = load('lib/db.ts', dbMocks, { process: { cwd: () => dir } });
+    return load('lib/live-ingest.ts', { './db': store, './deepgram': liveDeepgram, './live-alignment': liveAlignment, './tree': tree });
+  }
+  let ingest = reopen();
+  t.after(() => { store.db().close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  store.db().exec("INSERT INTO sessions (id,title,source,mode,created_at) VALUES ('s','Test','live','live','2026-12-09')");
+  return {
+    snapshot: () => store.getSnapshot('s'),
+    persist: (op) => store.persistOp('s', op),
+    reopen: () => { ingest = reopen(); },
+    batch: (run, seq, words, flush = true, duration) => ingest.saveLiveBatch('s', { run, seq, words, flush, duration }),
+  };
+}
+
+const wordsAt = (text, start, speaker) => text.split(' ').map((word, i) => ({
+  word, start: start + i * .3, end: start + i * .3 + .2, speaker,
+}));
+const passageA = 'Heute vergleichen wir die Zahlen der letzten drei Jahre.';
+const passageB = 'Dann betrachten wir zum ersten Mal auch die saisonalen Effekte.';
+const passageC = 'Im Archiv liegen weitere Berichte aus ganz unterschiedlichen Regionen.';
+const passageD = 'Genau diese Unterschiede lassen sich mit der neuen Tabelle erklären.';
+
+test('live batches survive DB restart and lost acknowledgments, including the open statement and finish', t => {
+  const db = liveDatabase(t);
+  const a = wordsAt(passageA, 0, 0);
+  const b = wordsAt(passageB, 4, 0);
+  db.batch('one', 0, a, false);
+  assert.equal(db.snapshot().segments.length, 0);
+  db.reopen();
+  db.batch('one', 0, a, false);
+  db.batch('one', 1, b);
+  db.batch('one', 2, [], true, 8);
+  db.reopen();
+  db.batch('one', 1, b);
+  db.batch('one', 2, [], true, 8);
+  const s = db.snapshot();
+  assert.deepEqual(Array.from(s.segments, x => x.text), [passageA, passageB]);
+  assert.equal(new Set(s.segments.map(x => x.speakerId)).size, 1);
+  assert.ok(Math.abs(s.session.costUsd - 8 / 60 * .0078) < .000001);
+});
+
+test('the replayed tail appears once and independently confirmed names survive a new stream', t => {
+  const db = liveDatabase(t);
+  db.batch('old', 0, wordsAt(passageA, 60, 0));
+  db.batch('old', 1, wordsAt(passageB, 64, 0));
+  db.persist({ type: 'rename_speaker', id: 's_old_sp0', name: 'Lea' });
+  db.batch('new', 0, wordsAt(passageA, 0, 5));
+  db.reopen();
+  db.batch('new', 0, wordsAt(passageA, 0, 5));
+  db.batch('new', 1, wordsAt(passageB, 4, 5));
+  db.batch('new', 2, wordsAt(passageC, 8, 5));
+  const s = db.snapshot();
+  assert.deepEqual(Array.from(s.segments, x => [x.text, x.start, x.speakerId]), [
+    [passageA, 60, 's_old_sp0'], [passageB, 64, 's_old_sp0'], [passageC, 68, 's_old_sp0'],
+  ]);
+  assert.equal(s.speakers[0].name, 'Lea');
+});
+
+test('repeated anchors and conflicting speaker evidence stay unresolved', t => {
+  const repeated = liveDatabase(t);
+  for (const start of [0, 20]) {
+    repeated.batch('old', start ? 2 : 0, wordsAt(passageA, start, 0));
+    repeated.batch('old', start ? 3 : 1, wordsAt(passageB, start + 4, 0));
+  }
+  repeated.batch('new', 0, wordsAt(passageA, 0, 0));
+  repeated.batch('new', 1, wordsAt(passageB, 4, 0));
+  repeated.batch('new', 2, [], true, 8);
+  assert.equal(repeated.snapshot().segments.length, 6);
+  assert.equal(repeated.snapshot().speakers.length, 2);
+
+  const conflict = liveDatabase(t);
+  conflict.batch('old', 0, wordsAt(passageA, 60, 0));
+  conflict.batch('old', 1, wordsAt(passageB, 64, 1));
+  conflict.batch('new', 0, wordsAt(passageA, 0, 0));
+  conflict.batch('new', 1, wordsAt(passageB, 4, 0));
+  conflict.batch('new', 2, wordsAt(passageC, 8, 0));
+  assert.deepEqual(Array.from(conflict.snapshot().segments, x => x.speakerId), ['s_old_sp0', 's_old_sp1', 's_new_sp0']);
+});
+
+test('a clearer replay corrects only supported early sentences and preserves manual assignments', t => {
+  const db = liveDatabase(t);
+  const early = [passageA, passageB, passageC, passageD];
+  const old = early.flatMap((text, i) => wordsAt(text, i * 3, 0));
+  db.batch('old', 0, old);
+  db.batch('old', 1, wordsAt('Hier beginnt eine neue Beobachtung über die Daten.', 15, 0));
+  db.batch('old', 2, wordsAt('Auch in diesem Bericht steht eine andere Zahl.', 19, 0));
+  db.batch('old', 3, wordsAt('Diesen Satz hat der Nutzer einer Stimme zugewiesen.', 23, 0));
+  const locked = db.snapshot().segments.at(-1);
+  db.persist({ type: 'add_speaker', speaker: { id: 'manual', label: 'Manuell', name: 'Kim', color: 2 } });
+  db.persist({ type: 'set_segment_speaker', segmentId: locked.id, speakerId: 'manual' });
+
+  const earlyReplay = early.flatMap((text, i) => wordsAt(text, i * 3, i % 2));
+  db.batch('new', 0, earlyReplay);
+  db.batch('new', 1, wordsAt('Hier beginnt eine neue Beobachtung über die Daten.', 15, 0));
+  db.batch('new', 2, wordsAt('Auch in diesem Bericht steht eine andere Zahl.', 19, 0));
+  db.batch('new', 3, wordsAt('Diesen Satz hat der Nutzer einer Stimme zugewiesen.', 23, 2));
+  db.batch('new', 4, [], true, 26);
+  const s = db.snapshot();
+  assert.deepEqual(Array.from(s.segments.slice(0, 4), x => x.text), early);
+  assert.deepEqual(Array.from(s.segments.slice(0, 4), x => x.speakerId), ['s_old_sp0', 's_new_sp1', 's_old_sp0', 's_new_sp1']);
+  assert.equal(s.segments.at(-1).id, locked.id);
+  assert.equal(s.segments.at(-1).manualSpeakerId, 'manual');
+  assert.equal(s.segments.at(-1).speakerId, 'manual');
+});
+
+test('the recorder keeps one Deepgram socket and retries final batches in order when the app returns', async () => {
+  const html = fs.readFileSync(path.join(__dirname, '../public/aufnahme.html'), 'utf8');
+  const script = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g)).at(-1)[1];
+  const elements = new Map();
+  const status = [];
+  const attempts = [];
+  const sent = [];
+  let tick, socket, recorder;
+  let online = true;
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    constructor(_url, protocols) {
+      assert.deepEqual(Array.from(protocols), ['bearer', 'temporary']);
+      assert.equal(socket, undefined);
+      socket = this;
+      queueMicrotask(() => this.onopen());
+    }
+    send(data) { sent.push(data); }
+    close() { this.onclose({ code: 1000 }); }
+  }
+  class Recorder {
+    constructor() { recorder = this; }
+    start() { this.state = 'recording'; }
+    stop() {
+      this.state = 'inactive';
+      this.onstop?.();
+    }
+  }
+  const track = { stop() {} };
+  const display = { getAudioTracks: () => [track], getVideoTracks: () => [], getTracks: () => [track] };
+  vm.runInNewContext(script, {
+    URLSearchParams, AbortSignal,
+    location: { origin: 'http://localhost', search: '?session=s' },
+    document: { getElementById: (id) => {
+      if (!elements.has(id)) elements.set(id, {});
+      return elements.get(id);
+    } },
+    window: { addEventListener() {}, postMessage() {}, moveTo() {}, resizeTo() {} },
+    screen: { availWidth: 1000, availHeight: 800 },
+    navigator: { mediaDevices: { getDisplayMedia: async () => display } },
+    setTimeout: (callback, ms) => { if (ms === 120) queueMicrotask(callback); },
+    clearTimeout() {},
+    setInterval: (callback) => { tick = callback; },
+    BroadcastChannel: class { postMessage(data) { status.push(data); } },
+    WebSocket: Socket, MediaRecorder: Recorder, MediaStream: class {},
+    crypto: { randomUUID: () => 'recording' },
+    fetch: async (_url, { body }) => {
+      const request = JSON.parse(body);
+      if (request.action === 'token') return { ok: true, json: async () => ({ token: 'temporary', url: 'wss://example.test' }) };
+      if (request.action === 'batch') attempts.push(request);
+      if (!online) throw new Error('server restarting');
+      return { ok: true };
+    },
+  });
+  await elements.get('start').onclick();
+  online = false;
+  const result = (words, final) => socket.onmessage({ data: JSON.stringify({
+    type: 'Results', is_final: final, channel: { alternatives: [{ words }] },
+  }) });
+  result(wordsAt('Zwischenstand', 0, 0), false);
+  result(wordsAt(passageA, 0, 0), true);
+  await flush();
+  result(wordsAt(passageB, 4, 0), true);
+  const audio = { size: 1 };
+  recorder.ondataavailable({ data: audio });
+  await flush();
+  assert.equal(status.at(-1).buffered, 2);
+  assert.equal(status.at(-1).offline, true);
+  assert.deepEqual(sent, [audio]);
+
+  online = true;
+  tick();
+  await flush();
+  assert.deepEqual(attempts.slice(-2).map((batch) => [batch.run, batch.seq, batch.words[0].word]), [
+    ['recording', 0, 'Heute'], ['recording', 1, 'Dann'],
+  ]);
+  assert.equal(status.at(-1).buffered, 0);
+  assert.equal(status.at(-1).recording, true);
+  elements.get('stop').onclick();
+  assert.equal(sent.at(-1), '{"type":"CloseStream"}');
+  socket.close();
+  await flush();
+  assert.equal(attempts.at(-1).seq, 2);
+  assert.ok(attempts.at(-1).duration >= 0);
+  assert.equal(status.at(-1).recording, false);
 });

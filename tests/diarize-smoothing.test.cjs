@@ -11,7 +11,7 @@ function load(extra = {}) {
   }).outputText, context);
   return context.exports;
 }
-const { wordsToSegments } = load();
+const { wordsToSegments, groupLiveWords } = load();
 const plain = (x) => JSON.parse(JSON.stringify(x));
 const w = (word, start, speaker, end = start + 0.3) => ({ word, start, end, speaker });
 
@@ -36,18 +36,11 @@ test('Wortmeldung mit Abstand bleibt eigene Stimme, auch wenn danach der Erste w
 });
 
 test('live: der Abschnitt vor einem möglichen Ausreißer wartet auf das nächste Wort', () => {
-  let socket;
-  class Socket { constructor() { socket = this; } close() {} send() {} }
-  const { DeepgramLive } = load({ WebSocket: Socket, setInterval, clearInterval, URLSearchParams });
-  const out = [];
-  const live = new DeepgramLive((s) => out.push(...s), assert.fail, () => {});
-  const final = (words) => socket.onmessage({ data: JSON.stringify({ type: 'Results', is_final: true, channel: { alternatives: [{ words }] } }) });
-  final([w('das', 0, 0), w('wird', 0.4, 0)]);
-  final([w('werden.', 0.7, 1)]);
-  assert.equal(out.length, 0);
-  final([w('Neu', 2, 0), w('hier', 2.4, 0)]);
-  assert.deepEqual(plain(out.map((s) => [s.speaker, s.text])), [[0, 'das wird werden.']]);
-  live.cancel();
+  const first = groupLiveWords([w('das', 0, 0), w('wird', 0.4, 0)], undefined, false);
+  const blip = groupLiveWords([...first.pending, w('werden.', 0.7, 1)], first.before, false);
+  assert.equal(blip.segments.length, 0);
+  const next = groupLiveWords([...blip.pending, w('Neu', 2, 0), w('hier', 2.4, 0)], blip.before, false);
+  assert.deepEqual(plain(next.segments.map((s) => [s.speaker, s.text])), [[0, 'das wird werden.']]);
 });
 
 test('kurze Anläufe derselben Person werden nicht zu eigenen Abschnitten', () => {
@@ -55,22 +48,12 @@ test('kurze Anläufe derselben Person werden nicht zu eigenen Abschnitten', () =
   assert.deepEqual(plain(segs.map((s) => s.text)), ['er hat durchgescholzt.', 'Viel dann muss ich']);
 });
 
-test('Verbindungswechsel behält bestätigte Wörter, Löschen verwirft sie', () => {
-  for (const preserve of [true, false]) {
-    let socket;
-    class Socket { constructor() { socket = this; } close() {} send() {} }
-    const { DeepgramLive } = load({ WebSocket: Socket, setInterval, clearInterval, URLSearchParams });
-    const out = [];
-    const live = new DeepgramLive(segs => out.push(...segs), assert.fail);
-    socket.onmessage({ data: JSON.stringify({ type: 'Results', is_final: true,
-      channel: { alternatives: [{ words: [w('Ein', 0, 0), w('Satz.', .4, 0)] }] } }) });
-    assert.equal(out.length, 0);
-    live.cancel(preserve);
-    assert.equal(out.length, preserve ? 1 : 0);
-    if (preserve) assert.equal(out[0].text, 'Ein Satz.');
-    assert.equal(socket.onmessage, null);
-    assert.equal(live.closed, true);
-  }
+test('Der letzte bestätigte Satz wird beim Abschluss freigegeben', () => {
+  const current = groupLiveWords([w('Ein', 0, 0), w('Satz.', .4, 0)], undefined, false);
+  assert.equal(current.segments.length, 0);
+  const finished = groupLiveWords(current.pending, current.before, true);
+  assert.equal(finished.segments[0].text, 'Ein Satz.');
+  assert.equal(finished.pending.length, 0);
 });
 
 test('ein Wechsel in eine andere Sprache beginnt einen neuen Abschnitt, einzelne Fremdwörter nicht', () => {
@@ -79,4 +62,22 @@ test('ein Wechsel in eine andere Sprache beginnt einen neuen Abschnitt, einzelne
   const segs = wordsToSegments([de('Hör', 0), de('mal', 0.3), en('Late', 0.6), en('Stage', 0.9), de('Firmen', 1.2), de('dazu', 1.5),
     en('Not', 1.8), en('that', 2.1), en('I', 2.4), en('recall,', 2.7), en('sir.', 3.0)]);
   assert.deepEqual(plain(segs.map((s) => s.text)), ['Hör mal Late Stage Firmen dazu', 'Not that I recall, sir.']);
+});
+
+test('Live-Zugang verwendet Nova-3 und den Streaming-Diarisierer mit einem temporären Token', async () => {
+  const { grantLiveToken } = load({
+    URLSearchParams,
+    fetch: async (url, options) => {
+      assert.equal(url, 'https://api.deepgram.com/v1/auth/grant');
+      assert.equal(options.headers.Authorization, 'Token mock');
+      return { ok: true, json: async () => ({ access_token: 'temporary' }) };
+    },
+  });
+  const result = await grantLiveToken();
+  assert.equal(result.token, 'temporary');
+  const params = new URL(result.url).searchParams;
+  assert.equal(params.get('model'), 'nova-3');
+  assert.equal(params.get('language'), 'multi');
+  assert.equal(params.get('diarize_model'), 'v1');
+  assert.equal(params.has('diarize'), false);
 });

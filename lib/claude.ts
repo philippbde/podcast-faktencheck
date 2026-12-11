@@ -191,6 +191,7 @@ function userCorrectionsBlock(s: Snapshot): string {
 
 /** Neue Stimmen aus „Weiter mithören“, die noch keinem früheren Sprecher zugeordnet sind. */
 function voicesBlock(s: Snapshot): string {
+  if (s.session.source === "live") return userCorrectionsBlock(s);
   const sid = s.session.id;
   const said = (id: string) => s.segments.filter((x) => x.speakerId === id);
   // Stimmen, in die schon andere zusammengelegt wurden, sind feste Personen und keine offenen Fälle mehr.

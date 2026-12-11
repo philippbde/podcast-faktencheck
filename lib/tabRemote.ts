@@ -17,6 +17,7 @@ export interface MediaState {
 export interface RecorderStatus {
   sid: string;
   recording: boolean;
+  connected: boolean;
   since: number;
   buffered: number;
   offline: boolean;
@@ -26,7 +27,9 @@ export interface RecorderStatus {
 const CHANNEL = "faktencheck-aufnahme";
 
 export function openRecorder(sid: string) {
-  const w = window.open(`/aufnahme.html?session=${encodeURIComponent(sid)}`, "faktencheck-aufnahme", "popup,width=440,height=300");
+  const url = `/aufnahme.html?session=${encodeURIComponent(sid)}`;
+  const w = window.open("", `faktencheck-aufnahme-${sid}`, "popup,width=440,height=300");
+  if (w && w.location.href === "about:blank") w.location.replace(url);
   w?.focus();
   return !!w;
 }
