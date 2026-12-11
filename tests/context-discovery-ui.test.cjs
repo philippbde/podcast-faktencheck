@@ -9,7 +9,7 @@ function notices(contextStatus) {
   const useStore = { getState: () => ({ setOverlay: name => opened.push(name) }) };
   const mocks = {
     '@/lib/store': { useStore }, '@/lib/tabRemote': {}, '@/lib/checklevels': {},
-    './CheckLevel': {}, './Studio': { StudioBand: () => null }, '@/lib/tree': {},
+    './CheckLevel': {}, './Studio': { StudioBand: () => null, useStudio: () => false }, '@/lib/tree': {},
   };
   const context = { exports: {}, require: name => mocks[name] ?? require(name) };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync('components/Runtime.tsx', 'utf8'), {
@@ -59,7 +59,7 @@ test('live capture forwards the playing tab title once per recording and ignores
       react: { ...require('react'), useEffect: fn => effects.push(fn), useState: () => [false, () => {}], useRef: current => ({ current }) },
       '@/lib/store': { useStore: select => select(state) },
       '@/lib/tabRemote': { useRecorder: () => ({ recording, since: 123, at: 124 }), useTabRemote: () => ({ media }) },
-      '@/lib/checklevels': {}, './CheckLevel': {}, './Studio': { StudioBand: () => null }, '@/lib/tree': { fmtTime: () => '0:01' },
+      '@/lib/checklevels': {}, './CheckLevel': {}, './Studio': { StudioBand: () => null, useStudio: () => false }, '@/lib/tree': { fmtTime: () => '0:01' },
     };
     const context = { exports: {}, AbortSignal, require: name => mocks[name] ?? require(name),
       fetch: async (url, init) => { requests.push({ url, body: JSON.parse(init.body) }); return { ok: true }; },

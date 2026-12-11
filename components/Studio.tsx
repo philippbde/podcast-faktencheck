@@ -4,10 +4,9 @@
  * Band der Folge über dem Player, Stimmen als Kleckse mit Kringel aus dem Sprechrhythmus,
  * Abo-Auslastung als Ringe. Im Skin „Klassisch“ rendert hier nichts.
  */
-import { Play, Square } from "lucide-react";
-import { useState } from "react";
+import { Pause, Play, Square, Volume2, VolumeX } from "lucide-react";
+import { useEffect, useState, type RefObject } from "react";
 import { useAppearance } from "./ui/Appearance";
-import { verdictColor } from "./Verdict";
 import { useStore } from "@/lib/store";
 import { fmtTime } from "@/lib/tree";
 import { monogram } from "@/lib/voice-samples";
@@ -38,61 +37,75 @@ export function bandBlocks(s: Snapshot, duration: number) {
   return blocks;
 }
 
-export function StudioBand({ s }: { s: Snapshot }) {
-  const studio = useStudio();
+/** Player im Skin „Studio“: eine Zeile, das Band der Folge ist die einzige Zeitleiste. */
+export function StudioBand({ s, audio }: { s: Snapshot; audio: RefObject<HTMLAudioElement | null> }) {
   const played = useStore((x) => x.playbackTime);
   const seekTo = useStore((x) => x.seekTo);
   const [drag, setDrag] = useState<number | null>(null);
-  if (!studio || !s.segments.length) return null;
+  const [playing, setPlaying] = useState(false);
+  const [muted, setMuted] = useState(false);
+  useEffect(() => {
+    const a = audio.current;
+    if (!a) return;
+    const sync = () => { setPlaying(!a.paused); setMuted(a.muted); };
+    sync();
+    const evs = ["play", "pause", "ended", "volumechange"] as const;
+    evs.forEach((e) => a.addEventListener(e, sync));
+    return () => evs.forEach((e) => a.removeEventListener(e, sync));
+  }, [audio]);
+  const offset = s.session.audioOffset ?? 0;
   const duration = Math.max(1, ...s.segments.map((x) => x.end));
   const time = drag ?? played;
   const pct = (t: number) => `${Math.min(100, Math.max(0, (t / duration) * 100))}%`;
   const blocks = bandBlocks(s, duration);
-  const current = blocks.find((b) => time >= b.start && time < b.end);
-  const checked = s.claims.filter((c) => VERDICT_LABEL[c.verdict]);
-  const heard = checked.filter((c) => c.start <= time);
-  const wrong = heard.filter((c) => c.verdict === "false").length;
-  const disputed = heard.filter((c) => c.verdict === "partly" || c.verdict === "misleading").length;
-  // Nur Einwände bekommen Farbe; was stimmt, bleibt ruhig
-  const marks = checked.filter((c) => c.verdict === "false" || c.verdict === "partly" || c.verdict === "misleading");
+  // Farbe nur für das, was nicht stimmt
+  const wrong = s.claims.filter((c) => c.verdict === "false");
+  const jump = (t: number) => { const a = audio.current; if (a) a.currentTime = Math.max(0, t + offset); useStore.getState().setPlaybackTime(t); };
+  const toggle = () => { const a = audio.current; if (a) void (a.paused ? a.play().catch(() => {}) : a.pause()); };
   const at = (e: React.PointerEvent) => {
     const r = e.currentTarget.getBoundingClientRect();
     return Math.min(duration, Math.max(0, ((e.clientX - r.left) / r.width) * duration));
   };
   return (
-    <section aria-label="Verlauf der Folge" className="studio-band mx-auto max-w-[1600px]">
+    <div className="studio-player">
+      <button type="button" className="studio-btn" onClick={toggle} aria-label={playing ? "Pause" : "Abspielen"}>
+        {playing ? <Pause size={14} fill="currentColor" strokeWidth={0} /> : <Play size={14} fill="currentColor" strokeWidth={0} />}
+      </button>
+      <span className="studio-time">{fmtTime(time)}</span>
       <div className="studio-track" role="slider" tabIndex={0} aria-label="Stelle in der Folge"
         aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(time)} aria-valuetext={fmtTime(time)}
         onKeyDown={(e) => {
-          if (e.key === "ArrowRight") seekTo(Math.min(duration, played + 15));
-          if (e.key === "ArrowLeft") seekTo(Math.max(0, played - 15));
+          if (e.key === "ArrowRight") jump(Math.min(duration, played + 15));
+          if (e.key === "ArrowLeft") jump(Math.max(0, played - 15));
+          if (e.key === " ") { e.preventDefault(); toggle(); }
         }}
         onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); setDrag(at(e)); }}
         onPointerMove={(e) => { if (drag !== null) setDrag(at(e)); }}
-        onPointerUp={(e) => { if (drag !== null) seekTo(at(e)); setDrag(null); }}
+        onPointerUp={(e) => { if (drag !== null) jump(at(e)); setDrag(null); }}
         onPointerCancel={() => setDrag(null)}>
+        <div className="studio-rail">
+          <div className="studio-played" style={{ width: pct(time) }} />
+          {s.segments.filter((x) => x.kind === "advertisement").map((x) => (
+            <div key={x.id} className="studio-ad" style={{ left: pct(x.start), width: pct(Math.max(x.end - x.start, duration / 400)) }} />
+          ))}
+          {blocks.slice(1).map((b, i) => <div key={i} className="studio-cut" style={{ left: pct(b.start) }} />)}
+        </div>
         {blocks.map((b, i) => (
-          <div key={i} className={`studio-block ${current === b ? "is-current" : ""}`} style={{ left: pct(b.start), width: pct(b.end - b.start) }}
-            title={`${fmtTime(b.start)}–${fmtTime(b.end)} · ${b.title} · ${b.n} ${b.n === 1 ? "Aussage" : "Aussagen"}`} />
+          <div key={i} className="studio-zone" style={{ left: pct(b.start), width: pct(b.end - b.start) }}
+            title={`${fmtTime(b.start)}–${fmtTime(b.end)} · ${b.title}`} />
         ))}
-        {s.segments.filter((x) => x.kind === "advertisement").map((x) => (
-          <div key={x.id} className="studio-ad" style={{ left: pct(x.start), width: pct(Math.max(x.end - x.start, duration / 400)) }} title="Werbung" />
-        ))}
-        <div className="studio-played" style={{ width: pct(time) }} />
-        {marks.map((c) => (
-          <button key={c.id} type="button" tabIndex={-1} className="studio-mark"
-            style={{ left: pct(c.start), background: verdictColor(c.verdict) }}
-            title={`${fmtTime(c.start)} · ${VERDICT_LABEL[c.verdict]}: ${c.text}`}
+        {wrong.map((c) => (
+          <button key={c.id} type="button" tabIndex={-1} className="studio-mark" style={{ left: pct(c.start) }}
+            title={`${fmtTime(c.start)} · Falsch: ${c.text}`}
             onPointerDown={(e) => e.stopPropagation()} onClick={() => seekTo(c.start)} />
         ))}
         <div className="studio-head" style={{ left: pct(time) }} />
       </div>
-      <p className="studio-now">
-        <span className="studio-now-title">{current?.title ?? s.session.title}</span>
-        <span className="studio-now-meta">{fmtTime(time)} / {fmtTime(duration)} · {heard.length} geprüft
-          {wrong ? <> · <b className="text-bad">{wrong} falsch</b></> : ""}{disputed ? <> · <b className="text-warn">{disputed} strittig</b></> : ""}</span>
-      </p>
-    </section>
+      <span className="studio-time is-total">{fmtTime(duration)}</span>
+      <button type="button" className="studio-btn" onClick={() => { const a = audio.current; if (a) a.muted = !a.muted; }} aria-label={muted ? "Ton an" : "Stumm"}>
+        {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+      </button>
+    </div>
   );
 }
 

@@ -499,21 +499,22 @@ html[data-motion="reduced"] :is(.unfold-enter, .unfold-popover, .quota-beat, .te
 
 /* ---------------------------------------------------------------- Skin „Studio“ (components/Studio.tsx)
    Notion-ruhig: Graustufen, Farbe nur für Einwände, wenig Höhe. */
-.studio-band { padding: 2px 0 0; user-select: none; }
-.studio-track { position: relative; height: 10px; border-radius: 3px; cursor: pointer; touch-action: none; background: var(--fill); }
-.studio-track:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.studio-block { position: absolute; top: 0; bottom: 0; border-left: 2px solid var(--bg); }
-.studio-block:first-child { border-left: 0; }
-.studio-block:hover, .studio-block.is-current { background: var(--fill); }
-.studio-ad { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(45deg, transparent 0 2px, var(--line-strong) 2px 3px); pointer-events: none; }
-.studio-played { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 3px 0 0 3px; background: light-dark(rgb(0 0 0 / .14), rgb(255 255 255 / .18)); pointer-events: none; }
-.studio-mark { position: absolute; top: -3px; width: 3px; height: 16px; margin-left: -1.5px; border-radius: 2px; cursor: pointer; }
-.studio-mark:hover { transform: scaleX(1.8); }
-.studio-head { position: absolute; top: -4px; width: 12px; height: 18px; margin-left: -6px; border-radius: 4px; background: var(--surface); border: 1px solid var(--line-strong); box-shadow: var(--shadow-control); pointer-events: none; }
-.studio-now { display: flex; gap: 12px; justify-content: space-between; margin: 6px 0 0; font-size: 12px; color: var(--ink-3); }
-.studio-now-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
-.studio-now-meta { flex-shrink: 0; font-variant-numeric: tabular-nums; }
-.studio-now b { font-weight: 500; }
+.studio-player { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; height: 32px; user-select: none; }
+.studio-btn { flex-shrink: 0; width: 28px; height: 28px; border-radius: 6px; display: grid; place-items: center; color: var(--ink); }
+.studio-btn:hover { background: var(--fill); }
+.studio-time { flex-shrink: 0; min-width: 34px; font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.studio-time.is-total { color: var(--ink-3); text-align: right; }
+.studio-track { position: relative; flex: 1; min-width: 0; height: 24px; cursor: pointer; touch-action: none; }
+.studio-track:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.studio-rail { position: absolute; left: 0; right: 0; top: 10px; height: 4px; border-radius: 2px; overflow: hidden; background: var(--fill); transition: top .12s, height .12s; }
+.studio-track:hover .studio-rail { top: 9px; height: 6px; }
+.studio-played { position: absolute; top: 0; bottom: 0; left: 0; background: var(--ink-3); }
+.studio-ad { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(45deg, transparent 0 2px, var(--line-strong) 2px 3px); }
+.studio-cut { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--bg); }
+.studio-zone { position: absolute; top: 0; bottom: 0; }
+.studio-mark { position: absolute; top: 9px; width: 6px; height: 6px; margin-left: -3px; border-radius: 50%; background: var(--bad); box-shadow: 0 0 0 2px var(--bg); }
+.studio-head { position: absolute; top: 6px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 2px var(--bg); pointer-events: none; opacity: 0; transition: opacity .12s; }
+.studio-track:hover .studio-head, .studio-track:focus-visible .studio-head { opacity: 1; }
 
 .studio-voices { margin-top: 14px; border-top: 1px solid var(--line); }
 .studio-voice { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--line); }
