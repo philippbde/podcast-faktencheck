@@ -1,12 +1,27 @@
 # Podcast-Faktencheck
 
-**Podcasts mithören, Gespräche gliedern und Aussagen mit Quellen prüfen.**
+**Podcasts live mitlesen, als Übersicht nachlesen und Aussagen mit Quellen prüfen.**
 
-Podcast-Faktencheck ist eine deutschsprachige Web-App für den lokalen Betrieb. Sie macht aus einer Podcast-Folge ein navigierbares Gespräch: vom Thema über einzelne Unterthemen bis zur Originalaussage, ihrer Einordnung und den recherchierten Quellen.
+Podcast-Faktencheck läuft lokal. Deepgram transkribiert das Audio, Claude gliedert das Gespräch und recherchiert Belege.
 
-![Eine Demo-Folge mit Themen, Unterthemen, Prüfstatus und Transkript](docs/images/episode.png)
+## Live, Übersicht und Aufnahmefenster
 
-*Echte App-Ansicht mit vorbereiteten Demo-Daten; keine aktuelle Faktenrecherche.*
+| Ansicht | Was sie zeigt und wofür sie da ist |
+| --- | --- |
+| **Live** | Beim Hören wachsen Transkript und Themenstruktur mit. Aussagen lassen sich im Gesprächskontext öffnen und prüfen. |
+| **Übersicht** | Fasst den analysierten Teil der Folge nach Themen zusammen. Die wichtigsten Aussagen, Prüfergebnisse und auffälligen Befunde lassen sich nachlesen. |
+| **Kleines Aufnahmefenster** | Wählt den Podcast-Tab aus und hält dessen Audiofreigabe. Es zeigt Aufnahmedauer und Status. Lass es beim Mithören offen. „Mithören beenden“ stoppt die Aufnahme. |
+
+```mermaid
+flowchart LR
+    A["Podcast-Tab"] -->|"Tab-Audio teilen"| B["Kleines Aufnahmefenster"]
+    B --> C["Live · Transkript und Themen"]
+    C --> D["Übersicht · Kernaussagen und Prüfergebnisse"]
+```
+
+![Demo-Folge mit Themen, Unterthemen, Prüfstatus und Transkript](docs/images/episode.png)
+
+[PR #11](https://github.com/philippbde/podcast-faktencheck/pull/11) beschreibt das Konzept, wie ein offenes Aufnahmefenster künftig einen Serverneustart überbrücken und die App überlappende Passagen und Sprecher abgleichen kann.
 
 ## So funktioniert die App
 
