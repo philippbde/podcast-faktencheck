@@ -7,11 +7,13 @@ const ts = require('../scripts/typescript.cjs');
 function notices(contextStatus) {
   const opened = [];
   const useStore = { getState: () => ({ setOverlay: name => opened.push(name) }) };
+  let dismissed = false, timeout;
   const mocks = {
+    react: { useState: () => [dismissed, value => { dismissed = value; }], useEffect: fn => fn() },
     '@/lib/store': { useStore }, '@/lib/tabRemote': {}, '@/lib/checklevels': {},
     './CheckLevel': {}, '@/lib/tree': {},
   };
-  const context = { exports: {}, require: name => mocks[name] ?? require(name) };
+  const context = { exports: {}, setTimeout: fn => { timeout = fn; }, require: name => mocks[name] ?? require(name) };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync('components/Runtime.tsx', 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText, context);
@@ -19,35 +21,45 @@ function notices(contextStatus) {
   function walk(node) {
     if (Array.isArray(node)) return node.forEach(walk);
     if (!node?.props) return;
+    if (node.type.name === 'ContextNotice') return walk(node.type(node.props));
     elements.push(node);
     walk(node.props.children);
   }
-  walk(context.exports.SessionNotices({ s: {
+  function render() {
+    elements.length = 0;
+    walk(context.exports.SessionNotices({ s: {
     session: { source: 'live', status: 'running', progress: '', title: 'Sendung: Folge 42', contextStatus }, claims: [],
   } }));
-  return { elements, opened };
+  }
+  render();
+  return { elements, opened, render, timeout };
 }
 
 test('an ambiguous episode leaves a visible request with an action opening the context input', () => {
   const { elements, opened } = notices('needs_link');
   assert.ok(elements.some(el => el.props.role === 'status'));
-  assert.ok(elements.some(el => typeof el.props.children === 'string' && el.props.children.includes('nicht eindeutig erkennen')));
-  const button = elements.find(el => el.type === 'button' && el.props.children === 'Link ergänzen');
-  button.props.onClick();
+  elements.find(el => el.props.children === 'Link zur Folge ergänzen').props.onClick();
   assert.deepEqual(opened, ['context']);
 });
 
-test('completed research shows the episode name and opens the saved context', () => {
-  const { elements, opened } = notices('done');
-  assert.ok(elements.some(el => el.props.children === 'Kontext recherchiert: Sendung: Folge 42.'));
-  elements.find(el => el.type === 'button' && el.props.children === 'Kontext ansehen').props.onClick();
+test('success opens saved context and disappears automatically', () => {
+  const { elements, opened, timeout, render } = notices('done');
+  elements.find(el => el.props.children === 'Kontext gefunden').props.onClick();
   assert.deepEqual(opened, ['context']);
+  timeout();
+  render();
+  assert.ok(!elements.some(el => el.props.role === 'status'));
 });
 
-test('running research explains that its result will appear in the app', () => {
-  const { elements } = notices('running');
-  assert.ok(elements.some(el => typeof el.props.children === 'string' && el.props.children.includes('Du bekommst hier Bescheid')));
-  assert.ok(!elements.some(el => el.type === 'button'));
+test('all research notices can be dismissed and only success times out', () => {
+  for (const status of ['running', 'needs_link', 'done']) {
+    const { elements, render, timeout } = notices(status);
+    if (status !== 'done') assert.equal(timeout, undefined);
+    if (status === 'running') assert.ok(elements.some(el => el.props.children === 'Kontext wird recherchiert …'));
+    elements.find(el => el.props['aria-label'] === 'Kontexthinweis schließen').props.onClick();
+    render();
+    assert.ok(!elements.some(el => el.props.role === 'status'));
+  }
 });
 
 test('live capture forwards the playing tab title once per recording and ignores idle players', async () => {

@@ -211,6 +211,12 @@ function Panel({ status, onClose }: { status: SidebarStatus; onClose?: () => voi
           </button>
         )}
       </div>
+      {process.env.APP_VERSION && (
+        <div className="shrink-0 truncate px-5 py-2 font-mono text-[11px] text-ink-3"
+          title={`Version ${process.env.APP_VERSION} · + steht für lokale Änderungen`}>
+          {process.env.APP_VERSION}
+        </div>
+      )}
     </nav>
   );
 }

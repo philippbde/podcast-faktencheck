@@ -12,10 +12,20 @@ function commit() {
   }
 }
 
+function buildVersion() {
+  try {
+    return execSync("git describe --tags --always --dirty=+", {
+      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return process.env.npm_package_version ?? "";
+  }
+}
+
 const nextConfig: NextConfig = {
   distDir: process.env.PODCAST_RUNTIME_DIST_DIR ?? ".next",
   devIndicators: false,
-  env: { APP_COMMIT: commit() },
+  env: { APP_COMMIT: commit(), APP_VERSION: buildVersion() },
   experimental: {
     // Der Build-Cache über Neustarts hinweg führte nach jedem Neustart des Dev-Servers
     // zu einer Endlos-Neuladeschleife im offenen Tab.

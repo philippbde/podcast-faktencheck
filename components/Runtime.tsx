@@ -1,5 +1,5 @@
 "use client";
-import { AlertTriangle, ExternalLink, Gauge, Loader2, Mic, Pause, Play, RotateCcw, RotateCw, Square } from "lucide-react";
+import { AlertTriangle, Check, Link2, X, ExternalLink, Gauge, Loader2, Mic, Pause, Play, RotateCcw, RotateCw, Square } from "lucide-react";
 import { openRecorder, stopRecorder, tabCommand, useRecorder, useTabRemote } from "@/lib/tabRemote";
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "@/lib/store";
@@ -54,24 +54,39 @@ export function SessionNotices({ s }: { s: Snapshot }) {
           <RetryButton id={s.session.id} />
         </div>
       ) : null}
-      {s.session.source === "live" && s.session.contextStatus === "running" && (
-        <div role="status" className={`${banner} bg-accent/8`}>
-          <Loader2 size={15} className="shrink-0 animate-spin" />
-          <p>Die Folge wird recherchiert. Du bekommst hier Bescheid, sobald das Ergebnis vorliegt.</p>
-        </div>
-      )}
-      {s.session.source === "live" && (s.session.contextStatus === "needs_link" || s.session.contextStatus === "done") && (
-        <div role="status" className={`${banner} bg-accent/8`}>
-          <p className="min-w-0 flex-1">{s.session.contextStatus === "needs_link"
-            ? "Die Folge ließ sich nicht eindeutig erkennen. Bitte ergänze den Link zur Folge oder die Shownotes."
-            : `Kontext recherchiert: ${s.session.title}.`}</p>
-          <button className="btn" onClick={() => useStore.getState().setOverlay("context")}>
-            {s.session.contextStatus === "needs_link" ? "Link ergänzen" : "Kontext ansehen"}
-          </button>
-        </div>
+      {source === "live" && (s.session.contextStatus === "running" || s.session.contextStatus === "needs_link" || s.session.contextStatus === "done") && (
+        <ContextNotice key={`${s.session.id}:${s.session.contextStatus}`} status={s.session.contextStatus} />
       )}
       {throttle === "on" && <ThrottleNotice id={s.session.id} className={`${banner} bg-warn/10`} />}
     </>
+  );
+}
+
+function ContextNotice({ status }: { status: "running" | "needs_link" | "done" }) {
+  const [dismissed, setDismissed] = useState(false);
+  useEffect(() => {
+    if (status !== "done" || dismissed) return;
+    const timer = setTimeout(() => setDismissed(true), 5000);
+    return () => clearTimeout(timer);
+  }, [status, dismissed]);
+
+  if (dismissed) return null;
+  return (
+    <div role="status" className="flex w-fit items-center gap-1.5 rounded-full bg-accent/8 pl-2.5 pr-1 text-xs text-ink-2">
+      {status === "running" ? (
+        <><Loader2 size={13} className="animate-spin" /><span>Kontext wird recherchiert …</span></>
+      ) : (
+        <>
+          {status === "done" ? <Check size={14} className="text-good" /> : <Link2 size={14} />}
+          <button className="py-1 hover:underline" onClick={() => useStore.getState().setOverlay("context")}>
+            {status === "done" ? "Kontext gefunden" : "Link zur Folge ergänzen"}
+          </button>
+        </>
+      )}
+      <button aria-label="Kontexthinweis schließen" className="grid size-6 place-items-center rounded-full hover:bg-accent/10" onClick={() => setDismissed(true)}>
+        <X size={13} />
+      </button>
+    </div>
   );
 }
 
