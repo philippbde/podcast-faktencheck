@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
-const ts = require('typescript');
+const ts = require('../scripts/typescript.cjs');
 function load(file, mocks = {}, extra = {}) {
   const context = { exports: {}, require: name => mocks[name] ?? require(name), console, process, ...extra };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), {

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const ts = require('typescript');
+const ts = require('../scripts/typescript.cjs');
 function load(extra = {}) {
   const context = { exports: {}, require: (n) => (n === './settings' ? { getSettings: () => ({ deepgramKey: 'mock' }) } : require(n)), console, process, ...extra };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', 'lib/deepgram.ts'), 'utf8'), {

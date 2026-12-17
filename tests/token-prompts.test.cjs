@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const ts = require('typescript');
+const ts = require('../scripts/typescript.cjs');
 
 // Prompt-Bauer für Gliederung und Faktencheck: echter Code, Abo-Aufruf abgefangen, keine Anfragen nach außen.
 function load(file, mocks) {

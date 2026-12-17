@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const ts = require('typescript');
+const ts = require('../scripts/typescript.cjs');
 function load(file, mocks = {}, extra = {}, suffix = '') {
   const context = { exports: {}, require: name => mocks[name] ?? require(name), ...extra };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), {

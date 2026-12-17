@@ -14,7 +14,7 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
-const ts = require('typescript');
+const ts = require('../scripts/typescript.cjs');
 
 const root = path.join(__dirname, '..');
 const args = process.argv.slice(2);
