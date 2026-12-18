@@ -115,18 +115,18 @@ export default function SettingsPage() {
             title="Claude-Zugang"
             subtitle={
               <>
-                Claude läuft standardmäßig über dein Abo, dafür braucht es keinen Anthropic-Key.{" "}
+                <a className="text-accent hover:underline" href="/admin">Modell und Zugang pro Aufgabe festlegen</a> ·{" "}
                 <a href="/onboarding" className="text-accent hover:underline">Hilfe zur Einrichtung</a>
               </>
             }
           />
           <Card>
             <Row
-              title="Modus für die ganze App"
-              description="Gilt für Gliederung, Gliederungsprüfungen, Übersicht, Sprecherzuordnung, Recherche und Faktenchecks."
+              title="Standardzugang"
+              description="Gilt für alle Aufgaben ohne eigene Modellzuordnung."
             >
               <Segmented
-                label="Claude-Modus für die ganze App"
+                label="Claude-Standardzugang"
                 disabled={!pub || busy}
                 value={sub === subAux ? (sub ? "subscription" : "api") : null}
                 onChange={(v) => {
@@ -136,8 +136,8 @@ export default function SettingsPage() {
                   setSaved(false);
                 }}
                 options={[
-                  { value: "subscription", label: "Claude-Abo", title: "Claude-Abo – alles über Claude Code" },
-                  { value: "api", label: "Anthropic-API", title: "Anthropic-API – alles über API-Guthaben" },
+                  { value: "subscription", label: "Claude-Abo", title: "Claude-Abo – Standard über Claude Code" },
+                  { value: "api", label: "Anthropic-API", title: "Anthropic-API – Standard über API-Guthaben" },
                 ]}
               />
             </Row>
@@ -222,8 +222,8 @@ export default function SettingsPage() {
           <Card>
             {(
               [
-                ["fast", "Standard (Claude Sonnet)", "Gezielte Recherche, mehr Aufwand bei Gruppen, Hinweisen und Fachfragen"],
-                ["thorough", "Gründlich (Claude Opus)", "Höherer Denkaufwand und mehr Spielraum für die Quellensuche"],
+                ["fast", "Standard (Vorgabe Sonnet)", "Gezielte Recherche, mehr Aufwand bei Gruppen, Hinweisen und Fachfragen"],
+                ["thorough", "Gründlich (Vorgabe Opus)", "Höherer Denkaufwand und mehr Spielraum für die Quellensuche"],
               ] as const
             ).map(([k, label, hint]) => (
               <label key={k} className="card-row cursor-pointer">
@@ -236,7 +236,7 @@ export default function SettingsPage() {
             ))}
           </Card>
           <p className="mt-2 px-4 text-[12px] text-ink-3">
-            Die Auswahl gilt für Abo und API. Bei aktiver Kostenbremse prüft Sonnet. Im Abo zählt jede Prüfung zum Nutzungslimit. Über die API fallen Kosten für Tokens und Websuchen an.
+            Die Auswahl gilt für Abo und API. Die KI-Steuerung kann ein anderes Modell vorgeben. Bei aktiver Kostenbremse prüft höchstens Sonnet. Im Abo zählt jede Prüfung zum Nutzungslimit. Über die API fallen Kosten für Tokens und Websuchen an.
           </p>
           {saveBar}
         </form>

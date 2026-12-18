@@ -44,6 +44,7 @@ function claude(create, parse, options = {}) {
   }) } }; } }
   SDK.BadRequestError = class extends Error {};
   return load('lib/claude.ts', {
+    './model-router': load('lib/model-router.ts', {}, { AbortSignal }),
     '@anthropic-ai/sdk': SDK,
     '@anthropic-ai/sdk/helpers/beta/zod': { betaZodOutputFormat: () => ({}) },
     './context-discovery': discovery,
@@ -1833,4 +1834,136 @@ test('live analysis runs during discovery but waits for explicitly requested res
       api.cancelSession('s');
     }
   }
+});
+
+test('mixed routing runs speaker assignment via Abo and fact checks via API concurrently', async () => {
+  const calls = [];
+  const routing = { version: 1, routes: {
+    Sprecherzuordnung: { model: 'claude-opus-5-5', via: 'Abo', effort: 'medium' },
+    Faktencheck: { model: 'claude-haiku-5-5', via: 'API', effort: 'low' },
+  }};
+  const api = claude(async req => {
+    calls.push(['API', req.model, req.output_config.effort]);
+    assert.equal(req.fallbacks, undefined);
+    assert.equal(req.tools.find(t => t.name === 'web_search').max_uses, 5);
+    return { ...response([verdict], 1), model: req.model };
+  }, undefined, {
+    settings: { routing, useSubscription: true, useSubscriptionAux: false, checkQuality: 'thorough' },
+    cli: async req => {
+      calls.push(['Abo', req.model, req.effort]);
+      return { structured: { speaker_names: [], speaker_matches: [], segment_kinds: [] }, cost: [] };
+    },
+  });
+  const [, checked] = await Promise.all([api.analyzeSpeakers(snapshot()), api.checkClaim(snapshot(), 'c')]);
+  assert.deepEqual(calls.sort(), [['API', 'claude-haiku-5-5', 'low'], ['Abo', 'claude-opus-5-5', 'medium']].sort());
+  assert.equal(checked.cost[0].plan.targets[0].via, 'API');
+  assert.equal(checked.cost[0].plan.thorough, true);
+});
+
+test('invalid outline references trigger only the configured fallback before any result is applied', async () => {
+  const routes = { Gliederung: { model: 'claude-haiku-5-5', via: 'Abo', effort: 'auto',
+    fallback: { model: 'claude-sonnet-5-5', via: 'API' }, allowPaidFallback: true } };
+  const api = claude(undefined, async req => {
+    assert.equal(req.model, 'claude-sonnet-5-5');
+    return { ...response([]), parsed_output: completeAnalysis };
+  }, {
+    settings: { routing: { version: 1, routes } },
+    cli: async () => ({ structured: { ...completeAnalysis, new_aspects: [{ ref: 'a', title: 'Topic', summary: '', topic: 'missing' }] },
+      cost: [{ model: 'claude-haiku-5-5 (Abo)', tokens: 25 }] }),
+  });
+  const result = await api.analyzeChunk(snapshot(), [], [], false);
+  assert.equal(result.analysis.new_aspects.length, 0);
+  assert.equal(result.cost[0].tokens, 25);
+  assert.equal(result.cost[1].attempt, 1);
+});
+
+test('explicit Abo selection does not inherit global paid fallback', async () => {
+  const routes = { Faktencheck: { model: 'claude-sonnet-5-5', via: 'Abo', effort: 'auto' } };
+  let apiCalls = 0;
+  const api = claude(async () => { apiCalls++; }, undefined, {
+    settings: { routing: { version: 1, routes }, subscriptionApiFallback: true },
+    cli: async () => { throw Error('Abo-Limit'); },
+  });
+  await assert.rejects(api.checkClaim(snapshot(), 'c'), /Abo-Limit/);
+  assert.equal(apiCalls, 0);
+});
+
+test('routing preserves defaults, caps Opus under throttle and never retries a cancelled job', async () => {
+  const { resolveRoute, stageIds, executeRoute, routingSchema } = load('lib/model-router.ts', {}, { AbortSignal });
+  const st = { useSubscription: true, useSubscriptionAux: false, checkQuality: 'thorough', anthropicKey: 'secret' };
+  const expected = ['haiku', 'sonnet', 'haiku', 'haiku', 'sonnet', 'opus', 'sonnet', 'sonnet'];
+  for (const [i, id] of stageIds.entries()) {
+    const plan = resolveRoute(id, st);
+    assert.equal(plan.targets[0].model, 'claude-' + expected[i] + '-5-5');
+    assert.equal(plan.targets[0].via, id === 'Faktencheck' ? 'Abo' : 'API');
+    assert.ok(!JSON.stringify(plan).includes('secret'));
+  }
+  const assignment = { via: 'Abo', model: 'claude-opus-5-5', effort: 'high',
+    fallback: { via: 'API', model: 'claude-opus-5-5' } };
+  const config = { version: 1, routes: { Faktencheck: assignment } };
+  assert.equal(routingSchema.safeParse(config).success, false);
+  assignment.allowPaidFallback = true;
+  st.routing = routingSchema.parse(config);
+  const plan = resolveRoute('Faktencheck', st, true);
+  assert.equal(plan.effort, 'low');
+  assert.ok(plan.targets.every(t => t.model === 'claude-sonnet-5-5'));
+  const controller = new AbortController();
+  let attempts = 0;
+  await assert.rejects(executeRoute(plan, controller.signal, async () => {
+    attempts++;
+    controller.abort();
+    throw Error('stopped');
+  }), /stopped/);
+  assert.equal(attempts, 1);
+});
+
+test('search budget only reduces the fact-check budget and is not accepted on editorial tasks', async () => {
+  const { routingSchema } = load('lib/model-router.ts', {});
+  const rule = { model: 'claude-sonnet-5-5', via: 'API', effort: 'auto', searches: 2 };
+  assert.equal(routingSchema.safeParse({ version: 1, routes: { Übersicht: rule } }).success, false);
+  for (const [searches, expected] of [[2, 2], [12, 3]]) {
+    const routing = routingSchema.parse({ version: 1, routes: { Faktencheck: { ...rule, searches } } });
+    const api = claude(async req => {
+      assert.equal(req.tools.find(t => t.name === 'web_search').max_uses, expected);
+      return response([verdict], 1);
+    }, undefined, { settings: { routing } });
+    await api.checkClaim(snapshot(), 'c');
+  }
+});
+
+test('editorial providers isolate credentials, validate outputs and book malformed responses', async () => {
+  const { z } = require('zod');
+  const calls = [];
+  let malformed = false;
+  const provider = load('lib/providers.ts', { './prices': prices }, {
+    AbortSignal, process: { env: { OPENAI_API_KEY: 'test-open', GEMINI_API_KEY: 'test-google' } },
+    fetch: async (url, opts) => {
+      calls.push([url, opts.headers.Authorization, JSON.parse(opts.body).model]);
+      return { ok: true, json: async () => ({ usage: { prompt_tokens: 80, completion_tokens: 10 },
+        choices: [{ finish_reason: 'stop', message: { content: malformed ? '{}' : '{"ok":true}' } }] }) };
+    },
+  });
+  const run = m => provider.structured(m, 'local:3b', z.object({ ok: z.boolean() }), 'schema', 'test', 30);
+  assert.equal((await run('ollama')).cost[0].tokensUsd, 0);
+  assert.equal((await run('gpt-4.1-mini')).analysis.ok, true);
+  malformed = true;
+  await assert.rejects(run('gemini-3.1-flash-lite'), e => e.cost[0].tokens === 90 && e.cost[0].tokensUsd > 0);
+  assert.deepEqual(calls.map(c => c[1]), [undefined, 'Bearer test-open', 'Bearer test-google']);
+  assert.ok(calls[0][0].startsWith('http://127.0.0.1:11434/'));
+});
+
+test('Decisions shadow output is isolated and an uncertain pair is not marked duplicate', async () => {
+  let probability = 0.6;
+  const d = new (require('node:sqlite').DatabaseSync)(':memory:');
+  d.exec(/const SCHEMA = `([\s\S]*?)`;/.exec(fs.readFileSync(path.join(__dirname, '../lib/db.ts'), 'utf8'))[1]);
+  const comparison = load('lib/compare-server.ts', { './db': { db: () => d }, './settings': {}, './providers': {}, './claude-cli': {} }, {
+    AbortSignal, process: { env: { OPENAI_API_KEY: 'mock' } }, fetch: async () => ({ ok: true,
+      json: async () => ({ answers: [{ probability }], usage: { input_tokens: 100 } }) }),
+  });
+  assert.equal((await comparison.trial('sid', 'gpt-6-luna', 'a', 'b')).duplicate, false);
+  probability = 0.98;
+  assert.equal((await comparison.trial('', 'gpt-6-luna', 'a', 'a', undefined, true)).duplicate, true);
+  assert.equal(d.prepare('SELECT count(*) n FROM comparisons WHERE expected IS NULL').get().n, 1);
+  assert.equal(d.prepare('SELECT count(*) n FROM claims').get().n, 0);
+  d.close();
 });

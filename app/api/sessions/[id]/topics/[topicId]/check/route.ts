@@ -9,7 +9,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!s?.topics.some(t => t.id === topicId)) return Response.json({ error: "Thema nicht gefunden." }, { status: 404 });
   const body = await req.json().catch(() => null);
   if (!body || typeof body !== "object") return Response.json({ error: "Ungültige Anfrage." }, { status: 400 });
-  if (s.session.source === "demo" || !claudeReady()) return Response.json({ error: "Für diese Folge ist keine Prüfung verfügbar." }, { status: 400 });
+  if (s.session.source === "demo" || !claudeReady(undefined, "check", s.session.aiProfile)) return Response.json({ error: "Für diese Folge ist keine Prüfung verfügbar." }, { status: 400 });
   if (body.through !== undefined && (!Number.isFinite(body.through) || body.through < 0)) {
     return Response.json({ error: "Ungültige Wiedergabeposition." }, { status: 400 });
   }

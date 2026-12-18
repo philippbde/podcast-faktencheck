@@ -1,5 +1,5 @@
 "use client";
-import { AudioLines, BarChart3, BookOpen, Keyboard, Library, ListChecks, Monitor, PanelLeft, Search, Sparkles, X } from "lucide-react";
+import { AudioLines, BarChart3, BookOpen, Keyboard, Library, ListChecks, Monitor, PanelLeft, Search, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -52,6 +52,13 @@ function groups(status: SidebarStatus): { title?: string; items: Item[] }[] {
     {
       title: "Auswerten",
       items: [{ href: "/analytics", label: "Auswertung", icon: <BarChart3 {...ic} />, keywords: "analytics kosten qualität aufrufe testmenge" }],
+    },
+    {
+      title: "Administration",
+      items: [
+        { href: "/admin/comparison", label: "Modellvergleich", icon: <ListChecks {...ic} />, keywords: "benchmark schattenbetrieb dubletten" },
+        { href: "/admin", label: "KI-Steuerung", icon: <SlidersHorizontal {...ic} />, keywords: "admin modellzuordnung decisions llm entscheidungen ki schattenbetrieb modell openai gemini ollama" },
+      ],
     },
     {
       title: "Einstellungen",

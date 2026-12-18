@@ -13,7 +13,8 @@ interface Episode {
   description: string;
 }
 
-export function StartActions({ ready }: { ready: boolean }) {
+export function StartActions({ ready, profiles = [] }: { ready: boolean; profiles?: string[] }) {
+  const [profile, setProfile] = useState("");
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -27,7 +28,7 @@ export function StartActions({ ready }: { ready: boolean }) {
   async function create(body: object) {
     setBusy(true);
     setErr(null);
-    const res = await fetch("/api/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, notes }) });
+    const res = await fetch("/api/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, notes, profile }) });
     const data = await res.json();
     if (!res.ok) {
       setBusy(false);
@@ -55,6 +56,10 @@ export function StartActions({ ready }: { ready: boolean }) {
 
   return (
     <section className="mb-10" aria-label="Neue Folge">
+      {profiles.length > 0 && <label className="mb-3 flex items-center gap-3 text-sm">KI-Profil
+        <select className="field max-w-xs" value={profile} disabled={busy} onChange={e => setProfile(e.target.value)}>
+          <option value="">Aktuelle KI-Steuerung</option>{profiles.map(p => <option key={p}>{p}</option>)}
+        </select></label>}
       <div className="card">
         <div className="card-row flex-col items-stretch gap-3">
           <div>

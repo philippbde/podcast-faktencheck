@@ -71,9 +71,19 @@ In **Einstellungen** werden eingegebene Schlüssel vor dem Speichern getestet. D
 | **Claude-Abo** | Claude Code installieren, im Terminal `claude` starten und anmelden. In der App „Claude-Abo“ wählen und speichern. Abo-Limits gelten weiterhin. |
 | **Anthropic-API** | Alternativ „Anthropic-API“ wählen und einen API-Key mit Guthaben hinterlegen. Die API wird separat vom Claude-Abo abgerechnet. |
 
-Die Moduswahl gilt für neue Aufrufe der App. Laufende Aufrufe enden in ihrem bisherigen Modus. Ein automatischer kostenpflichtiger Rückfall vom Abo auf die API ist standardmäßig deaktiviert und muss ausdrücklich aktiviert werden.
+Die Moduswahl gilt für neue Aufrufe der App ohne individuelle Zuordnung. Laufende Aufrufe enden in ihrem bisherigen Modus. Ein automatischer kostenpflichtiger Rückfall vom Abo auf die API ist standardmäßig deaktiviert und muss ausdrücklich aktiviert werden.
 
 Optional können `ANTHROPIC_API_KEY` und `DEEPGRAM_API_KEY` über eine lokale `.env.local` gesetzt werden; die Variablennamen stehen in [.env.example](.env.example). Für den API-Betrieb zusätzlich in der Oberfläche den API-Modus auswählen. Geheimnisse gehören weder in Commits noch in Screenshots oder Fehlerberichte.
+
+## KI-Steuerung
+
+Unter **Administration → KI-Steuerung** (`/admin`) lassen sich Gliederung, Gliederungsprüfung, Gewichtung, Sprecherzuordnung, Kontextrecherche, Faktencheck, Einordnung und Folgenübersicht unabhängig auf Claude Haiku, Sonnet oder Opus 5.5 verteilen. Abo und API können parallel laufen. Die Transkription bleibt bei Deepgram.
+
+- **OpenAI · Codex (ChatGPT)** nutzt die mit `codex login` angemeldete CLI auf dem Server (im PATH oder unter `~/.local/bin/codex`). Wähle Codex als Haupt- oder Ersatzmodell für Gliederung, Gliederungsprüfung, Gewichtung, Sprecherzuordnung, Einordnung oder Folgenübersicht. Die App sendet den jeweiligen Aufgabenkontext an OpenAI. Sie nutzt das Standardmodell der CLI ohne persönliche Konfiguration und prüft die Anmeldung vor jedem Aufruf. Es gelten die ChatGPT-Nutzungslimits. Kontextrecherche und Faktencheck mit Quellenprüfung bleiben bei Claude.
+- **Standard** übernimmt den globalen Zugang, die Modellvorgabe und den globalen Ausweichweg. Eine eigene Zuordnung ersetzt alle drei. Über den Pfeil kannst du Denkaufwand, ein Zeitlimit pro Versuch und ein Ersatzmodell wählen. Das Zeitlimit kann bestehende Grenzen des Zugangs weiter verkürzen.
+- **Speichern** gilt für neu beginnende Aufträge, auch in laufenden Folgen. API-Aufträge verbrauchen Guthaben. Ein API-Ersatzmodell benötigt eine separate Freigabe. Ein Abbruch durch den Nutzer löst keinen Ersatz aus.
+- Die Prüfqualität steuert weiterhin die Recherche. Die Kostenbremse begrenzt beim Faktencheck auch das Ersatzmodell auf höchstens Sonnet. Die letzten acht Aufträge zeigen die gewählte und die gemeldete Modellversion.
+- Frühere Entwürfe für einzelne Entscheidungen bleiben unter `/admin/decisions` erhalten und lösen keine Aufrufe aus.
 
 ## Die erste Folge
 
@@ -118,3 +128,13 @@ GitHub Actions führt Tests, Build und Typprüfung bei Pushes und Pull Requests 
 Die App verwendet Next.js App Router, React, TypeScript, Tailwind CSS, Zustand und SQLite. Oberfläche und API-Routen liegen in `app/`, gemeinsame UI in `components/`, Verarbeitung und Speicherung in `lib/`, Regressionstests in `tests/`.
 
 Vor Next.js-Änderungen die mit der installierten Version ausgelieferten Guides unter `node_modules/next/dist/docs/` und [AGENTS.md](AGENTS.md) lesen. Für Fehlerberichte bitte Schritte, erwartetes Verhalten und relevante Fehlermeldungen angeben – ohne API-Schlüssel oder private Gesprächsinhalte.
+
+### Profile und Modellvergleich
+
+In der KI-Steuerung speichert **Als Profil sichern** eine benannte Kopie der Modellwahl, der Standardzugänge, des Ausweichwegs und der Prüfqualität. Schlüssel bleiben in den Servereinstellungen. Das Profil kann auf der Startseite für eine neue Folge gewählt oder in der Administration einer bestehenden Folge zugewiesen werden. Das Löschen eines Profils verändert frühere Folgen nicht. Ohne Profil gilt weiterhin die globale Auswahl. Die optionale Regel für rechtliche und wissenschaftliche Aussagen erhöht die Prüftiefe und kann das Modell für die gesamte Recherchegruppe wechseln. Die Kostenbremse hat Vorrang.
+
+Für Gewichtung, Sprecherzuordnung, Einordnung und Übersicht stehen zusätzlich GPT-4.1 mini, Gemini 3.1 Flash-Lite und Ollama zur Wahl. Cloud-Anbieter erhalten den jeweiligen Auftrag samt Gesprächskontext. Die Schlüssel `OPENAI_API_KEY` und `GEMINI_API_KEY` werden aus der lokalen Umgebung gelesen. Für Ollama das installierte Modell aus `ollama list` eintragen. Der Server verbindet sich mit `127.0.0.1:11434`. Die Verfügbarkeit eines Modells zeigt sich beim Aufruf. API-Kosten sind Schätzungen.
+
+Unter **Administration → Modellvergleich** prüft jedes Modell dieselben sechs synthetischen Aussagenpaare auf Dubletten. Das Starten eines Tests verbraucht bis zu sechs Aufrufe. Bei OpenAI Decisions zählt eine Wahrscheinlichkeit ab 0,9 als Treffer. Gespeicherte Testläufe lassen sich offline mit `node scripts/score-comparisons.cjs` erneut auswerten. Nur die Auswertung läuft ohne Modellzugriff.
+
+Der optionale Schattenbetrieb vergleicht neue Aussagen mit einer früheren Aussage im selben Unterthema. Er gilt global, auch für profilgebundene Folgen. Die Stichprobe und das Aufruflimit pro Folge gelten unabhängig von manuellen Tests. Ein laufender Vergleich kann nach dem Abschalten noch fertig werden. Die lokale Tabelle `comparisons` speichert beide Texte und das Ergebnis separat. Beim Löschen der Folge werden zugehörige Vergleiche entfernt. Die Kosten dieser Experimente erscheinen separat im Modellvergleich. Sie fließen nicht in die Produktionskosten ein. Es werden keine Aussagen automatisch entfernt.

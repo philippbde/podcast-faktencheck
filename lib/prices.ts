@@ -13,6 +13,8 @@ export interface ModelPrice {
 const p = (input: number, output: number, cacheRead: number): ModelPrice => ({ input, output, cacheRead, cacheWrite: input * 1.25 });
 
 export const PRICES: Record<string, ModelPrice> = {
+  "gpt-4.1-mini": p(0.4, 1.6, 0.1),
+  "gemini-3.1-flash-lite": p(0.25, 1.5, 0.025),
   "claude-haiku-5-5": p(0.1, 0.5, 0.01),
   "claude-sonnet-5-5": p(2, 10, 0.1),
   "claude-sonnet-5": p(2, 10, 0.2),

@@ -12,14 +12,18 @@ export function GET() {
 
 /** Legt eine Episode- oder Live-Session an und startet die Verarbeitung. */
 export async function POST(req: Request) {
-  const b = (await req.json()) as { source: "episode" | "live"; title?: string; audioUrl?: string; sourceUrl?: string; mode?: "complete" | "follow"; notes?: string; feedDate?: string; feedDescription?: string };
-  const st = getSettings();
+  const b = (await req.json()) as { profile?: string; source: "episode" | "live"; title?: string; audioUrl?: string; sourceUrl?: string; mode?: "complete" | "follow"; notes?: string; feedDate?: string; feedDescription?: string };
+  const settings = getSettings();
+  const aiProfile = b.profile ? settings.profiles?.find(p => p.name === b.profile) : undefined;
+  if (b.profile && !aiProfile) return Response.json({ error: "Profil nicht mehr vorhanden." }, { status: 400 });
+  const st = { ...settings, ...aiProfile };
   const missing = [!st.deepgramKey && "Deepgram", (!claudeReady(st) || !claudeReady(st, "aux")) && "Claude"].filter(Boolean);
   if (missing.length) return Response.json({ error: `Es fehlt noch der API-Key für ${missing.join(" und ")}.`, needsSettings: true }, { status: 400 });
   if (b.source === "episode" && !b.audioUrl) return Response.json({ error: "Keine Audio-Adresse" }, { status: 400 });
 
   const now = new Date();
   const s: Session = {
+    aiProfile,
     id: newId("s"),
     title: b.title?.trim() || (b.source === "live" ? `Tab-Mithören ${now.toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" })}` : "Folge"),
     source: b.source,

@@ -362,3 +362,19 @@ test('logging never throws into the pipeline', () => {
   assert.equal(A.safely(() => A.recordCall(broken, { sessionId: 's1', stage: 'Gliederung', spends: [] }), undefined), undefined);
   assert.equal(A.analyticsErrors().count, before + 1);
 });
+
+test('model charges keep provider identity, unknown prices and the selected routing plan separate', () => {
+  const d = freshDb();
+  const routing = { requested: 'test-primary', targets: [{ via: 'API', model: 'test-primary' }] };
+  A.recordCall(d, { sessionId: 's1', stage: 'Übersicht', config: { routing },
+    spends: [{ service: 'Example', model: 'test-replacement', via: 'API', input: 5, output: 5,
+      tokens: 10, tokensUsd: 0.02, searches: 0, searchUsd: 0, attempt: 1 }] });
+  const call = d.prepare('SELECT * FROM ai_calls').get();
+  assert.equal(call.list_usd, null);
+  assert.equal(call.paid_usd, 0.02);
+  assert.equal(call.main_model, 'test-replacement');
+  assert.equal(JSON.parse(call.config).attempt, 1);
+  assert.deepEqual(JSON.parse(call.config).routing, routing);
+  assert.equal(d.prepare('SELECT service FROM usage_rows').get().service, 'Example');
+  d.close();
+});

@@ -8,7 +8,7 @@ const ts = require('../scripts/typescript.cjs');
 // Prompt-Bauer für Gliederung und Faktencheck: echter Code, Abo-Aufruf abgefangen, keine Anfragen nach außen.
 function load(file, mocks) {
   const context = {
-    exports: {}, Error, AbortController, URL, URLSearchParams, console, setTimeout, clearTimeout,
+    exports: {}, Error, AbortController, AbortSignal, URL, URLSearchParams, console, setTimeout, clearTimeout,
     require: (name) => (Object.hasOwn(mocks, name) ? mocks[name] : require(name)),
   };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), {
@@ -23,6 +23,7 @@ const calltrace = load('lib/calltrace.ts', {});
 function claude(settings, answer) {
   const calls = [];
   const api = load('lib/claude.ts', {
+    './model-router': load('lib/model-router.ts', {}, { AbortSignal }),
     '@anthropic-ai/sdk': class {},
     '@anthropic-ai/sdk/helpers/beta/zod': { betaZodOutputFormat: () => ({}) },
     './context-discovery': discovery,

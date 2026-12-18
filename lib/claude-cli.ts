@@ -20,7 +20,7 @@ function claudeBin() {
 function cliEnv(): NodeJS.ProcessEnv {
   const env: Record<string, string | undefined> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (k.startsWith("ANTHROPIC_") || k.startsWith("CLAUDE_CODE_") || k === "CLAUDECODE") continue;
+    if (k === "OPENAI_API_KEY" || k === "GEMINI_API_KEY" || k.startsWith("ANTHROPIC_") || k.startsWith("CLAUDE_CODE_") || k === "CLAUDECODE") continue;
     env[k] = v;
   }
   return env as NodeJS.ProcessEnv;

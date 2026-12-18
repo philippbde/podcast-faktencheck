@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
-import { baseModel, listCost, SEARCH_USD } from "./prices";
+import { baseModel, hasKnownPrice, listCost, SEARCH_USD } from "./prices";
 import { QUALITY_LABELS } from "./analytics-labels";
 import type { Spend } from "./claude";
 import type { Op } from "./types";
@@ -49,6 +49,9 @@ CREATE TABLE IF NOT EXISTS quality_events (
 CREATE INDEX IF NOT EXISTS idx_events_session ON quality_events(session_id, kind);
 CREATE INDEX IF NOT EXISTS idx_events_claim ON quality_events(claim_id);
 CREATE TABLE IF NOT EXISTS analytics_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS frozen_context (
+  set_id TEXT NOT NULL, session_id TEXT NOT NULL, context TEXT NOT NULL, PRIMARY KEY(set_id,session_id)
+);
 CREATE TABLE IF NOT EXISTS test_sets (
   id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, criteria TEXT NOT NULL, note TEXT NOT NULL DEFAULT ''
 );
@@ -64,15 +67,15 @@ CREATE TABLE IF NOT EXISTS gold_labels (
 CREATE INDEX IF NOT EXISTS idx_gold_set ON gold_labels(set_id, item_id);
 DROP VIEW IF EXISTS usage_rows;
 CREATE VIEW usage_rows AS
-  SELECT c.id call_id, c.session_id, c.session_title, c.at, c.stage purpose, 'Claude' service,
+  SELECT c.id call_id, c.session_id, c.session_title, c.at, c.stage purpose, p.service service,
     p.model || CASE WHEN p.via = 'Abo' THEN ' (Abo)' ELSE '' END model, p.tokens quantity, 'Tokens' unit, p.paid_usd - p.search_paid_usd usd
   FROM ai_call_parts p JOIN ai_calls c ON c.id = p.call_id
-  WHERE p.service = 'Claude' AND (p.tokens > 0 OR p.paid_usd - p.search_paid_usd > 0)
+  WHERE p.service <> 'Deepgram' AND (p.tokens > 0 OR p.paid_usd - p.search_paid_usd > 0)
   UNION ALL
   SELECT c.id, c.session_id, c.session_title, c.at, c.stage, 'Websuche',
-    'Claude-Websuche' || CASE WHEN p.via = 'Abo' THEN ' (Abo)' ELSE '' END, p.searches, 'Suchen', p.search_paid_usd
+    p.service || '-Websuche' || CASE WHEN p.via = 'Abo' THEN ' (Abo)' ELSE '' END, p.searches, 'Suchen', p.search_paid_usd
   FROM ai_call_parts p JOIN ai_calls c ON c.id = p.call_id
-  WHERE p.service = 'Claude' AND (p.searches > 0 OR p.search_paid_usd > 0)
+  WHERE p.service <> 'Deepgram' AND (p.searches > 0 OR p.search_paid_usd > 0)
   UNION ALL
   SELECT c.id, c.session_id, c.session_title, c.at, c.stage, p.service, p.model, p.minutes, 'Minuten', p.paid_usd
   FROM ai_call_parts p JOIN ai_calls c ON c.id = p.call_id
@@ -183,7 +186,7 @@ interface PartRow {
   cliCost: number | null;
 }
 
-const viaOf = (s: Spend): "API" | "Abo" => s.via ?? (s.model.endsWith("(Abo)") ? "Abo" : "API");
+const viaOf = (s: Spend): "API" | "Abo" | "Lokal" => s.via ?? (s.model.endsWith("(Abo)") ? "Abo" : "API");
 
 /** Ein Spend als Zeile des Aufrufprotokolls; der Listenpreis gilt für API und Abo gleich. */
 export function partOf(s: Spend): PartRow {
@@ -192,9 +195,9 @@ export function partOf(s: Spend): PartRow {
   const split = s.input !== undefined && s.output !== undefined
     ? { input: s.input, output: s.output, cacheRead: s.cacheRead ?? 0, cacheWrite: s.cacheWrite ?? 0 }
     : null;
-  const list = split ? listCost(model, split, s.searches) : via === "API" ? s.tokensUsd + s.searchUsd : null;
+  const list = via === "Lokal" ? 0 : (s.service === "OpenAI" || s.service === "Google") && via === "API" ? s.tokensUsd + s.searchUsd : !hasKnownPrice(model) ? null : split ? listCost(model, split, s.searches) : via === "API" ? s.tokensUsd + s.searchUsd : null;
   return {
-    via, service: "Claude", model, role: s.helper ? "helper" : "main",
+    via, service: s.service ?? "Claude", model, role: s.helper ? "helper" : "main",
     input: split?.input ?? null, output: split?.output ?? null, cacheRead: split?.cacheRead ?? null, cacheWrite: split?.cacheWrite ?? null,
     tokens: s.tokens, searches: s.searches, fetches: s.fetches ?? 0, turns: s.turns ?? 0, minutes: 0,
     list, paid: s.tokensUsd + s.searchUsd, searchPaid: s.searchUsd, cliCost: s.cliCostUsd ?? null,
@@ -205,6 +208,7 @@ const sum = (xs: (number | null)[]) => xs.reduce<number>((n, x) => n + (x ?? 0),
 const sumOrNull = (xs: (number | null)[]) => (xs.length && xs.every((x) => x !== null) ? sum(xs) : null);
 
 function routeOf(parts: PartRow[]) {
+  if (parts.some(p => p.via === "Lokal")) return parts.every(p => p.via === "Lokal") ? "Lokal" : "Fallback";
   const abo = parts.some((p) => p.via === "Abo");
   const api = parts.some((p) => p.via === "API");
   return abo && api ? "Fallback" : abo ? "Abo" : api ? "API" : parts.some((p) => p.service === "Deepgram") ? "Deepgram" : "–";
@@ -237,8 +241,8 @@ export function recordCall(d: DatabaseSync, x: CallInput): string {
   const requests = [...new Map((x.spends ?? []).filter((s) => s.request).map((s, i) => [s.request!.runId ?? `r${i}`, s.request!])).values()];
   const last = requests.at(-1);
   const observedMaxPromptTokens = Math.max(0, ...requests.map(r => r.observedMaxPromptTokens ?? 0));
-  const known = (k: "input" | "output" | "cacheRead" | "cacheWrite") => sumOrNull(parts.filter((p) => p.service === "Claude").map((p) => p[k]));
-  const claudeParts = parts.filter((p) => p.service === "Claude");
+  const known = (k: "input" | "output" | "cacheRead" | "cacheWrite") => sumOrNull(parts.filter((p) => p.service !== "Deepgram").map((p) => p[k]));
+  const claudeParts = parts.filter((p) => p.service !== "Deepgram");
   const durationSum = requests.reduce((n, r) => n + (r.durationMs ?? 0), 0);
   const cliCosts = requests.map((r) => r.totalCostUsd).filter((v): v is number => typeof v === "number");
   const refs = x.refs ?? {};
@@ -249,7 +253,7 @@ export function recordCall(d: DatabaseSync, x: CallInput): string {
     at: new Date(endedAt).toISOString(),
     started_at: x.startedAt ? new Date(x.startedAt).toISOString() : null,
     stage: x.stage,
-    service: x.deepgram ? "Deepgram" : "Claude",
+    service: x.deepgram ? "Deepgram" : main.at(-1)?.service ?? "Claude",
     route: routeOf(parts),
     main_model: main.at(-1)?.model ?? last?.model ?? "",
     helper_models: JSON.stringify(helpers),
@@ -278,6 +282,7 @@ export function recordCall(d: DatabaseSync, x: CallInput): string {
     detail: refs.detail ?? null,
     config: JSON.stringify({
       ...x.config,
+      attempt: (x.error as { attempt?: number } | undefined)?.attempt ?? x.spends?.at(-1)?.attempt,
       ...(last ? { requestedModel: last.model, effort: last.effort, maxTokens: last.maxTokens, maxTurns: last.maxTurns, tools: last.tools } : {}),
       ...(observedMaxPromptTokens ? { observedMaxPromptTokens } : {}),
       ...(requests.some(r => r.sourceCacheOffered) ? {
@@ -518,7 +523,7 @@ export function migrateLegacyUsage(d: DatabaseSync): number {
         const helper = via === "Abo" && /haiku/i.test(model) && !!strong && ["Faktencheck", "Recherche"].includes(r.purpose);
         return { ...empty, via, service: "Claude", model, role: helper ? "helper" : "main", tokens: r.quantity, list: via === "API" ? r.usd : null, paid: r.usd };
       });
-      const main = parts.filter((p) => p.role === "main" && p.service === "Claude");
+      const main = parts.filter((p) => p.role === "main" && p.service !== "Deepgram");
       insertCall(d, `legacy_${first.id}`, {
         session_id: first.session_id, session_title: first.session_title, session_mode: modes.get(first.session_id) ?? "",
         at: first.at, stage: first.purpose, service: first.service === "Deepgram" ? "Deepgram" : "Claude", route: routeOf(parts),
@@ -588,7 +593,7 @@ const callOnly = (f: AnalyticsFilter) => !!(f.model || f.route || f.config || f.
 function conversationHours(d: DatabaseSync, f: AnalyticsFilter): { hours: number; bySession: Map<string, number> } {
   const { sql, params } = callWhere({ ...f, model: undefined, route: undefined, config: undefined, version: undefined, stage: undefined });
   const spans = d.prepare(`SELECT c.session_id sid, c.span_from a, c.span_to b FROM ai_calls c ${sql ? sql + " AND" : "WHERE"} c.stage = 'Gliederung' AND c.span_from IS NOT NULL AND c.span_to IS NOT NULL`).all(...params) as Row[];
-  const sessions = d.prepare(`SELECT DISTINCT c.session_id sid, s.analyzed_until au FROM ai_calls c LEFT JOIN sessions s ON s.id = c.session_id ${sql} ${sql ? "AND" : "WHERE"} c.service = 'Claude'`).all(...params) as Row[];
+  const sessions = d.prepare(`SELECT DISTINCT c.session_id sid, s.analyzed_until au FROM ai_calls c LEFT JOIN sessions s ON s.id = c.session_id ${sql} ${sql ? "AND" : "WHERE"} c.service <> 'Deepgram'`).all(...params) as Row[];
   const by = new Map<string, number>();
   const per = new Map<string, [number, number][]>();
   for (const r of spans) per.set(String(r.sid), [...(per.get(String(r.sid)) ?? []), [Number(r.a), Number(r.b)]]);
@@ -649,7 +654,7 @@ function stageMetrics(rows: Row[], hours: number, stage: string): StageMetrics {
   const ms = rows.map((r) => r.duration_ms).filter((v): v is number => typeof v === "number" && v > 0).sort((a, b) => a - b);
   const cli = rows.filter((r) => typeof r.cli_cost_usd === "number");
   const input = s("input_tokens"), cacheRead = s("cache_read_tokens"), cacheWrite = s("cache_write_tokens");
-  const claude = rows.filter((r) => r.service === "Claude");
+  const claude = rows.filter((r) => r.service !== "Deepgram");
   return {
     stage,
     calls: rows.length,
@@ -686,7 +691,7 @@ export { QUALITY_LABELS as QUALITY_KINDS } from "./analytics-labels";
 export function analyticsReport(d: DatabaseSync, f: AnalyticsFilter = {}) {
   const { sql, params } = callWhere(f);
   const rows = d.prepare(`SELECT * FROM ai_calls c ${sql} ORDER BY c.at`).all(...params) as Row[];
-  const claudeRows = rows.filter((r) => r.service === "Claude");
+  const claudeRows = rows.filter((r) => r.service !== "Deepgram");
   const { hours, bySession: hoursBySession } = conversationHours(d, f);
 
   // Geprüfte Fakten: aktueller Stand der Fakten der betroffenen Folgen (Prüfzeitpunkt im Zeitraum)
@@ -875,7 +880,7 @@ export function exportRows(d: DatabaseSync, kind: ExportKind, f: AnalyticsFilter
     return d.prepare(`SELECT * FROM quality_events ${w.length ? "WHERE " + w.join(" AND ") : ""} ORDER BY id`).all(...p) as Row[];
   }
   if (kind === "labels") return d.prepare("SELECT * FROM gold_labels ORDER BY id").all() as Row[];
-  return d.prepare("SELECT set_id, item_id, session_id, session_title, session_mode, start, end, transcript_hash, segments, claims FROM test_set_items ORDER BY set_id, item_id").all() as Row[];
+  return d.prepare("SELECT i.set_id, i.item_id, i.session_id, session_title, session_mode, start, end, transcript_hash, segments, claims, f.context FROM test_set_items i LEFT JOIN frozen_context f USING(set_id,session_id) ORDER BY i.set_id, item_id").all() as Row[];
 }
 
 export function toCsv(rows: Row[]): string {
@@ -931,6 +936,11 @@ export function freezeTestSet(d: DatabaseSync, o: FreezeOptions) {
     const ins = d.prepare(`INSERT INTO test_set_items (set_id,item_id,session_id,session_title,session_mode,source_url,audio_url,start,end,segments,claims,transcript_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
     for (const s of chosen) {
       const sid = String(s.id);
+      const outline = (table: "topics" | "aspects") => d.prepare("SELECT * FROM " + table + " WHERE session_id=? ORDER BY id").all(sid);
+      d.prepare("INSERT INTO frozen_context VALUES (?,?,?)").run(id, sid, JSON.stringify({
+        dossier: s.context_dossier, profile: s.profile, routing: s.ai_profile, focus: s.focus,
+        topics: outline("topics"), aspects: outline("aspects"),
+      }));
       const names = new Map((d.prepare("SELECT id, label, name, alias_of FROM speakers WHERE session_id = ?").all(sid) as Row[]).map((r) => [String(r.id), r]));
       const speakerName = (id: unknown) => {
         let sp = names.get(String(id));
@@ -959,7 +969,7 @@ export function freezeTestSet(d: DatabaseSync, o: FreezeOptions) {
         const claims = (d.prepare("SELECT * FROM claims WHERE session_id = ? AND start >= ? AND start < ? ORDER BY start").all(sid, a, b) as Row[]).map((c) => ({
           id: c.id, text: c.text, quote: c.quote, start: c.start, segmentId: c.segment_id, speaker: speakerName(c.speaker_id), type: c.type,
           checkworthiness: c.checkworthiness, aside: !!c.aside, byUser: !!c.by_user, verdict: c.verdict, confidence: c.confidence, finding: c.finding,
-          sources: sourcesCount(c.sources), researchGroup: c.research_group || null,
+          sources: sourcesCount(c.sources), sourceTexts: c.sources, researchGroup: c.research_group || null,
         }));
         const segJson = JSON.stringify(part);
         const itemId = `${sid}#${k + 1}`;

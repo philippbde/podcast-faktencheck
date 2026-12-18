@@ -66,13 +66,13 @@ function bumpCost(sid: string, usd: number) {
 
 /** Claude-Verbrauch (Tokens + Websuchen) erfassen und der Folge anrechnen. Gibt die ID im Aufrufprotokoll zurück. */
 function addClaudeCost(sid: string, purpose: Exclude<UsageRow["purpose"], "Transkription">, spends: Spend[] = [], trace?: { startedAt?: number; error?: unknown; refs?: CallRefs }): string | undefined {
-  const abo = spends.some((x) => x.model.endsWith("(Abo)"));
-  const api = spends.some((x) => !x.model.endsWith("(Abo)"));
+  const abo = spends.some((x) => x.via === "Abo" || x.model.endsWith("(Abo)"));
+  const api = spends.some((x) => x.via !== "Lokal" && x.via !== "Abo" && !x.model.endsWith("(Abo)"));
   traceCall(sid, {
     at: Date.now(),
     purpose,
     models: [...new Set(spends.map((x) => x.model))],
-    via: abo && api ? "API+Abo" : abo ? "Abo" : api ? "API" : "–",
+    via: abo && api ? "API+Abo" : abo ? "Abo" : api ? "API" : spends.some(x => x.via === "Lokal") ? "Lokal" : "–",
     ms: trace?.startedAt ? Date.now() - trace.startedAt : null,
     tokens: spends.reduce((n, x) => n + x.tokens, 0),
     usd: spends.reduce((n, x) => n + x.tokensUsd + x.searchUsd, 0),
@@ -545,7 +545,7 @@ async function analyze(sid: string, segs: Segment[], final: boolean, signal: Abo
   applyAnalysis(sid, analysis, segs, refine);
   if (!refine) {
     const notes = discoveryNotes(getSnapshot(sid)!, final);
-    if (notes && claudeReady(undefined, "aux")) startResearch(sid, notes, true);
+    if (notes && claudeReady(undefined, "Recherche", s.session.aiProfile)) startResearch(sid, notes, true);
   }
 }
 
@@ -610,6 +610,7 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[], refine = fals
   const existing = new Map(s.claims.filter(c => c.segmentId).map(c => [claimKey(c.segmentId!, c.text), c.id]));
   let cPos = s.claims.length;
   const toCheck: string[] = [];
+  const shadow = getSettings().shadow;
   for (const c of an.claims) {
     const aspectId = resolveAspect(c.aspect);
     if (!aspectId) continue;
@@ -652,6 +653,7 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[], refine = fals
     existing.set(key, claim.id);
     emit(sid, { type: "add_claim", claim });
     if (c.ref) claimRefs.set(c.ref, claimRefs.has(c.ref) ? null : claim.id);
+    if (shadow) void import("./compare-server").then(m => m.sample(sid, claim, s.claims)).catch(() => {});
     if (auto) toCheck.push(claim.id);
   }
   // Später präzisierte Fakten (z. B. „die 85 Prozent beziehe ich auf humanoide Roboter“): Text nachschärfen und neu prüfen
@@ -1453,7 +1455,7 @@ export async function makeOverview(sid: string) {
  */
 function refreshOverview(sid: string, final: boolean) {
   const s = getSnapshot(sid);
-  if (!s?.session.overview || summarizing.has(sid) || !claudeReady(undefined, "aux")) return;
+  if (!s?.session.overview || summarizing.has(sid) || !claudeReady(undefined, "Übersicht", s.session.aiProfile)) return;
   if (!final && (s.session.throttle === "on" || s.session.mode === "complete" ||
     s.session.analyzedUntil - s.session.overview.through < 720)) return;
   makeOverview(sid).catch((e) => {
@@ -1527,7 +1529,7 @@ export function scheduleAssessments(sid: string, delay = ASSESS_DELAY) {
 async function assessNext(sid: string) {
   let s = getSnapshot(sid);
   const st = assessStateOf(sid);
-  if (st.running || !s || s.session.source === "demo" || !claudeReady(undefined, "aux")) return;
+  if (st.running || !s || s.session.source === "demo" || !claudeReady(undefined, "Einordnung", s.session.aiProfile)) return;
   const through = assessThrough(s);
   if (through === null) return;
   s = heardSnapshot(s, through);
@@ -1766,7 +1768,7 @@ export function debugInfo(sid: string) {
   const r = runners.get(sid);
   const st = statsOf(sid);
   const eff = effectiveCheck(s.session);
-  const settings = getSettings();
+  const settings = { ...getSettings(), ...s.session.aiProfile };
   const backlogSec = r?.backlog.length ? r.backlog[r.backlog.length - 1].end - r.backlog[0].start : 0;
   const mem = process.memoryUsage();
   return {
@@ -1798,7 +1800,7 @@ export function debugInfo(sid: string) {
     },
     research: researches.has(sid) ? now - researches.get(sid)!.startedAt : null,
     settings: {
-      useSubscription: settings.useSubscription,
+      useSubscription: settings.routing?.routes.Faktencheck ? settings.routing.routes.Faktencheck.via === "Abo" : settings.useSubscription,
       checkQuality: settings.checkQuality,
       threshold: settings.autoCheckThreshold,
       effectiveThreshold: eff.threshold,

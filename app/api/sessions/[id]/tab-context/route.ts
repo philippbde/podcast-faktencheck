@@ -17,6 +17,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const session = { ...s.session, tabContext: hint };
   if (session.contextStatus === "needs_link") session.contextStatus = "";
   const notes = discoveryNotes({ ...s, session });
-  if (notes && claudeReady(undefined, "aux")) startResearch(id, notes, true);
+  if (notes && claudeReady(undefined, "Recherche", s.session.aiProfile)) startResearch(id, notes, true);
   return Response.json({ ok: true });
 }

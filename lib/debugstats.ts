@@ -7,7 +7,7 @@ export interface CallTrace {
   at: number;
   purpose: string;
   models: string[];
-  via: "API" | "Abo" | "API+Abo" | "–";
+  via: "Lokal" | "API" | "Abo" | "API+Abo" | "–";
   ms: number | null;
   tokens: number;
   usd: number;

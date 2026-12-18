@@ -14,6 +14,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const focus = typeof body.focus === "string" ? body.focus.trim().slice(0, 600) : "";
   if (focus === (s.session.focus ?? "")) return Response.json({ ok: true });
   applyUserOp(id, { type: "session_meta", patch: { focus } });
-  if (claudeReady(undefined, "aux")) void reweighSession(id);
+  if (claudeReady(undefined, "Gewichtung", s.session.aiProfile)) void reweighSession(id);
   return Response.json({ ok: true });
 }

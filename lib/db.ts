@@ -12,6 +12,11 @@ import { getSettings } from "./settings";
 import type { Spend } from "./claude";
 
 const SCHEMA = `
+CREATE TABLE IF NOT EXISTS comparisons (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, sid TEXT NOT NULL, model TEXT NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL,
+  expected INTEGER, answer INTEGER, ms INTEGER, usd REAL, at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS comparison_sid ON comparisons(sid);
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, title TEXT NOT NULL, source TEXT NOT NULL, source_url TEXT, audio_url TEXT,
   summary TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'idle', created_at TEXT NOT NULL,
@@ -96,6 +101,7 @@ let migrated = false;
 function migrate(d: DatabaseSync) {
   migrated = true;
   d.exec(SCHEMA);
+  if (!d.prepare("PRAGMA table_info(sessions)").all().some(c => c.name === "ai_profile")) d.exec("ALTER TABLE sessions ADD COLUMN ai_profile TEXT");
   try {
     d.exec("ALTER TABLE claims ADD COLUMN finding TEXT NOT NULL DEFAULT ''");
   } catch {}
@@ -165,6 +171,7 @@ function parseOverview(raw: unknown): Session["overview"] {
 
 function toSession(r: Row): Session {
   return {
+    aiProfile: r.ai_profile ? JSON.parse(String(r.ai_profile)) : undefined,
     currentTopicId: (r.current_topic_id as string) || undefined,
     id: r.id as string,
     title: r.title as string,
@@ -289,8 +296,8 @@ export function listSessions(): SessionListItem[] {
 
 export function createSession(s: Session) {
   db()
-    .prepare("INSERT INTO sessions (id,title,source,source_url,audio_url,summary,status,created_at,mode,progress,cost_usd,analyzed_until,context_notes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
-    .run(s.id, s.title, s.source, s.sourceUrl, s.audioUrl, s.summary, s.status, s.createdAt, s.mode, s.progress, s.costUsd, s.analyzedUntil, s.contextNotes);
+    .prepare("INSERT INTO sessions (id,title,source,source_url,audio_url,summary,status,created_at,mode,progress,cost_usd,analyzed_until,context_notes,ai_profile) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    .run(s.id, s.title, s.source, s.sourceUrl, s.audioUrl, s.summary, s.status, s.createdAt, s.mode, s.progress, s.costUsd, s.analyzedUntil, s.contextNotes, s.aiProfile ? JSON.stringify(s.aiProfile) : null);
 }
 
 export function addSpeaker(sessionId: string, sp: { id: string; label: string; name: string | null; color: number }) {
@@ -310,6 +317,7 @@ export function saveTranscript(sid: string, segments: RawSegment[]) {
 export function deleteSession(id: string) {
   const d = db();
   for (const t of ["episode_transcripts", "live_runs", "speakers", "segments", "topics", "aspects", "claims", "conversation_contexts", "historical_reviews", "topic_assessments"]) d.prepare(`DELETE FROM ${t} WHERE session_id = ?`).run(id);
+  d.prepare("DELETE FROM comparisons WHERE sid = ?").run(id);
   d.prepare("DELETE FROM sessions WHERE id = ?").run(id);
   removeEpisodeFile(id);
 }
@@ -484,21 +492,23 @@ export interface UsageRow {
 // Next ersetzt `process.env.APP_COMMIT` beim Build (next.config.ts); ohne Build bleibt es leer.
 const APP_VERSION = process.env ? process.env.APP_COMMIT ?? "" : "";
 
-function callContext(sessionId: string) {
+function callContext(sessionId: string, plan?: Spend["plan"]) {
   const s = db().prepare("SELECT title, mode, throttle FROM sessions WHERE id = ?").get(sessionId) as { title: string; mode: string; throttle: string } | undefined;
-  const st = getSettings();
+  const st = plan ?? getSettings();
   const config = {
+    ...(plan ? { routing: plan } : {}),
     checkQuality: st.checkQuality,
-    threshold: st.autoCheckThreshold,
+    threshold: plan?.threshold ?? ("autoCheckThreshold" in st ? st.autoCheckThreshold : undefined),
     useSubscription: st.useSubscription,
     useSubscriptionAux: st.useSubscriptionAux ?? st.useSubscription,
-    apiFallback: st.subscriptionApiFallback,
+    apiFallback: "apiFallback" in st ? st.apiFallback : st.subscriptionApiFallback,
     throttle: s?.throttle ?? "",
   };
   const configKey = [
     st.checkQuality === "thorough" ? "Gründlich" : "Standard",
-    `Schwelle ${st.autoCheckThreshold}`,
-    st.useSubscription ? "Abo" : "API",
+    `Schwelle ${config.threshold}`,
+    plan ? plan.targets[0].via : st.useSubscription ? "Abo" : "API",
+    plan?.custom ? plan.targets[0].model + " · " + plan.effort : "",
     s?.throttle === "on" ? "Bremse" : "",
   ].filter(Boolean).join(" · ");
   return { sessionTitle: s?.title ?? "?", sessionMode: s?.mode ?? "", config, configKey, version: APP_VERSION };
@@ -506,7 +516,7 @@ function callContext(sessionId: string) {
 
 /** Bucht einen Claude-Aufruf ins Aufrufprotokoll (nie mit Ausnahme). */
 export function recordClaudeCall(sessionId: string, stage: string, spends: Spend[], trace: { startedAt?: number; error?: unknown; refs?: CallRefs } = {}): string | undefined {
-  return safely(() => recordCall(db(), { sessionId, stage, spends, startedAt: trace.startedAt, error: trace.error, refs: trace.refs, ...callContext(sessionId) }), undefined);
+  return safely(() => recordCall(db(), { sessionId, stage, spends, startedAt: trace.startedAt, error: trace.error, refs: trace.refs, ...callContext(sessionId, spends.at(-1)?.plan ?? (trace.error as { plan?: Spend["plan"] })?.plan) }), undefined);
 }
 
 /** Älterer Weg für Einzelposten (heute nur noch Deepgram); jede Zeile wird ein Aufruf im Protokoll. */
@@ -532,13 +542,13 @@ export function recordUsage(sessionId: string, rows: UsageRow[]) {
  */
 export function claudeCostOf(sessionId: string, basis: "paid" | "list" = getSettings().throttleBasis ?? "paid"): number {
   const col = basis === "list" ? "COALESCE(p.list_usd, p.paid_usd)" : "p.paid_usd";
-  const r = db().prepare(`SELECT COALESCE(SUM(${col}),0) usd FROM ai_call_parts p JOIN ai_calls c ON c.id = p.call_id WHERE c.session_id = ? AND p.service = 'Claude'`).get(sessionId) as { usd: number };
+  const r = db().prepare(`SELECT COALESCE(SUM(${col}),0) usd FROM ai_call_parts p JOIN ai_calls c ON c.id = p.call_id WHERE c.session_id = ? AND p.service <> 'Deepgram'`).get(sessionId) as { usd: number };
   return r.usd;
 }
 
 /** Listenpreis aller Claude-Aufrufe einer Folge (Abo eingerechnet); `known` = Anteil mit bekanntem Listenpreis. */
 export function claudeListCostOf(sessionId: string): { usd: number; complete: boolean } {
-  const r = db().prepare(`SELECT COALESCE(SUM(p.list_usd),0) usd, COUNT(*) n, COUNT(p.list_usd) known FROM ai_call_parts p JOIN ai_calls c ON c.id = p.call_id WHERE c.session_id = ? AND p.service = 'Claude'`).get(sessionId) as { usd: number; n: number; known: number };
+  const r = db().prepare(`SELECT COALESCE(SUM(p.list_usd),0) usd, COUNT(*) n, COUNT(p.list_usd) known FROM ai_call_parts p JOIN ai_calls c ON c.id = p.call_id WHERE c.session_id = ? AND p.service <> 'Deepgram'`).get(sessionId) as { usd: number; n: number; known: number };
   return { usd: r.usd, complete: r.n === r.known };
 }
 

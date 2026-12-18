@@ -1,8 +1,13 @@
+import { resolveRoute, type Profile, profileSchema, routingSchema, type Routing, type Stage } from "./model-router";
 import fs from "node:fs";
 import path from "node:path";
 
 /** Lokale Einstellungen (API-Keys, Prüfschwelle). Liegen in data/settings.json, nie im Browser. */
 export interface Settings {
+  shadow?: false | import("./comparison").Shadow;
+  profiles?: import("./model-router").Profile[];
+  routing?: Routing;
+  decisions?: import("./decisions").DecisionConfig;
   anthropicKey: string;
   deepgramKey: string;
   /** Fakten ab dieser Relevanz werden automatisch geprüft (0–1) */
@@ -30,6 +35,8 @@ export function getSettings(): Settings {
   try {
     saved = JSON.parse(fs.readFileSync(FILE, "utf8"));
   } catch {}
+  if (saved.profiles) saved.profiles = profileSchema.array().parse(saved.profiles);
+  if (saved.routing !== undefined) saved.routing = routingSchema.parse(saved.routing);
   return {
     ...DEFAULTS,
     ...saved,
@@ -57,6 +64,9 @@ export function publicSettings() {
 }
 
 /** Kann die App Claude erreichen – über das Abo oder einen API-Key? */
-export function claudeReady(s: Settings = getSettings(), purpose: "check" | "aux" = "check") {
-  return (purpose === "aux" ? s.useSubscriptionAux ?? s.useSubscription : s.useSubscription) || !!s.anthropicKey;
+export function claudeReady(s: Settings = getSettings(), stage: Stage | "aux" | "check" = "check", profile?: Profile) {
+  if (profile) s = { ...s, ...profile };
+  const id = stage === "aux" ? "Gliederung" : stage === "check" ? "Faktencheck" : stage;
+  return resolveRoute(id, s).targets.some(t => t.via !== "API" || (t.model.startsWith("claude-") ? !!s.anthropicKey :
+    t.model.startsWith("gemini") ? !!process.env.GEMINI_API_KEY : !!process.env.OPENAI_API_KEY));
 }

@@ -16,15 +16,16 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ q
   const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
   const sessions = terms.length ? all.filter(({ session }) => terms.every((t) => `${session.title} ${session.summary ?? ""}`.toLowerCase().includes(t))) : all;
   const st = getSettings();
-  const ready = !!(claudeReady(st) && st.deepgramKey);
-  const missing = [!claudeReady(st) && "Claude", !st.deepgramKey && "Deepgram"].filter(Boolean).join(" und ");
+  const aiReady = claudeReady(st) && claudeReady(st, "Gliederung");
+  const ready = !!(aiReady && st.deepgramKey);
+  const missing = [!aiReady && "Claude", !st.deepgramKey && "Deepgram"].filter(Boolean).join(" und ");
   const demo = all.find((x) => x.session.source === "demo")?.session;
   return (
     <div className="mx-auto max-w-[760px]">
       <PageHeader title="Folgen" subtitle="Mithören, in Themen gliedern, Aussagen prüfen." actions={<ActivityButton />} />
 
       {!ready && (
-        <a href={!claudeReady(st) ? "/settings#claude" : "/settings#transkription"} className="card mb-3 flex items-center gap-3 px-4 py-3 hover:bg-surface-2/50">
+        <a href={!aiReady ? "/settings#claude" : "/settings#transkription"} className="card mb-3 flex items-center gap-3 px-4 py-3 hover:bg-surface-2/50">
           <Attention title="Nicht startklar" />
           <span className="min-w-0 flex-1">
             <span className="block text-[13px] font-medium">Noch nicht startklar</span>
@@ -53,7 +54,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ q
       {!terms.length && (
         <>
           <h2 className="section-title">Neue Folge</h2>
-          <StartActions ready={ready} />
+          <StartActions profiles={st.profiles?.map(p => p.name)} ready={ready} />
         </>
       )}
 

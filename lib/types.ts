@@ -51,6 +51,7 @@ export interface Overview {
 }
 
 export interface Session {
+  aiProfile?: import("./model-router").Profile;
   currentTopicId?: string;
   overview?: Overview;
   id: string;
