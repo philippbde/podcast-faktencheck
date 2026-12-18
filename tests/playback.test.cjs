@@ -44,7 +44,7 @@ for (const mode of ['complete', 'follow']) {
     let refs = 0;
     const { Player } = load('components/Runtime.tsx', {
       react: { useRef: () => refs++ === 0 ? { current: { currentTime: 42 } } : { current: -1 }, useEffect() {} },
-      './Overlays': {}, '@/lib/tabRemote': {}, '@/lib/store': { useStore }, '@/lib/checklevels': {}, './CheckLevel': {}, '@/lib/tree': {},
+      './Overlays': {}, '@/lib/tabRemote': {}, '@/lib/store': { useStore }, '@/lib/checklevels': {}, './CheckLevel': {}, './Studio': { StudioBand: () => null, useStudio: () => false }, '@/lib/tree': {},
     }, { fetch: (...args) => { requests.push(args); return Promise.resolve(); } }, '\nexports.Player = Player;');
     const node = Player({ s: { session: { id: 's', mode, audioUrl: 'test.mp3' } } });
     const audio = node.props.children[0];
