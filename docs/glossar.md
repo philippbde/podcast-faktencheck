@@ -33,8 +33,9 @@ Beschlossen für [Issue #7](https://github.com/philippbde/podcast-faktencheck/is
 
 | Begriff | Was damit gemeint ist | Bisher |
 | --- | --- | --- |
-| **Prüfumfang** | Wie viele Aussagen die App automatisch prüft. **Manuell · Wichtiges · Erweitert · Alles Prüfbare**. Prüfbare Aussagen unter „Weitere Aussagen“ lassen sich manuell prüfen. | Prüfstufe/Prüfumfang; Nichts · Das Wichtigste/Wichtigstes · Viel · Alles Prüfbare/Alles |
+| **Prüfumfang** | Wie viele Aussagen die App automatisch prüft. **Manuell · Wichtiges · Erweitert · Alles Prüfbare**. „Wichtiges“ sind zentrale und zweifelhafte Aussagen. Prüfbare Aussagen unter „Weitere Aussagen“ lassen sich manuell prüfen. | Prüfstufe/Prüfumfang; Nichts · Das Wichtigste/Wichtigstes · Viel · Alles Prüfbare/Alles |
 | **Kostenbremse** | Senkt den Aufwand für die automatische Auswertung einer Folge. | Kostenbremse |
+| **Decisions** | Kurze Ja/Nein-Fragen an ein OpenAI-Modell, die nur steuern, was zuerst und wie gründlich geprüft wird. Aufgaben: **Prüfauswahl · Zweitmeinung · Quellenabdeckung · Einordnung bei Bedarf · Gemeinsam prüfen**, je **Aus · Beobachten · Aktiv**. | Einzelentscheidungen, Schattenbetrieb |
 | **Gliederungsprüfung** | Prüft die Gliederung auf fehlende, doppelte und falsch eingeordnete Aussagen. Als Status etwa „Gliederung wird geprüft“. | Kontrollgang/Kontrolldurchgang |
 | **Genauer gliedern · Zusammenführen** | Ergänzt übergangene Einzelheiten beziehungsweise legt zusammen, was inhaltlich zusammengehört. | Genauer gliedern · Zusammenführen |
 | **Kontext zur Folge** | Angaben zur Sendung, Shownotes und Notizen. Die ergänzende Recherche erscheint als **Hintergrund zur Folge**. | Kontext/Kontext zur Folge, Dossier |

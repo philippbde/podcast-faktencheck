@@ -1,115 +1,106 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Card, PageHeader, Row, SectionTitle, Segmented } from "@/components/ui/controls";
-import { models, tasks, type DecisionConfig, type Model, type Task } from "@/lib/decisions";
+import { Card, PageHeader, SectionTitle, Segmented } from "@/components/ui/controls";
+import type { ControlState } from "@/lib/decision-control";
+import type { decisionReport, TaskReport } from "@/lib/decide";
+import { DAILY_LIMIT_USD, taskIds, tasks, type DecisionConfig, type DecisionMode, type Task } from "@/lib/decisions";
 
-const groups: [string, Task[]][] = [
-  ["Faktencheck", ["recheck", "evidence", "duplicates", "research", "verdict"]],
-  ["Gliederung und Relevanz", ["type", "priority", "focus", "topic", "review"]],
-  ["Gesprächskontext", ["speaker", "episode", "assessment"]],
-];
+type Report = ReturnType<typeof decisionReport>;
+const number = (n: number, digits = 0) => n.toLocaleString("de-DE", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+const cents = (usd: number) => `${number(usd * 100, 2)} US-Cent`;
+const seconds = (ms: number | null) => ms === null ? "–" : `${number(ms / 1000, 1)} s`;
+const percent = (share: number) => `${number(share * 100)} %`;
 
-export default function DecisionPanel({ initial, access }: { initial: DecisionConfig; access: Record<Model, string> }) {
+function Figures({ task, r }: { task: Task; r: TaskReport }) {
+  if (!r.calls) return <p className="text-xs text-ink-3">Noch keine Antworten</p>;
+  const items = [
+    ["Antworten", number(r.answers)],
+    ["Kosten", cents(r.usd)],
+    ["Antwortzeit", `${seconds(r.medianMs)}, langsamste 5 % ab ${seconds(r.slowMs)}`],
+    ["Ausfälle", `${number(r.failed)} von ${number(r.calls)}`],
+  ];
+  return (
+    <>
+      <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums">
+        {items.map(([label, value]) => <div key={label} className="flex gap-1"><dt className="text-ink-3">{label}</dt><dd>{value}</dd></div>)}
+      </dl>
+      <p className="mt-1 text-xs text-ink-2">Anders gelaufen: {number(r.would)} {tasks[task].effect}.{r.note ? ` ${r.note}.` : ""}</p>
+    </>
+  );
+}
+
+export default function DecisionPanel({ initial, hasKey, report, control }: {
+  initial: DecisionConfig; hasKey: boolean; report: Report; control: { last: ControlState | null; due: boolean };
+}) {
   const router = useRouter();
-  const [saved, setSaved] = useState(initial);
-  const [draft, setDraft] = useState(initial);
-  const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
-  const busy = status === "saving";
-  const count = Object.keys(draft.assignments).length;
-  const dirty = draft.mode !== saved.mode || groups.some(([, ids]) => ids.some(id =>
-    JSON.stringify(draft.assignments[id]) !== JSON.stringify(saved.assignments[id])));
-  const invalid = groups.flatMap(([, ids]) => ids).find(id => {
-    const target = draft.assignments[id];
-    return target?.model === "ollama" && !/^[a-zA-Z0-9._:/-]{1,120}$/.test(target.localModel.trim());
-  });
-  const problem = invalid ? "Bitte prüfe den Modellnamen für „" + tasks[invalid][0] + "“."
-    : draft.mode === "shadow" && !count ? "Wähle mindestens eine Aufgabe aus." : "";
+  const [config, setConfig] = useState(initial);
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
 
-  function assign(id: Task, model: Model | "", localModel = "") {
-    const assignments = { ...draft.assignments };
-    if (!model) delete assignments[id];
-    else assignments[id] = model === "ollama" ? { model, localModel } : { model };
-    update({ assignments });
-  }
-
-  function update(patch: Partial<DecisionConfig>) {
-    setDraft({ ...draft, ...patch });
-    setStatus("idle");
-  }
-
-  async function save() {
-    setStatus("saving");
+  async function change(task: Task, mode: DecisionMode) {
+    const before = config;
+    const next = { ...config, [task]: mode };
+    setConfig(next);
+    setBusy(true);
+    setStatus("");
     try {
-      const response = await fetch("/api/settings/decisions", {
-        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draft),
-      });
-      if (!response.ok) throw new Error();
-      const config: DecisionConfig = await response.json();
-      setSaved(config);
-      setDraft(config);
-      setStatus("saved");
+      const response = await fetch("/api/settings/decisions", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next) });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error);
+      setConfig(body);
+      setStatus("Gespeichert");
       router.refresh();
-    } catch {
-      setStatus("error");
+    } catch (e) {
+      setConfig(before);
+      setStatus(e instanceof Error && e.message ? e.message : "Speichern fehlgeschlagen. Bitte erneut versuchen.");
+    } finally {
+      setBusy(false);
     }
   }
 
+  const lowered = control.last?.lowered.filter(t => config[t] === "observe") ?? [];
   return (
     <div className="mx-auto max-w-[820px]">
-      <PageHeader title="Entwurf für Einzelentscheidungen" subtitle="Wähle für jede Aufgabe ein eigenes Sprachmodell oder lass sie ausgeschaltet." />
-      <p className="mb-5 rounded-xl bg-accent/10 px-4 py-3 text-[13px]">
-        <strong>Nur Konfiguration.</strong> Der Service ist noch nicht angebunden. Auch im Schattenbetrieb bleiben alle Prüfungen unverändert und es entstehen keine zusätzlichen Modellaufrufe.
+      <PageHeader title="Decisions" subtitle="GPT-6 Luna beantwortet kurze Ja/Nein-Fragen und steuert damit Auswahl und Aufwand. Urteile und Texte schreibt weiter Claude." />
+      {!hasKey && <p className="mb-4 rounded-xl bg-warn/10 px-4 py-3 text-[13px]">
+        Zum Einschalten fehlt ein OpenAI-Key. Du kannst ihn in den <Link className="text-accent" href="/settings#openai">Einstellungen</Link> eintragen.
+      </p>}
+      {lowered.length > 0 && <p role="alert" className="mb-4 rounded-xl bg-warn/10 px-4 py-3 text-[13px]">
+        Beim Kontrolltest lagen die Antworten deutlich öfter daneben als im Messlauf. Wieder auf „Beobachten“: {lowered.map(t => tasks[t].title).join(", ")}.
+      </p>}
+      <p className="mb-4 rounded-xl bg-accent/10 px-4 py-3 text-[13px]">
+        <strong>„Aktiv“ ist derzeit für keine Aufgabe zu empfehlen.</strong> Vier Aufgaben haben im Messlauf ihr Ziel verfehlt, eine ließ sich nicht messen. „Beobachten“ sammelt Antworten, ohne etwas zu ändern.
       </p>
-      <fieldset disabled={busy} className="min-w-0">
-        <Card>
-          <Row stack title="Betriebsmodus" description={draft.mode === "off" ? "Deine Auswahl bleibt für später gespeichert." : "Geplant ist ein Vergleich mit dem bisherigen Ablauf, ohne dessen Ergebnisse zu ändern."}>
-            <Segmented<DecisionConfig["mode"]> label="Betriebsmodus" value={draft.mode} onChange={mode => update({ mode })}
-              options={[{ value: "off", label: "Aus" }, { value: "shadow", label: "Schattenbetrieb" }]} />
-          </Row>
-        </Card>
-        {groups.map(([name, ids]) => (
-          <section key={name}>
-            <SectionTitle aside={ids.filter(id => draft.assignments[id]).length + " von " + ids.length}>{name}</SectionTitle>
-            <Card>
-              {ids.map(id => {
-                const target = draft.assignments[id];
-                const [title, description] = tasks[id];
-                return (
-                  <div className="card-row flex-wrap" key={id}>
-                    <label className="min-w-0 flex-[1_1_260px]" htmlFor={id}>
-                      <span className="block text-[13px] font-medium">{title}</span>
-                      <span className="mt-0.5 block text-xs text-ink-2">{description}</span>
-                    </label>
-                    <div className="min-w-0 flex-[1_1_240px] space-y-1">
-                      <select id={id} className="field" value={target?.model ?? ""}
-                        onChange={e => assign(id, e.target.value as Model | "")}>
-                        <option value="">Aus</option>
-                        {Object.entries(models).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
-                      </select>
-                      {target?.model === "ollama" && (
-                        <input className="field" aria-label={"Lokales Modell für " + title} placeholder="z. B. llama3.2:3b"
-                          maxLength={120} value={target.localModel} aria-invalid={invalid === id}
-                          onChange={e => assign(id, "ollama", e.target.value)} />
-                      )}
-                      {target && <p className="text-xs text-ink-2">{access[target.model]}</p>}
-                    </div>
-                  </div>
-                );
-              })}
-            </Card>
-          </section>
+      <Card>
+        {taskIds.map(task => (
+          <div className="card-row flex-wrap items-start" key={task}>
+            <div className="min-w-0 flex-[1_1_300px]">
+              <h2 className="text-[13px] font-medium">{tasks[task].title}</h2>
+              <p className="mt-0.5 mb-1.5 text-xs text-ink-2">{tasks[task].description}</p>
+              <p className={`mb-1.5 text-xs ${tasks[task].passed === false ? "text-warn" : "text-ink-2"}`}>Messlauf vom 22.12.2026: {tasks[task].measured}.</p>
+              <Figures task={task} r={report.tasks[task]} />
+            </div>
+            <fieldset disabled={busy || !hasKey} className="min-w-0 disabled:opacity-50">
+              <Segmented<DecisionMode> label={`Zustand: ${tasks[task].title}`} value={config[task]} onChange={mode => change(task, mode)}
+                options={[{ value: "off", label: "Aus" }, { value: "observe", label: "Beobachten" }, { value: "on", label: "Aktiv" }]} />
+            </fieldset>
+          </div>
         ))}
-      </fieldset>
-      <div className="sticky bottom-0 mt-5 flex flex-wrap items-center justify-end gap-2 border-t border-line bg-bg/95 py-4 backdrop-blur">
-        <span role="status" className={"mr-auto text-[13px] " + (problem || status === "error" ? "text-bad" : "text-ink-2")}>
-          {problem || (status === "error" ? "Speichern fehlgeschlagen. Bitte erneut versuchen." :
-            status === "saved" ? "Gespeichert" : dirty ? "Ungespeicherte Änderungen" : count + " Aufgaben zugewiesen")}
-        </span>
-        <button className="btn btn-lg" disabled={busy || !dirty} onClick={() => update(saved)}>Verwerfen</button>
-        <button className="btn btn-primary btn-lg" disabled={busy || !dirty || !!problem} onClick={save}>{busy ? "Speichere …" : "Speichern"}</button>
-      </div>
+      </Card>
+      <p role="status" className="mt-2 min-h-5 text-[13px] text-ink-2">{status}</p>
+      <SectionTitle>Betrieb</SectionTitle>
+      <Card className="space-y-1.5 p-4 text-[13px]">
+        <p>Heute verbraucht: {cents(report.spentToday)} von höchstens {cents(DAILY_LIMIT_USD)}. Danach läuft die App bis Mitternacht ohne Decisions weiter.</p>
+        <p>Grundlage der Zahlen: {number(report.hours, 1)} Gesprächsstunden.</p>
+        {report.sample.checked > 0 && <p>Stichprobe aus ausgelassenen Aussagen: {number(report.sample.checked)} geprüft, davon {number(report.sample.problems)} mit Problemen.</p>}
+        {report.pausedUntil && <p>Nach mehreren Fehlern pausiert bis {new Date(report.pausedUntil).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })} Uhr.</p>}
+        {control.last && <p>Letzter Kontrolltest am {new Date(control.last.at).toLocaleDateString("de-DE")}: {taskIds.filter(t => control.last!.accuracy[t] !== undefined)
+          .map(t => `${tasks[t].title} ${percent(control.last!.accuracy[t]!)}`).join(", ")} richtig.{control.due ? " Der nächste läuft bei der nächsten Folge mit." : ""}</p>}
+        <p className="text-ink-2">An OpenAI gehen dafür Aussagen, Zitate, Belegstellen, Einordnungen und die Beschreibung des Gesprächsstils. Folgentitel und die Sprecherliste werden nicht mitgeschickt, Namen können aber in den Texten vorkommen.</p>
+      </Card>
     </div>
   );
 }

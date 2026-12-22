@@ -1,4 +1,5 @@
-import { beginSubscriptionCall, observeSubscriptionLimits } from "./subscription-activity";
+import { beginSubscriptionCall, observeSubscriptionLimits, pauseSubscription, subscriptionPause } from "./subscription-activity";
+import { limitFrom, pauseText, RESUME_GRACE } from "./subscription-limit";
 import { spawn, execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -38,6 +39,15 @@ export class CliError extends Error {
   constructor(msg: string, cost: Spend[] = []) {
     super(msg);
     this.cost = cost;
+  }
+}
+
+/** Das Abo ist am Limit. `limitUntil` nennt den Zeitpunkt, ab dem neue Versuche sinnvoll sind. */
+export class LimitError extends CliError {
+  limitUntil: number;
+  constructor(until: number, cost: Spend[] = []) {
+    super(pauseText(until), cost);
+    this.limitUntil = until + RESUME_GRACE;
   }
 }
 
@@ -145,6 +155,9 @@ export function runClaudeCli(opts: {
   signal?: AbortSignal;
   timeoutMs?: number;
 }): Promise<CliRun> {
+  // Während der Pause gar nicht erst anfragen; ein eingetragenes Ersatzmodell übernimmt dadurch sofort.
+  const paused = subscriptionPause(opts.model);
+  if (paused) return Promise.reject(new LimitError(paused.until));
   const args = [
     "-p",
     "--model", opts.model,
@@ -174,6 +187,7 @@ export function runClaudeCli(opts: {
     const sourceTexts = new Map<string, string>();
     let result: Record<string, unknown> | null = null;
     let failure: string | null = null;
+    let limitInfo: unknown;
     let done = false;
 
     const finish = (err: Error | null, value?: CliRun) => {
@@ -214,7 +228,10 @@ export function runClaudeCli(opts: {
         failure = "Claude Code ist nicht mit dem Abo angemeldet, sondern nutzt einen API-Key.";
         child.kill("SIGTERM");
       }
-      if (!failure && ev.type === "rate_limit_event") observeSubscriptionLimits(ev.rate_limit_info);
+      if (!failure && ev.type === "rate_limit_event") {
+        limitInfo = ev.rate_limit_info;
+        observeSubscriptionLimits(limitInfo);
+      }
       if (ev.type === "assistant") {
         const message = ev.message as {
           content?: { type: string; id: string; name?: string; input?: { url?: string } }[];
@@ -283,6 +300,11 @@ export function runClaudeCli(opts: {
       if (!r) return finish(new CliError(`Claude Code hat nichts geliefert (Exit ${code}). ${stderr.trim().slice(-300)}`, cost));
       if (r.is_error || r.subtype !== "success") {
         const msg = typeof r.result === "string" && r.result ? r.result : String(r.subtype ?? "Fehler");
+        const reached = limitFrom(msg, limitInfo);
+        if (reached) {
+          try { pauseSubscription(reached); } catch (error) { console.warn("Claude-Abo: Pause konnte nicht gespeichert werden.", error); }
+          return finish(new LimitError(reached.until, cost));
+        }
         return finish(new CliError(`Claude-Abo: ${msg.slice(0, 300)}`, cost));
       }
       finish(null, { text: typeof r.result === "string" ? r.result : "", structured: r.structured_output, toolUses, sourceUrls: [...sourceUrls], sourceTexts, cost });
@@ -294,18 +316,31 @@ export function runClaudeCli(opts: {
 }
 
 /** Für die Einstellungen: Ist Claude Code installiert und mit einem Abo angemeldet? */
-export function cliAuthStatus(): Promise<{ ok: boolean; plan?: string; error?: string }> {
+export function cliAuthStatus(): Promise<{ ok: boolean; plan?: string; error?: string; expiresAt?: number }> {
   return new Promise((resolve) => {
     execFile(claudeBin(), ["auth", "status"], { env: cliEnv(), cwd: workDir(), timeout: 20_000 }, (err, stdout) => {
       if (err && !stdout) return resolve({ ok: false, error: "Claude Code wurde auf diesem Mac nicht gefunden." });
       try {
-        const s = JSON.parse(stdout) as { loggedIn?: boolean; authMethod?: string; subscriptionType?: string };
+        const s = JSON.parse(stdout) as { loggedIn?: boolean; authMethod?: string; subscriptionType?: string; loginExpiresAt?: string | number };
         if (!s.loggedIn) return resolve({ ok: false, error: "Claude Code ist nicht angemeldet." });
         if (s.authMethod !== "claude.ai") return resolve({ ok: false, error: "Claude Code ist nicht mit einem claude.ai-Abo angemeldet." });
-        resolve({ ok: true, plan: s.subscriptionType });
+        const expiresAt = s.loginExpiresAt === undefined ? NaN : new Date(s.loginExpiresAt).getTime();
+        resolve({ ok: true, plan: s.subscriptionType, ...(Number.isFinite(expiresAt) ? { expiresAt } : {}) });
       } catch {
         resolve({ ok: false, error: "Anmeldestatus von Claude Code nicht lesbar." });
       }
     });
   });
+}
+
+const WARN_BEFORE = 7 * 24 * 3600_000;
+const g = globalThis as { __claudeLogin?: { at: number; status: ReturnType<typeof cliAuthStatus> } };
+
+/** Warnung für die Seitenleiste, wenn die Anmeldung bald abläuft. Fragt die CLI höchstens stündlich und hält keine Seite auf. */
+export async function loginWarning(now = Date.now()): Promise<string | undefined> {
+  if (!g.__claudeLogin || now - g.__claudeLogin.at > 3600_000) g.__claudeLogin = { at: now, status: cliAuthStatus() };
+  const status = await Promise.race([g.__claudeLogin.status, new Promise<null>(resolve => setTimeout(resolve, 1500, null).unref())]);
+  if (!status?.expiresAt || status.expiresAt - now > WARN_BEFORE) return;
+  const day = new Date(status.expiresAt).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" });
+  return status.expiresAt <= now ? "Anmeldung abgelaufen" : `Anmeldung läuft am ${day} ab`;
 }

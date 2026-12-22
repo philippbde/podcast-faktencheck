@@ -165,6 +165,8 @@ export interface Claim {
   segmentId: string | null;
   type: ClaimType;
   checkworthiness: number;
+  /** Prüfauswahl der Decisions API auf derselben Skala; gilt nur, solange die Aufgabe „Aktiv“ ist. */
+  checkScore?: number;
   /** Beiwerk: erfasst, aber eingeklappt und nicht automatisch geprüft. */
   aside?: boolean;
   verdict: Verdict;
@@ -229,6 +231,8 @@ export interface TopicAssessment extends ConversationSubject {
   /** Bis zu dieser Sekunde des Gesprächs reicht sie */
   through: number;
   at: string;
+  /** Neuer Stand ohne neue Fassung übernommen („Einordnung bei Bedarf“); wird am Ende des Gesprächsstrangs einmal neu geschrieben. */
+  carried?: boolean;
 }
 
 export interface Snapshot {

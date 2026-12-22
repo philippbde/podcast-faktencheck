@@ -11,6 +11,7 @@ import type { Theme } from "@/lib/appearance";
 interface Pub {
   anthropic: string | null;
   deepgram: string | null;
+  openai: string | null;
   autoCheckThreshold: number;
   checkQuality: "fast" | "thorough";
   useSubscription: boolean;
@@ -25,6 +26,7 @@ export default function SettingsPage() {
   const [pub, setPub] = useState<Pub | null>(null);
   const [anthropicKey, setA] = useState("");
   const [deepgramKey, setD] = useState("");
+  const [openaiKey, setO] = useState("");
   const [levelMsg, setLevelMsg] = useState("");
   const [quality, setQ] = useState<"fast" | "thorough">("fast");
   const [sub, setSub] = useState(true);
@@ -68,6 +70,8 @@ export default function SettingsPage() {
             ? { anthropicKey, useSubscription: sub, useSubscriptionAux: subAux, subscriptionApiFallback: fallback }
             : section === "transkription"
               ? { deepgramKey }
+              : section === "openai"
+              ? { openaiKey }
               : { checkQuality: quality },
         ),
       });
@@ -81,6 +85,7 @@ export default function SettingsPage() {
         if (!p.errors?.anthropic) setA("");
       }
       if (section === "transkription" && !p.errors?.deepgram) setD("");
+      if (section === "openai" && !p.errors?.openai) setO("");
       setSaved(!Object.keys(p.errors ?? {}).length);
       // Statuszeilen der Seitenleiste (Claude-Zugang, Transkription) neu laden
       router.refresh();
@@ -173,6 +178,38 @@ export default function SettingsPage() {
                 <>
                   Unter <Ext href="https://console.anthropic.com/settings/keys">console.anthropic.com → API Keys</Ext> einen Schlüssel erstellen. Das ist ein eigenes Konto, getrennt vom Claude-Abo, und
                   braucht etwas Guthaben (Billing). Nur nötig für den API-Modus oder den ausdrücklich aktivierten API-Ausweichweg.
+                </>
+              }
+            />
+          </Card>
+          <KeysNote />
+          {saveBar}
+        </form>
+      )}
+
+      {section === "openai" && (
+        <form onSubmit={save}>
+          <PageHeader
+            title="OpenAI"
+            subtitle={
+              <>
+                Optional für die <a className="text-accent hover:underline" href="/admin/decisions">Decisions API</a> und OpenAI-Modelle in der{" "}
+                <a className="text-accent hover:underline" href="/admin">KI-Steuerung</a>.
+              </>
+            }
+          />
+          <Card>
+            <KeyRow
+              id="openai-key"
+              title="OpenAI-API-Key"
+              status={pub?.openai}
+              error={pub?.errors?.openai}
+              value={openaiKey}
+              onChange={setO}
+              placeholder="sk-…"
+              help={
+                <>
+                  Unter <Ext href="https://platform.openai.com/api-keys">platform.openai.com → API keys</Ext> einen Schlüssel erstellen und Guthaben aufladen. Das ist getrennt vom ChatGPT-Abo. Das Testen des Schlüssels kostet nichts.
                 </>
               }
             />
@@ -389,7 +426,7 @@ function Shortcuts() {
 // ---------------------------------------------------------------- Bausteine
 
 function KeysNote() {
-  return <p className="mt-2 px-4 text-[12px] text-ink-3">Die Schlüssel bleiben auf diesem Mac (Datei data/settings.json) und werden nur an Anthropic bzw. Deepgram gesendet.</p>;
+  return <p className="mt-2 px-4 text-[12px] text-ink-3">Die Schlüssel bleiben auf diesem Mac (Datei data/settings.json) und werden nur an den jeweiligen Anbieter (Anthropic, OpenAI, Deepgram) gesendet.</p>;
 }
 
 function KeyRow(p: {

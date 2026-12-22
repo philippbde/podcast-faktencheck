@@ -15,6 +15,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
 const ts = require('../scripts/typescript.cjs');
+const requirePure = require('./pure-modules.cjs');
 
 const root = path.join(__dirname, '..');
 const args = process.argv.slice(2);
@@ -38,7 +39,7 @@ function estimateTokens(text) {
 const CLI_PREFIX = Number(opt('--cli-prefix', '150'));
 const CLI_MESSAGE = Number(opt('--cli-message', '650'));
 // Mindestlänge, ab der Claude einen Präfix zwischenspeichert (Tokens). Konservativ für alle Modelle.
-const MIN_CACHE = { 'claude-haiku-5-5': 4096, 'claude-sonnet-5-5': 1024, 'claude-opus-5-5': 4096 };
+const MIN_CACHE = { 'claude-haiku-5-5': 4096, 'claude-sonnet-5-5': 1024, 'claude-sonnet-5-6': 1024, 'claude-opus-5-5': 4096, 'claude-opus-5-6': 4096 };
 const CACHE_TTL = 3600; // Abo: 1 Stunde
 
 // ---------------------------------------------------------------- Module laden (echter Code, isoliert)
@@ -50,7 +51,7 @@ function evaluate(code, file, mocks, extra = {}) {
   const context = {
     exports: {}, module: undefined, Error, AbortController, URL, URLSearchParams, console, process,
     setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {}, structuredClone,
-    require: (name) => (Object.hasOwn(mocks, name) ? mocks[name] : require(name)),
+    require: (name) => (Object.hasOwn(mocks, name) ? mocks[name] : requirePure(name)),
     ...extra,
   };
   context.module = { exports: context.exports };

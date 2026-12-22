@@ -11,7 +11,7 @@ function notices(contextStatus) {
   const mocks = {
     react: { useState: () => [dismissed, value => { dismissed = value; }], useEffect: fn => fn() },
     '@/lib/store': { useStore }, '@/lib/tabRemote': {}, '@/lib/checklevels': {},
-    './CheckLevel': {}, '@/lib/tree': {},
+    '@/lib/subscription-limit': { PAUSED: 'Claude-Abo pausiert', pauseText: () => '' }, './CheckLevel': {}, '@/lib/tree': {},
   };
   const context = { exports: {}, setTimeout: fn => { timeout = fn; }, require: name => mocks[name] ?? require(name) };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync('components/Runtime.tsx', 'utf8'), {
@@ -71,7 +71,7 @@ test('live capture forwards the playing tab title once per recording and ignores
       react: { ...require('react'), useEffect: fn => effects.push(fn), useState: () => [false, () => {}], useRef: current => ({ current }) },
       '@/lib/store': { useStore: select => select(state) },
       '@/lib/tabRemote': { useRecorder: () => ({ recording, since: 123, at: 124 }), useTabRemote: () => ({ media }) },
-      '@/lib/checklevels': {}, './CheckLevel': {}, '@/lib/tree': { fmtTime: () => '0:01' },
+      '@/lib/checklevels': {}, '@/lib/subscription-limit': { PAUSED: 'Claude-Abo pausiert', pauseText: () => '' }, './CheckLevel': {}, '@/lib/tree': { fmtTime: () => '0:01' },
     };
     const context = { exports: {}, AbortSignal, require: name => mocks[name] ?? require(name),
       fetch: async (url, init) => { requests.push({ url, body: JSON.parse(init.body) }); return { ok: true }; },

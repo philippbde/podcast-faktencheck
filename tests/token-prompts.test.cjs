@@ -4,12 +4,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('../scripts/typescript.cjs');
+const requirePure = require('../scripts/pure-modules.cjs');
 
 // Prompt-Bauer für Gliederung und Faktencheck: echter Code, Abo-Aufruf abgefangen, keine Anfragen nach außen.
 function load(file, mocks) {
   const context = {
     exports: {}, Error, AbortController, AbortSignal, URL, URLSearchParams, console, setTimeout, clearTimeout,
-    require: (name) => (Object.hasOwn(mocks, name) ? mocks[name] : require(name)),
+    require: (name) => (Object.hasOwn(mocks, name) ? mocks[name] : requirePure(name)),
   };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
@@ -65,7 +66,8 @@ function session(sid = 's1') {
 }
 test('Faktencheck über das Abo nennt ein Budget für Suchen und Seitenabrufe', async () => {
   const verdict = { verdict: 'true', confidence: 0.9, finding: 'Stimmt.', reasoning: 'Beleg.', sources: [] };
-  const fast = claude({}, () => ({ ...verdict, verdict: 'unsupported' }));
+  const older = { version: 1, routes: { Faktencheck: { model: 'claude-sonnet-5-5', via: 'Abo', effort: 'auto' } } };
+  const fast = claude({ routing: older }, () => ({ ...verdict, verdict: 'unsupported' }));
   const s = session('s8');
   await fast.api.checkClaim(s, 'c1');
   assert.match(fast.calls[0].prompt, /höchstens 3 Suchen mit WebSearch \(Modus standard\) und höchstens 1 Seitenabruf mit WebFetch/);
@@ -85,6 +87,21 @@ test('Faktencheck über das Abo nennt ein Budget für Suchen und Seitenabrufe', 
   assert.match(thorough.calls[0].prompt, /höchstens 5 gezielte Suchen/);
 
   const group = claude({}, () => ({ results: [{ ...verdict, verdict: 'unsupported', claimId: 'c1' }] }));
+  await group.api.checkClaims(s, ['c1', 'c2']);
+  assert.match(group.calls[0].prompt, /höchstens 4 gezielte Suchen/);
+});
+
+test('Sonnet 5.6 ist Standard und bekommt nur bei einzelnen Aussagen das knappe Budget', async () => {
+  const unsupported = { verdict: 'unsupported', confidence: 0.9, finding: 'Offen.', reasoning: 'Kein Beleg.', sources: [] };
+  const tight = /höchstens 2 Suchen mit WebSearch, gleichzeitig im selben Schritt, und höchstens 1 Seitenabruf/;
+  const s = session('s9');
+  const single = claude({}, () => unsupported);
+  await single.api.checkClaim(s, 'c1');
+  assert.equal(single.calls[0].model, 'claude-sonnet-5-6');
+  assert.match(single.calls[0].prompt, tight);
+  await single.api.checkClaim(s, 'c1', false, undefined, { careful: true });
+  assert.doesNotMatch(single.calls[1].prompt, tight);
+  const group = claude({}, () => ({ results: ['c1', 'c2'].map(claimId => ({ ...unsupported, claimId })) }));
   await group.api.checkClaims(s, ['c1', 'c2']);
   assert.match(group.calls[0].prompt, /höchstens 4 gezielte Suchen/);
 });

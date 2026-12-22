@@ -1,6 +1,7 @@
 import { testAnthropic } from "@/lib/claude";
 import { cliAuthStatus } from "@/lib/claude-cli";
 import { testDeepgram } from "@/lib/deepgram";
+import { testOpenAI } from "@/lib/openai-decisions";
 import { getSettings, publicSettings, saveSettings } from "@/lib/settings";
 import { checkBacklog } from "@/lib/pipeline";
 
@@ -12,11 +13,12 @@ export function GET() {
 
 /** Speichert Keys erst, nachdem sie erfolgreich getestet wurden. */
 export async function POST(req: Request) {
-  const body = (await req.json()) as { anthropicKey?: string; deepgramKey?: string; autoCheckThreshold?: number; checkQuality?: "fast" | "thorough"; useSubscription?: boolean; useSubscriptionAux?: boolean; subscriptionApiFallback?: boolean };
+  const body = (await req.json()) as { anthropicKey?: string; deepgramKey?: string; openaiKey?: string; autoCheckThreshold?: number; checkQuality?: "fast" | "thorough"; useSubscription?: boolean; useSubscriptionAux?: boolean; subscriptionApiFallback?: boolean };
   const errors: Record<string, string> = {};
   const patch: Record<string, unknown> = {};
   const a = body.anthropicKey?.trim();
   const d = body.deepgramKey?.trim();
+  const o = body.openaiKey?.trim();
   if (a) {
     try {
       await testAnthropic(a);
@@ -31,6 +33,14 @@ export async function POST(req: Request) {
       patch.deepgramKey = d;
     } catch (e) {
       errors.deepgram = e instanceof Error ? e.message : String(e);
+    }
+  }
+  if (o) {
+    try {
+      await testOpenAI(o);
+      patch.openaiKey = o;
+    } catch (e) {
+      errors.openai = e instanceof Error ? e.message : String(e);
     }
   }
   let queued = 0;

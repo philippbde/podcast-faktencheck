@@ -4,8 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('../scripts/typescript.cjs');
+const requirePure = require('../scripts/pure-modules.cjs');
 function load(file, mocks = {}, extra = {}, suffix = '') {
-  const context = { exports: {}, require: name => mocks[name] ?? require(name), ...extra };
+  const context = { exports: {}, require: name => mocks[name] ?? requirePure(name), ...extra };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText + suffix, context);
@@ -43,6 +44,7 @@ for (const mode of ['complete', 'follow']) {
     useStore.getState = () => store;
     let refs = 0;
     const { Player } = load('components/Runtime.tsx', {
+      '@/lib/subscription-limit': { PAUSED: 'Claude-Abo pausiert', pauseText: () => '' },
       react: { useRef: () => refs++ === 0 ? { current: { currentTime: 42 } } : { current: -1 }, useEffect() {} },
       './Overlays': {}, '@/lib/tabRemote': {}, '@/lib/store': { useStore }, '@/lib/checklevels': {}, './CheckLevel': {}, '@/lib/tree': {},
     }, { fetch: (...args) => { requests.push(args); return Promise.resolve(); } }, '\nexports.Player = Player;');

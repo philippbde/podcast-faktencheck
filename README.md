@@ -69,21 +69,30 @@ In **Einstellungen** werden eingegebene Schlüssel vor dem Speichern getestet. D
 | --- | --- |
 | **Deepgram** | API-Key mit verfügbarem Guthaben eintragen. Für das Mithören im Tab braucht der Key mindestens die Projektrolle Member, um temporäre Tokens auszustellen. Deepgram wird separat abgerechnet. |
 | **Claude-Abo** | Claude Code installieren, im Terminal `claude` starten und anmelden. In der App „Claude-Abo“ wählen und speichern. Abo-Limits gelten weiterhin. |
+| **OpenAI (optional)** | API-Key für die Decisions API und GPT-6 Luna in der KI-Steuerung. Die App prüft ihn über die kostenlose Modellliste. |
 | **Anthropic-API** | Alternativ „Anthropic-API“ wählen und einen API-Key mit Guthaben hinterlegen. Die API wird separat vom Claude-Abo abgerechnet. |
 
 Die Moduswahl gilt für neue Aufrufe der App ohne individuelle Zuordnung. Laufende Aufrufe enden in ihrem bisherigen Modus. Ein automatischer kostenpflichtiger Rückfall vom Abo auf die API ist standardmäßig deaktiviert und muss ausdrücklich aktiviert werden.
 
-Optional können `ANTHROPIC_API_KEY` und `DEEPGRAM_API_KEY` über eine lokale `.env.local` gesetzt werden; die Variablennamen stehen in [.env.example](.env.example). Für den API-Betrieb zusätzlich in der Oberfläche den API-Modus auswählen. Geheimnisse gehören weder in Commits noch in Screenshots oder Fehlerberichte.
+Optional können `ANTHROPIC_API_KEY`, `DEEPGRAM_API_KEY` und `OPENAI_API_KEY` über eine lokale `.env.local` gesetzt werden; die Variablennamen stehen in [.env.example](.env.example). Für den API-Betrieb zusätzlich in der Oberfläche den API-Modus auswählen. Geheimnisse gehören weder in Commits noch in Screenshots oder Fehlerberichte.
 
 ## KI-Steuerung
 
-Unter **Administration → KI-Steuerung** (`/admin`) lassen sich Gliederung, Gliederungsprüfung, Gewichtung, Sprecherzuordnung, Kontextrecherche, Faktencheck, Einordnung und Folgenübersicht unabhängig auf Claude Haiku, Sonnet oder Opus 5.5 verteilen. Abo und API können parallel laufen. Die Transkription bleibt bei Deepgram.
+Unter **Administration → KI-Steuerung** (`/admin`) lassen sich Gliederung, Gliederungsprüfung, Gewichtung, Sprecherzuordnung, Kontextrecherche, Faktencheck, Einordnung und Folgenübersicht unabhängig auf Claude Haiku 5.5, Sonnet 5.5, Sonnet 5.6 oder Opus 5.5 verteilen. Faktenchecks laufen standardmäßig mit Sonnet 5.6: Im blinden Vergleich an 20 Aussagen war es bei gleichem Recherchebudget zehnmal besser und einmal schlechter als 5.5, braucht aber etwa 22 statt 15 Sekunden je Prüfung. Abo und API können parallel laufen. Die Transkription bleibt bei Deepgram.
 
 - **OpenAI · Codex (ChatGPT)** nutzt die mit `codex login` angemeldete CLI auf dem Server (im PATH oder unter `~/.local/bin/codex`). Wähle Codex als Haupt- oder Ersatzmodell für Gliederung, Gliederungsprüfung, Gewichtung, Sprecherzuordnung, Einordnung oder Folgenübersicht. Die App sendet den jeweiligen Aufgabenkontext an OpenAI. Sie nutzt das Standardmodell der CLI ohne persönliche Konfiguration und prüft die Anmeldung vor jedem Aufruf. Es gelten die ChatGPT-Nutzungslimits. Kontextrecherche und Faktencheck mit Quellenprüfung bleiben bei Claude.
 - **Standard** übernimmt den globalen Zugang, die Modellvorgabe und den globalen Ausweichweg. Eine eigene Zuordnung ersetzt alle drei. Über den Pfeil kannst du Denkaufwand, ein Zeitlimit pro Versuch und ein Ersatzmodell wählen. Das Zeitlimit kann bestehende Grenzen des Zugangs weiter verkürzen.
 - **Speichern** gilt für neu beginnende Aufträge, auch in laufenden Folgen. API-Aufträge verbrauchen Guthaben. Ein API-Ersatzmodell benötigt eine separate Freigabe. Ein Abbruch durch den Nutzer löst keinen Ersatz aus.
 - Die Prüfqualität steuert weiterhin die Recherche. Die Kostenbremse begrenzt beim Faktencheck auch das Ersatzmodell auf höchstens Sonnet. Die letzten acht Aufträge zeigen die gewählte und die gemeldete Modellversion.
-- Frühere Entwürfe für einzelne Entscheidungen bleiben unter `/admin/decisions` erhalten und lösen keine Aufrufe aus.
+- Am Limit des Claude-Abos pausiert die App und macht danach selbst weiter, auch nach einem Neustart. Aufgaben mit einem Ersatzmodell laufen in der Zwischenzeit darüber.
+
+### Decisions
+
+Unter `/admin/decisions` beantwortet `gpt-6-luna` über die Decisions API kurze Ja/Nein-Fragen für fünf Aufgaben: Prüfauswahl, Zweitmeinung, Quellenabdeckung, Einordnung bei Bedarf und Gemeinsam prüfen. Jede Aufgabe steht auf **Aus** (Standard), **Beobachten** (Antworten speichern, nichts ändern) oder **Aktiv**. Die Antworten steuern nur Auswahl und Aufwand, nie Urteile oder Texte. Bei Fehlern oder nach drei Sekunden läuft alles wie ohne Decisions weiter, am Tageslimit von 0,25 $ gehen keine Anfragen mehr hinaus. Aussagen, Zitate, Belegstellen, Einordnungen und die Beschreibung des Gesprächsstils gehen dabei an OpenAI.
+
+Im Messlauf vom 22.12.2026 erreichte keine der vier gemessenen Aufgaben ihr Ziel, „Einordnung bei Bedarf“ hatte zu wenige Fälle. Einzelheiten stehen im [Sanierungsplan](docs/sanierungsplan.md).
+
+`node scripts/evaluate-decisions.cjs` zeigt Testmengen und geschätzte Kosten des Messlaufs, ohne etwas anzufragen. Erst mit `--run` startet er und stoppt spätestens bei 25 US-Cent. Die Ergebnisse liegen in `data/messung/` und enthalten Zitate, der Ordner ist von Git ausgeschlossen.
 
 ## Die erste Folge
 
@@ -101,7 +110,7 @@ Das [Glossar](docs/glossar.md) erklärt die Begriffe für Ansichten, Faktencheck
 Die App ist für **lokalen Einzelbenutzerbetrieb** ausgelegt und hat keine Benutzeranmeldung oder Mandantentrennung. Einen öffentlichen Server daher nicht ohne eigene Zugriffskontrolle betreiben.
 
 - Sitzungen und Nutzungsdaten liegen in `data/app.db` (SQLite); Einstellungen und Schlüssel in `data/settings.json`. Diese Dateien sind von Git ausgeschlossen.
-- Audio wird an Deepgram übermittelt; Gesprächsinhalte werden für Gliederung und Recherche durch Claude verarbeitet. „Lokal betrieben“ bedeutet nicht „offline verarbeitet“.
+- Audio wird an Deepgram übermittelt; Gesprächsinhalte werden für Gliederung und Recherche durch Claude verarbeitet, bei eingeschalteten Decisions oder entsprechender Modellwahl auch durch OpenAI. „Lokal betrieben“ bedeutet nicht „offline verarbeitet“.
 - KI-Urteile, Transkription und Sprecherzuordnung können Fehler enthalten. Quellen, Zeitbezug und Gesprächskontext selbst prüfen. „Ungeprüft“ ist kein Urteil; „unbelegt“ ist kein Beweis für Falschheit.
 - Die Demo ist eine echte, vorab verarbeitete RONZHEIMER.-Folge mit lokal gespeichertem Ton. Die Prüfergebnisse stammen aus einem vorbereiteten Lauf und können veraltet sein; sie eignen sich zum Kennenlernen, nicht als Quelle aktueller Sachinformationen. Das Demo-Audio liegt unter `public/demo/`.
 
@@ -111,7 +120,7 @@ Die App ist für **lokalen Einzelbenutzerbetrieb** ausgelegt und hat keine Benut
 | --- | --- |
 | Kein Live-Transkript | Im Freigabedialog den richtigen Browser-Tab und dessen Audio teilen. Prüfen, ob dort Ton läuft. |
 | Claude-Abo nicht verfügbar | Claude Code auf dem App-Rechner anmelden und den Modus in den Einstellungen erneut speichern. |
-| Abo-Limit erreicht | Freigabe des Limits abwarten und betroffene Aufträge erneut starten. Der API-Ausweichweg kostet zusätzlich. |
+| Abo-Limit erreicht | Nichts tun: Die App pausiert und holt Gliederung und Prüfungen nach dem Limit selbst nach. Der API-Ausweichweg kostet zusätzlich. |
 | API-Key abgelehnt | Fehlermeldung in den Einstellungen, Anbieterberechtigungen und Guthaben prüfen. |
 | Ein Podcast-Link wird nicht erkannt | Den RSS-Feed oder einen direkten Audio-Link verwenden. Nicht jede Plattform gibt Audio frei. |
 
@@ -133,7 +142,7 @@ Vor Next.js-Änderungen die mit der installierten Version ausgelieferten Guides 
 
 In der KI-Steuerung speichert **Als Profil sichern** eine benannte Kopie der Modellwahl, der Standardzugänge, des Ausweichwegs und der Prüfqualität. Schlüssel bleiben in den Servereinstellungen. Das Profil kann auf der Startseite für eine neue Folge gewählt oder in der Administration einer bestehenden Folge zugewiesen werden. Das Löschen eines Profils verändert frühere Folgen nicht. Ohne Profil gilt weiterhin die globale Auswahl. Die optionale Regel für rechtliche und wissenschaftliche Aussagen erhöht die Prüftiefe und kann das Modell für die gesamte Recherchegruppe wechseln. Die Kostenbremse hat Vorrang.
 
-Für Gewichtung, Sprecherzuordnung, Einordnung und Übersicht stehen zusätzlich GPT-4.1 mini, Gemini 3.1 Flash-Lite und Ollama zur Wahl. Cloud-Anbieter erhalten den jeweiligen Auftrag samt Gesprächskontext. Die Schlüssel `OPENAI_API_KEY` und `GEMINI_API_KEY` werden aus der lokalen Umgebung gelesen. Für Ollama das installierte Modell aus `ollama list` eintragen. Der Server verbindet sich mit `127.0.0.1:11434`. Die Verfügbarkeit eines Modells zeigt sich beim Aufruf. API-Kosten sind Schätzungen.
+Für Gewichtung, Sprecherzuordnung, Einordnung und Übersicht stehen zusätzlich GPT-6 Luna, Gemini 3.1 Flash-Lite und Ollama zur Wahl. Cloud-Anbieter erhalten den jeweiligen Auftrag samt Gesprächskontext. Der OpenAI-Key steht in den Einstellungen (ersatzweise `OPENAI_API_KEY`), `GEMINI_API_KEY` kommt aus der lokalen Umgebung. Für Ollama das installierte Modell aus `ollama list` eintragen. Der Server verbindet sich mit `127.0.0.1:11434`. Die Verfügbarkeit eines Modells zeigt sich beim Aufruf. API-Kosten sind Schätzungen.
 
 Unter **Administration → Modellvergleich** prüft jedes Modell dieselben sechs synthetischen Aussagenpaare auf Dubletten. Das Starten eines Tests verbraucht bis zu sechs Aufrufe. Bei OpenAI Decisions zählt eine Wahrscheinlichkeit ab 0,9 als Treffer. Gespeicherte Testläufe lassen sich offline mit `node scripts/score-comparisons.cjs` erneut auswerten. Nur die Auswertung läuft ohne Modellzugriff.
 

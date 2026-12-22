@@ -1,5 +1,5 @@
 "use client";
-import { AudioLines, BarChart3, BookOpen, Keyboard, Library, ListChecks, Monitor, PanelLeft, Search, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { AudioLines, BarChart3, BookOpen, Keyboard, KeyRound, Library, ListChecks, Monitor, PanelLeft, Search, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -11,6 +11,8 @@ export interface SidebarStatus {
   claude: boolean;
   /** Deepgram-Key ist hinterlegt. */
   deepgram: boolean;
+  /** Hinweis, wenn die Claude-Anmeldung bald abläuft */
+  login?: string;
 }
 
 interface Item {
@@ -26,7 +28,7 @@ interface Item {
 }
 
 /** Abschnitte der Einstellungsseite, in Reihenfolge der Seitenleiste. */
-export const SETTINGS_SECTIONS = ["allgemein", "claude", "transkription", "pruefen", "tastatur"] as const;
+export const SETTINGS_SECTIONS = ["allgemein", "claude", "openai", "transkription", "pruefen", "tastatur"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 function subscribeHash(cb: () => void) {
@@ -70,8 +72,9 @@ function groups(status: SidebarStatus): { title?: string; items: Item[] }[] {
           label: "Claude-Zugang",
           icon: <Sparkles {...ic} />,
           keywords: "abo api anthropic key modus ausweichweg",
-          problem: status.claude ? undefined : "Nicht eingerichtet",
+          problem: status.claude ? status.login : "Nicht eingerichtet",
         },
+        { href: "/settings#openai", section: "openai", label: "OpenAI", icon: <KeyRound {...ic} />, keywords: "openai key decisions gpt luna" },
         {
           href: "/settings#transkription",
           section: "transkription",

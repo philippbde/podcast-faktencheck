@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('../scripts/typescript.cjs');
+const requirePure = require('../scripts/pure-modules.cjs');
 
 test('deselecting the chosen merge target submits the target still displayed', async () => {
   const requests = [];
@@ -19,7 +20,7 @@ test('deselecting the chosen merge target submits the target still displayed', a
     './ui/Disclosure': {}, 'next/navigation': {}, '@/lib/tree': {}, '@/lib/analytics-labels': {}, '@/lib/store': { useStore: select => select(state) },
   };
   const context = {
-    exports: {}, require: name => mocks[name] ?? require(name),
+    exports: {}, require: name => mocks[name] ?? requirePure(name),
     fetch: async (_url, init) => { requests.push(JSON.parse(init.body)); return { ok: true }; },
   };
   const source = fs.readFileSync(path.join(__dirname, '../components/Overlays.tsx'), 'utf8');

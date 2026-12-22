@@ -1,13 +1,14 @@
 import { z } from "zod";
+import { GEMINI, HAIKU, LUNA, models, OPUS, SONNET, SONNET_NEW } from "./models";
 
 export const candidates = {
-  "claude-haiku-5-5": "Haiku 5.5 · Abo",
-  "claude-sonnet-5-5": "Sonnet 5.5 · Abo",
-  "claude-opus-5-5": "Opus 5.5 · Abo",
-  "gpt-4.1-mini": "OpenAI · GPT-4.1 mini",
-  "gpt-6-luna": "OpenAI Decisions · Luna",
-  "gemini-3.1-flash-lite": "Google · Gemini Flash-Lite",
-  ollama: "Ollama · lokal",
+  [HAIKU]: models[HAIKU] + " · Abo",
+  [SONNET]: models[SONNET] + " · Abo",
+  [SONNET_NEW]: models[SONNET_NEW] + " · Abo",
+  [OPUS]: models[OPUS] + " · Abo",
+  [LUNA]: "OpenAI Decisions · Luna",
+  [GEMINI]: models[GEMINI],
+  ollama: models.ollama,
 };
 export type Candidate = keyof typeof candidates;
 export const candidate = z.enum(Object.keys(candidates) as Candidate[]);

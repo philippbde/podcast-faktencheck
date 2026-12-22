@@ -1,5 +1,5 @@
 import { getSnapshot } from "@/lib/db";
-import { refineSession, retrySession } from "@/lib/pipeline";
+import { liftPause, refineSession, retrySession } from "@/lib/pipeline";
 import { claudeReady } from "@/lib/settings";
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -13,6 +13,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return Response.json({ ok: true, queued: refineSession(id) });
   }
   const t = typeof body?.t === "number" && Number.isFinite(body.t) ? Math.max(0, body.t) : 0;
+  liftPause();
   const queued = retrySession(id, t);
   return Response.json({ ok: true, queued });
 }

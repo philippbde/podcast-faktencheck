@@ -17,3 +17,6 @@ tsconfig.tsbuildinfo
 
 # Heruntergeladene Episoden
 data/audio/
+
+# Messläufe (enthalten Zitate aus den Folgen)
+data/messung/

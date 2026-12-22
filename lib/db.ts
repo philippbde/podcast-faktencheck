@@ -9,6 +9,7 @@ import { publish, publishResync } from "./bus";
 import { DEMO_ID, seedDemo } from "./seed";
 import { migrateAnalytics, opEvents, recordCall, safely, structureEvents, withCause, type CallRefs } from "./analytics";
 import { getSettings } from "./settings";
+import { upgradeModels } from "./models";
 import type { Spend } from "./claude";
 
 const SCHEMA = `
@@ -17,6 +18,12 @@ CREATE TABLE IF NOT EXISTS comparisons (
   expected INTEGER, answer INTEGER, ms INTEGER, usd REAL, at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS comparison_sid ON comparisons(sid);
+CREATE TABLE IF NOT EXISTS decisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, at TEXT NOT NULL, call_id TEXT, task TEXT NOT NULL,
+  claim_id TEXT, other_id TEXT, version TEXT NOT NULL, probability REAL, threshold REAL, mode TEXT NOT NULL,
+  would INTEGER NOT NULL DEFAULT 0, usd REAL NOT NULL DEFAULT 0, detail TEXT
+);
+CREATE INDEX IF NOT EXISTS decision_session ON decisions(session_id, task);
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, title TEXT NOT NULL, source TEXT NOT NULL, source_url TEXT, audio_url TEXT,
   summary TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'idle', created_at TEXT NOT NULL,
@@ -65,6 +72,7 @@ CREATE TABLE IF NOT EXISTS claims (
 CREATE TABLE IF NOT EXISTS subscription_windows (
   kind TEXT PRIMARY KEY, utilization REAL, resets_at INTEGER NOT NULL, status TEXT, observed_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS subscription_pause (scope TEXT PRIMARY KEY, until INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS usage (
   id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, session_title TEXT NOT NULL, at TEXT NOT NULL,
   purpose TEXT NOT NULL, service TEXT NOT NULL, model TEXT NOT NULL, quantity REAL NOT NULL, unit TEXT NOT NULL, usd REAL NOT NULL
@@ -136,6 +144,7 @@ function migrate(d: DatabaseSync) {
   try { d.exec("ALTER TABLE claims ADD COLUMN aside INTEGER NOT NULL DEFAULT 0"); } catch {}
   try { d.exec("ALTER TABLE claims ADD COLUMN by_user INTEGER NOT NULL DEFAULT 0"); } catch {}
   try { d.exec("ALTER TABLE claims ADD COLUMN user_note TEXT NOT NULL DEFAULT ''"); } catch {}
+  try { d.exec("ALTER TABLE claims ADD COLUMN check_score REAL"); } catch {}
   try {
     d.exec("ALTER TABLE sessions ADD COLUMN throttle TEXT NOT NULL DEFAULT ''");
   } catch {}
@@ -171,7 +180,7 @@ function parseOverview(raw: unknown): Session["overview"] {
 
 function toSession(r: Row): Session {
   return {
-    aiProfile: r.ai_profile ? JSON.parse(String(r.ai_profile)) : undefined,
+    aiProfile: r.ai_profile ? upgradeModels(JSON.parse(String(r.ai_profile))) : undefined,
     currentTopicId: (r.current_topic_id as string) || undefined,
     id: r.id as string,
     title: r.title as string,
@@ -213,6 +222,7 @@ function toClaim(r: Row): Claim {
     segmentId: (r.segment_id as string) ?? null,
     type: r.type as Claim["type"],
     checkworthiness: r.checkworthiness as number,
+    checkScore: (r.check_score as number | null) ?? undefined,
     verdict: r.verdict as Verdict,
     confidence: (r.confidence as number) ?? null,
     reasoning: r.reasoning as string,
@@ -300,10 +310,6 @@ export function createSession(s: Session) {
     .run(s.id, s.title, s.source, s.sourceUrl, s.audioUrl, s.summary, s.status, s.createdAt, s.mode, s.progress, s.costUsd, s.analyzedUntil, s.contextNotes, s.aiProfile ? JSON.stringify(s.aiProfile) : null);
 }
 
-export function addSpeaker(sessionId: string, sp: { id: string; label: string; name: string | null; color: number }) {
-  db().prepare("INSERT INTO speakers (id,session_id,label,name,color) VALUES (?,?,?,?,?)").run(sp.id, sessionId, sp.label, sp.name, sp.color);
-}
-
 /** Das vollständige Rohtranskript ist auch beim Mitlaufen schon vorhanden. Nur der Runner liest es. */
 export function savedTranscript(sid: string): RawSegment[] | undefined {
   const row = db().prepare("SELECT segments FROM episode_transcripts WHERE session_id = ?").get(sid);
@@ -316,7 +322,7 @@ export function saveTranscript(sid: string, segments: RawSegment[]) {
 
 export function deleteSession(id: string) {
   const d = db();
-  for (const t of ["episode_transcripts", "live_runs", "speakers", "segments", "topics", "aspects", "claims", "conversation_contexts", "historical_reviews", "topic_assessments"]) d.prepare(`DELETE FROM ${t} WHERE session_id = ?`).run(id);
+  for (const t of ["episode_transcripts", "live_runs", "speakers", "segments", "topics", "aspects", "claims", "conversation_contexts", "historical_reviews", "topic_assessments", "decisions"]) d.prepare(`DELETE FROM ${t} WHERE session_id = ?`).run(id);
   d.prepare("DELETE FROM comparisons WHERE sid = ?").run(id);
   d.prepare("DELETE FROM sessions WHERE id = ?").run(id);
   removeEpisodeFile(id);
@@ -350,9 +356,9 @@ export function persistOp(sessionId: string, op: Op) {
     case "add_claim": {
       const c = op.claim;
       d.prepare(
-        `INSERT INTO claims (id,session_id,aspect_id,text,quote,speaker_id,start,segment_id,type,checkworthiness,verdict,confidence,reasoning,sources,checked_at,position,finding,source_speaker_id,by_user,manual_speaker_id,research_group,aside)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      ).run(c.id, sessionId, c.aspectId, c.text, c.quote, resolveSpeaker(getSnapshot(sessionId)!, voiceOf(c)), c.start, c.segmentId, c.type, c.checkworthiness, c.verdict, c.confidence, c.reasoning, JSON.stringify(c.sources), c.checkedAt, c.position, c.finding, c.sourceSpeakerId ?? c.speakerId, c.byUser ? 1 : 0, c.manualSpeakerId ?? null, c.researchGroup ?? "", c.aside ? 1 : 0);
+        `INSERT INTO claims (id,session_id,aspect_id,text,quote,speaker_id,start,segment_id,type,checkworthiness,verdict,confidence,reasoning,sources,checked_at,position,finding,source_speaker_id,by_user,manual_speaker_id,research_group,aside,check_score)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      ).run(c.id, sessionId, c.aspectId, c.text, c.quote, resolveSpeaker(getSnapshot(sessionId)!, voiceOf(c)), c.start, c.segmentId, c.type, c.checkworthiness, c.verdict, c.confidence, c.reasoning, JSON.stringify(c.sources), c.checkedAt, c.position, c.finding, c.sourceSpeakerId ?? c.speakerId, c.byUser ? 1 : 0, c.manualSpeakerId ?? null, c.researchGroup ?? "", c.aside ? 1 : 0, c.checkScore ?? null);
       break;
     }
     case "rename":
@@ -393,7 +399,7 @@ export function persistOp(sessionId: string, op: Op) {
       d.prepare("UPDATE aspects SET topic_id = ? WHERE id = ?").run(op.topicId, op.aspectId);
       break;
     case "update_claim":
-      d.prepare("UPDATE claims SET text = ?, quote = ?, checkworthiness = ? WHERE session_id = ? AND id = ?").run(op.text, op.quote, op.checkworthiness, sessionId, op.claimId);
+      d.prepare("UPDATE claims SET text = ?, quote = ?, checkworthiness = ?, check_score = NULL WHERE session_id = ? AND id = ?").run(op.text, op.quote, op.checkworthiness, sessionId, op.claimId);
       break;
     case "claim_note":
       d.prepare("UPDATE claims SET user_note = ? WHERE session_id = ? AND id = ?").run(op.note, sessionId, op.claimId);
@@ -480,7 +486,7 @@ export function applyUserOp(sessionId: string, op: Op) {
 // ---------------------------------------------------------------- Verbrauch
 
 export interface UsageRow {
-  purpose: "Kontrollgang" | "Gewichtung" | "Übersicht" | "Einordnung" | "Gliederung" | "Sprecherzuordnung" | "Faktencheck" | "Transkription" | "Recherche";
+  purpose: "Kontrollgang" | "Gewichtung" | "Übersicht" | "Einordnung" | "Gliederung" | "Sprecherzuordnung" | "Faktencheck" | "Transkription" | "Recherche" | "Decisions";
   service: "Claude" | "Websuche" | "Deepgram";
   model: string;
   quantity: number;
@@ -511,7 +517,7 @@ function callContext(sessionId: string, plan?: Spend["plan"]) {
     plan?.custom ? plan.targets[0].model + " · " + plan.effort : "",
     s?.throttle === "on" ? "Bremse" : "",
   ].filter(Boolean).join(" · ");
-  return { sessionTitle: s?.title ?? "?", sessionMode: s?.mode ?? "", config, configKey, version: APP_VERSION };
+  return { sessionTitle: s?.title ?? (sessionId ? "?" : "Ohne Folge"), sessionMode: s?.mode ?? "", config, configKey, version: APP_VERSION };
 }
 
 /** Bucht einen Claude-Aufruf ins Aufrufprotokoll (nie mit Ausnahme). */

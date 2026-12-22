@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { fmtTime, resolveSpeaker } from "@/lib/tree";
 import { useStore } from "@/lib/store";
 import { stageLabel } from "@/lib/analytics-labels";
+import { claudeFamily } from "@/lib/models";
 import type { Activity } from "@/lib/pipeline";
 import type { SessionUsage, UsageReport } from "@/lib/db";
 import type { Snapshot } from "@/lib/types";
@@ -362,28 +363,22 @@ const qty = (n: number, unit: string) =>
       : unit === "Suchen"
         ? `${Math.round(n)} Suchen`
         : "";
-const MODEL_LABEL: Record<string, string> = {
-  "claude-haiku-5-5": "Claude Haiku",
-  "claude-sonnet-5-5": "Claude Sonnet",
-  "claude-sonnet-5": "Claude Sonnet",
-  "claude-opus-5-5": "Claude Opus",
-  "claude-opus-5": "Claude Opus",
-};
 const PURPOSE_COLOR: Record<string, string> = {
   Transkription: "var(--sp2)",
   Gliederung: "var(--accent)",
   Faktencheck: "var(--sp1)",
   Recherche: "var(--sp3)",
   Sprecherzuordnung: "var(--unsup)",
+  Decisions: "var(--sp0)",
 };
 const H3 = "text-[12px] font-semibold text-ink-2";
 
-/** „claude-sonnet-5-5 (Abo)“ → „Claude Sonnet (Abo)“, Websuche/Deepgram lesbar benennen. */
+/** „claude-sonnet-… (Abo)“ → „Claude Sonnet (Abo)“, Websuche/Deepgram lesbar benennen. */
 function serviceLabel(r: { service: string; model: string }) {
   if (r.service === "Claude") {
     const abo = r.model.endsWith(" (Abo)");
     const base = abo ? r.model.slice(0, -6) : r.model;
-    return `${MODEL_LABEL[base] ?? base}${abo ? " (Abo)" : ""}`;
+    return `${claudeFamily(base) ?? base}${abo ? " (Abo)" : ""}`;
   }
   if (r.service === "Websuche") return r.model.endsWith("(Abo)") ? "Websuche (Abo)" : "Websuche";
   if (r.service === "Deepgram") return "Deepgram";
@@ -668,7 +663,7 @@ function LimitsSection() {
             {l.anthropic.models.map((m) => (
               <div key={m.model} className="mt-1">
                 <div className="text-[11px]">
-                  {MODEL_LABEL[m.model] ?? m.model} <span className="text-ink-3">· pro Minute, Stand {clock(m.at)}</span>
+                  {claudeFamily(m.model) ?? m.model} <span className="text-ink-3">· pro Minute, Stand {clock(m.at)}</span>
                 </div>
                 <div className="mt-0.5 grid grid-cols-[auto_1fr_auto] gap-x-2 gap-y-0.5 pl-2 text-[11px]">
                   <LimitBar label="Anfragen" b={m.requests} />

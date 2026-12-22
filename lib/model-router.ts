@@ -1,17 +1,9 @@
 import { z } from "zod";
 import type { Settings } from "./settings";
 import type { Spend } from "./claude";
+import { CLAUDE_MODELS, HAIKU, models, OPUS, SONNET, SONNET_NEW, type Model } from "./models";
 
-export const models = {
-  codex: "OpenAI · Codex (ChatGPT)",
-  "gpt-4.1-mini": "OpenAI · GPT-4.1 mini",
-  "gemini-3.1-flash-lite": "Google · Gemini 3.1 Flash-Lite",
-  "ollama": "Ollama · lokal",
-  "claude-haiku-5-5": "Haiku 5.5",
-  "claude-sonnet-5-5": "Sonnet 5.5",
-  "claude-opus-5-5": "Opus 5.5",
-} as const;
-export type Model = keyof typeof models;
+export { models, type Model };
 export const stages = {
   Gliederung: "Themen und Aussagen aus dem Transkript extrahieren",
   Kontrollgang: "Gliederung überprüfen und korrigieren",
@@ -45,7 +37,7 @@ export const routingSchema = z.strictObject({
   version: z.literal(1),
   localModel: z.string().trim().regex(/^[a-zA-Z0-9._:/-]{1,120}$/).optional(),
   specialist: z.boolean().optional(),
-  specialistModel: z.enum(["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]).optional(),
+  specialistModel: z.enum(CLAUDE_MODELS).optional(),
   routes: z.partialRecord(z.enum(stageIds), rule),
 }).refine(c => stageIds.every(id => {
   const r = c.routes[id];
@@ -70,7 +62,7 @@ export function standard(stage: Stage, st: Defaults): Rule {
   const check = stage === "Faktencheck";
   const abo = check ? st.useSubscription : st.useSubscriptionAux ?? st.useSubscription;
   const light = stage === "Gliederung" || stage === "Gewichtung" || stage === "Sprecherzuordnung";
-  const model = light ? "claude-haiku-5-5" : check && st.checkQuality === "thorough" ? "claude-opus-5-5" : "claude-sonnet-5-5";
+  const model = light ? HAIKU : check ? (st.checkQuality === "thorough" ? OPUS : SONNET_NEW) : SONNET;
   return { model, via: abo ? "Abo" : "API", effort: "auto" };
 }
 
@@ -89,7 +81,7 @@ export function resolveRoute(stage: Stage, st: Settings, fast = false, complex =
   const targets: Target[] = [];
   for (const t of [primary, fallback]) {
     if (!t) continue;
-    const model = brake && t.model === "claude-opus-5-5" ? "claude-sonnet-5-5" : t.model;
+    const model = brake && t.model === OPUS ? SONNET : t.model;
     if (!targets.some(v => v.model === model && v.via === t.via)) targets.push({ via: t.via, model });
   }
   return { stage, elevated, requested: primary.model, targets, effort, thorough, brake, custom: !!custom, timeout: primary.timeout, searches: primary.searches,
@@ -103,6 +95,8 @@ export type Attempt = Target & Pick<Plan, "effort" | "thorough" | "custom"> & { 
 export async function executeRoute<T extends { cost: Spend[] }>(plan: Plan, parent: AbortSignal | undefined,
   run: (attempt: Attempt) => Promise<T>): Promise<T> {
   let cost: Spend[] = [];
+  // Ein Limit des Abos bleibt auch dann erkennbar, wenn danach das Ersatzmodell scheitert.
+  let limitUntil: number | undefined;
   for (const [index, target] of plan.targets.entries()) {
     const timer = plan.timeout ? AbortSignal.timeout(plan.timeout * 1000) : undefined;
     const signal = timer ? parent ? AbortSignal.any([parent, timer]) : timer : parent;
@@ -113,9 +107,10 @@ export async function executeRoute<T extends { cost: Spend[] }>(plan: Plan, pare
       return { ...result, cost: [...cost, ...result.cost.map(s => ({ ...s, plan, attempt: index }))] };
     } catch (error) {
       const failed = (error as { cost?: Spend[] })?.cost ?? [];
+      limitUntil ??= (error as { limitUntil?: number })?.limitUntil;
       if (parent?.aborted || index + 1 === plan.targets.length) {
         const charges = index ? [...cost, ...failed] : failed;
-        throw Object.assign(error instanceof Error ? error : new Error(String(error)), { cost: charges, plan, attempt: index });
+        throw Object.assign(error instanceof Error ? error : new Error(String(error)), { cost: charges, plan, attempt: index, ...(limitUntil ? { limitUntil } : {}) });
       }
       cost = failed.map(s => ({ ...s, plan, attempt: index }));
     }
