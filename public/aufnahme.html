@@ -82,7 +82,7 @@
   let mr = null, stream = null, since = 0;
   let socket = null, opening = false, closing = false, connectedAt = 0;
   let run, seq, duration, lastChunkAt = 0, interim = "", speaker = null;
-  let sending = false, offline = false, error = "";
+  let sending = false, offline = false, uploadError = "", error = "";
   const queue = [];
   let media = null;
   let contextSent = false, contextPending = false;
@@ -132,11 +132,14 @@
         const res = await post(queue[0]);
         if (!res.ok) {
           if (res.status === 400 || res.status === 404) {
-            error = (await res.json().catch(() => ({}))).error ?? "Transkript konnte nicht gespeichert werden.";
+            uploadError = (await res.json().catch(() => ({}))).error ?? "Transkript konnte nicht gespeichert werden.";
+            offline = false;
+            return;
           }
           throw new Error(String(res.status));
         }
         queue.shift();
+        uploadError = "";
         offline = false;
       }
     } catch {
@@ -309,7 +312,7 @@
   // ---- Anzeige und Austausch mit der App
   const fmt = (s) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = String(s % 60).padStart(2, "0"); return h ? `${h}:${String(m).padStart(2, "0")}:${x}` : `${m}:${x}`; };
   function status() {
-    return { type: "status", sid, recording: !!socket || !!queue.length, since, buffered: queue.length, offline, connected: !!socket, error, ext: ext.ready, media };
+    return { type: "status", sid, recording: !!socket || !!queue.length, since, buffered: queue.length, offline, connected: !!socket, error: error || uploadError, ext: ext.ready, media };
   }
   function render() {
     $("idle").hidden = !!socket || !!queue.length;
@@ -317,16 +320,16 @@
     $("start").disabled = !sid || opening;
     $("stop").disabled = !mr || closing;
     $("clock").textContent = fmt((Date.now() - since) / 1000);
-    $("status").textContent = offline
-      ? `App nicht erreichbar – ${queue.length} Transkriptpakete warten`
+    $("status").textContent = offline || uploadError
+      ? `${offline ? "App nicht erreichbar" : "Speichern fehlgeschlagen"} – ${queue.length} Transkriptpakete warten`
       : closing || !socket ? "Speichere die letzten Sätze …" : "Audio kommt an";
-    $("status").className = offline ? "warn" : "muted";
+    $("status").className = offline || uploadError ? "warn" : "muted";
     $("ext").textContent = ext.ready ? "Steuerung verbunden" : "";
     for (const id of ["back", "toggle", "fwd"]) $(id).disabled = !ext.ready || closing;
     $("toggle").textContent = media?.playing === false ? "Weiter" : "Pause";
     $("media").textContent = media ? `${media.site || ""} ${media.currentTime != null ? fmt(media.currentTime) : ""}`.trim() : ext.ready ? "" : "Für Pause/Spulen: Erweiterung installieren";
-    $("error").hidden = !error;
-    $("error").textContent = error;
+    $("error").hidden = !error && !uploadError;
+    $("error").textContent = error || uploadError;
     document.title = mr ? `● ${fmt((Date.now() - since) / 1000)} · Mithören` : "Mithören · Faktencheck";
     bc.postMessage(status());
   }

@@ -9,7 +9,8 @@ export const runtime = "nodejs";
 const run = z.uuid();
 const word = z.object({
   word: z.string().min(1).max(500),
-  punctuated_word: z.string().min(1).max(500).optional(),
+  // Deepgram liefert teils eine leere formatierte Variante. Dann gilt das Rohwort.
+  punctuated_word: z.string().max(500).optional().transform((text) => text?.trim() || undefined),
   start: z.number().min(0).max(86400),
   end: z.number().min(0).max(86400),
   speaker: z.number().int().min(0).max(1000).optional(),
@@ -31,7 +32,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (req.headers.get("sec-fetch-site") === "cross-site") return new Response(null, { status: 403 });
   if (getSnapshot(id)?.session.source !== "live") return Response.json({ error: "Diese Folge kann keinen Tab-Ton empfangen." }, { status: 404 });
   const result = message.safeParse(await req.json().catch(() => null));
-  if (!result.success) return Response.json({ error: "Ungültige Live-Nachricht." }, { status: 400 });
+  if (!result.success) {
+    const field = result.error.issues[0].path.join(".");
+    return Response.json({ error: field ? `Ungültige Live-Nachricht (Feld ${field}).` : "Ungültige Live-Nachricht." }, { status: 400 });
+  }
   const body = result.data;
   if (body.action === "token") {
     try {

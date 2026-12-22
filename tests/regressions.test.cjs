@@ -1376,6 +1376,32 @@ const passageB = 'Dann betrachten wir zum ersten Mal auch die saisonalen Effekte
 const passageC = 'Im Archiv liegen weitere Berichte aus ganz unterschiedlichen Regionen.';
 const passageD = 'Genau diese Unterschiede lassen sich mit der neuen Tabelle erklären.';
 
+test('live POST falls back to the raw word for blank punctuation and accepts the next batch', async t => {
+  const db = liveDatabase(t);
+  const { POST } = load('app/api/sessions/[id]/live/route.ts', {
+    '@/lib/db': { getSnapshot: db.snapshot },
+    '@/lib/deepgram': liveDeepgram,
+    '@/lib/live-relay': {},
+    '@/lib/pipeline': {
+      receiveLiveBatch: (_, { run, seq, words, flush }) => db.batch(run, seq, words, flush),
+    },
+  }, { Response });
+  const run = crypto.randomUUID();
+  const send = (seq, words) => POST(new Request('http://localhost/api/sessions/s/live', {
+    method: 'POST', body: JSON.stringify({ action: 'batch', run, seq, words, flush: true }),
+  }), { params: Promise.resolve({ id: 's' }) });
+  const words = wordsAt('Ein ganzes Wort', 1600, 3);
+  words[0].punctuated_word = '';
+  words[1].punctuated_word = ' ';
+  words[2].punctuated_word = 'Wort.';
+  assert.equal((await send(0, words)).status, 200);
+  const invalid = await send(1, [{ ...words[0], word: '' }]);
+  assert.equal(invalid.status, 400);
+  assert.match((await invalid.json()).error, /words\.0\.word/);
+  assert.equal((await send(1, wordsAt('Weiter.', 1602, 3))).status, 200);
+  assert.deepEqual(Array.from(db.snapshot().segments, x => x.text), ['Ein ganzes Wort.', 'Weiter.']);
+});
+
 test('live batches survive DB restart and lost acknowledgments, including the open statement and finish', t => {
   const db = liveDatabase(t);
   const a = wordsAt(passageA, 0, 0);
@@ -1468,6 +1494,7 @@ test('the recorder keeps one Deepgram socket and retries final batches in order 
   const sent = [];
   let tick, socket, recorder;
   let online = true;
+  let rejectBatch = false;
   class Socket {
     static OPEN = 1;
     readyState = 1;
@@ -1511,6 +1538,7 @@ test('the recorder keeps one Deepgram socket and retries final batches in order 
       if (request.action === 'token') return { ok: true, json: async () => ({ token: 'temporary', url: 'wss://example.test' }) };
       if (request.action === 'batch') attempts.push(request);
       if (!online) throw new Error('server restarting');
+      if (rejectBatch && request.action === 'batch') return { ok: false, status: 400, json: async () => ({ error: 'Ungültige Live-Nachricht.' }) };
       return { ok: true };
     },
   });
@@ -1531,12 +1559,23 @@ test('the recorder keeps one Deepgram socket and retries final batches in order 
   assert.deepEqual(sent, [audio]);
 
   online = true;
+  rejectBatch = true;
+  tick();
+  await flush();
+  assert.equal(status.at(-1).buffered, 2);
+  assert.equal(status.at(-1).offline, false);
+  assert.equal(status.at(-1).error, 'Ungültige Live-Nachricht.');
+  assert.match(elements.get('status').textContent, /Speichern fehlgeschlagen/);
+
+  rejectBatch = false;
   tick();
   await flush();
   assert.deepEqual(attempts.slice(-2).map((batch) => [batch.run, batch.seq, batch.words[0].word]), [
     ['recording', 0, 'Heute'], ['recording', 1, 'Dann'],
   ]);
   assert.equal(status.at(-1).buffered, 0);
+  assert.equal(status.at(-1).error, '');
+  assert.equal(elements.get('error').hidden, true);
   assert.equal(status.at(-1).recording, true);
   elements.get('stop').onclick();
   assert.equal(sent.at(-1), '{"type":"CloseStream"}');
