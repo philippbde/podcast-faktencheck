@@ -1,6 +1,18 @@
 # Sanierungsplan
 
-Stand 22.12.2026, Version `4fb847e`. Das hier ist nur der Plan, umgesetzt ist davon noch nichts.
+Stand 22.12.2026, geplant auf Version `4fb847e`. Der Plantext unten ist unverändert, den Stand der Umsetzung zeigt diese Tabelle.
+
+| Paket | Umgesetzt | Offen |
+| --- | --- | --- |
+| 1 | `scripts/start.cjs` räumt verwaiste Ordner auf | Backup, Dienstdatei umstellen, App öffnen und prüfen, neue Claude-Anmeldung bis 06.01.2027 |
+| 2 | Pause, Weitermachen, Anzeige, entschärfte Kontrolle, Hinweis vor Ablauf der Anmeldung | ChatGPT als Ersatz: deine Freigabe und der Vergleich mit fünf Fenstern |
+| 3 | Modellnamen an einer Stelle, alte Namen übersetzt, GPT-6 Luna statt GPT-4.1 mini, Sonnet 5.6 wählbar | Entscheidung über Sonnet 5.6 als Standard (siehe unten). Opus 5.6 ist nicht verglichen |
+| 4 | OpenAI-Key in den Einstellungen, Anschluss, Fragen, einfache Regel, Messskript | Messlauf, deine Freigabe, Soll-Antworten für die Paare |
+| 5 | Protokoll, Einbaustellen, Seite „Decisions“, Stichprobe | Fünf Gesprächsstunden beobachten |
+| 6 | Alle fünf Schalter samt Kontrolltest, ab Werk „Aus“ | Schwellen aus dem Messlauf, Freischalten nacheinander |
+| 7 | Doku und ungenutzter Code | Arbeitskopien, Zweige, PR #17, `lib/claude.ts.vor-caching.bak` im Hauptordner |
+
+**Vergleich Sonnet 5.5 und 5.6** (acht gespeicherte Aussagen, drei Gliederungsabschnitte, über das Abo): Drei Urteile stimmten überein. Von den fünf abweichenden war 5.6 nach Durchsicht der Begründungen viermal besser belegt, einmal ist es strittig. Je Prüfung brauchte 5.6 im Mittel 2,6 Suchen und 2,3 Abrufe (5.5: 1 und 0), 45 statt 14 Sekunden und 0,106 $ statt 0,048 $ zum Listenpreis. Die Qualitätsregel aus Paket 3 ist damit erfüllt, die Verbrauchsregel nicht. Sonnet 5.5 bleibt deshalb vorerst Standard.
 
 ## Kurzfassung
 

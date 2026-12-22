@@ -10,7 +10,6 @@ import {
   aspectsOf,
   claimsOfAspect,
   claimsOfTopic,
-  centralClaim,
   contextAt,
   isOpenClaim,
   tickerAt,
