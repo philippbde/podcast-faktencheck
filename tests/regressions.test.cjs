@@ -4,13 +4,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('../scripts/typescript.cjs');
+const requirePure = require('../scripts/pure-modules.cjs');
 
 // Load the real TypeScript with isolated dependencies; never touch local data or APIs.
 function load(file, mocks, extra = {}) {
   const context = {
     exports: {}, Error, AbortController, URL, URLSearchParams, console,
     setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
-    require: (name) => Object.hasOwn(mocks, name) ? mocks[name] : require(name),
+    require: (name) => Object.hasOwn(mocks, name) ? mocks[name] : requirePure(name),
     ...extra,
   };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), {
@@ -234,6 +235,7 @@ function pipeline(overrides = {}) {
         if (op.type === 'add_segment') snap.segments.push(op.segment);
         if (op.type === 'add_claim') snap.claims.push(op.claim);
         if (op.type === 'conversation_context') snap.contexts = tree.applyOp(snap, op).contexts;
+        if (op.type === 'topic_assessment') snap.assessments = tree.applyOp(snap, op).assessments;
         if (op.type === 'add_topic') snap.topics.push(op.topic);
         if (op.type === 'add_aspect') snap.aspects.push(op.aspect);
       },
@@ -263,6 +265,9 @@ function pipeline(overrides = {}) {
     './debugstats': { bootedAt: 0, statsOf: () => ({ audioChunks: 0, audioBytes: 0, calls: [], analyses: [], ops: 0, opTypes: {}, interims: 0 }), traceAnalysis() {}, traceAudio() {}, traceCall() {} },
     './settings': { claudeReady: () => true, getSettings: () => ({ autoCheckThreshold: .75, checkQuality: 'fast' }) },
     './tree': { ...tree, newId: () => `seg${++nextId}` },
+    './decision-tasks': { selectClaims: async () => undefined, worthOf: () => c => c.checkworthiness, drawSample: () => undefined, doubtful: async () => false,
+      covered: async () => false, needsControl: () => false, recordControl() {}, needsAssessment: async () => true, ...overrides.decisions },
+    './decide': { partnersOf: () => [], ...overrides.decide },
     './checklevels': { stricter: t => t >= .75 ? t : t >= .6 ? .75 : .6 },
     // Kein Download im Test: Deepgram bekommt wie früher die Adresse
     './episodefile': { episodeFile: () => null, downloadEpisode: async () => { throw new Error('offline'); }, ...overrides.episodefile },
@@ -1940,7 +1945,7 @@ test('editorial providers isolate credentials, validate outputs and book malform
   const { z } = require('zod');
   const calls = [];
   let malformed = false;
-  const provider = load('lib/providers.ts', { './prices': prices }, {
+  const provider = load('lib/providers.ts', { './prices': prices, './settings': { openaiKey: () => 'test-open' } }, {
     AbortSignal, process: { env: { OPENAI_API_KEY: 'test-open', GEMINI_API_KEY: 'test-google' } },
     fetch: async (url, opts) => {
       calls.push([url, opts.headers.Authorization, JSON.parse(opts.body).model]);
@@ -1950,7 +1955,7 @@ test('editorial providers isolate credentials, validate outputs and book malform
   });
   const run = m => provider.structured(m, 'local:3b', z.object({ ok: z.boolean() }), 'schema', 'test', 30);
   assert.equal((await run('ollama')).cost[0].tokensUsd, 0);
-  assert.equal((await run('gpt-4.1-mini')).analysis.ok, true);
+  assert.equal((await run('gpt-6-luna')).analysis.ok, true);
   malformed = true;
   await assert.rejects(run('gemini-3.1-flash-lite'), e => e.cost[0].tokens === 90 && e.cost[0].tokensUsd > 0);
   assert.deepEqual(calls.map(c => c[1]), [undefined, 'Bearer test-open', 'Bearer test-google']);
@@ -1961,10 +1966,9 @@ test('Decisions shadow output is isolated and an uncertain pair is not marked du
   let probability = 0.6;
   const d = new (require('node:sqlite').DatabaseSync)(':memory:');
   d.exec(/const SCHEMA = `([\s\S]*?)`;/.exec(fs.readFileSync(path.join(__dirname, '../lib/db.ts'), 'utf8'))[1]);
-  const comparison = load('lib/compare-server.ts', { './db': { db: () => d }, './settings': {}, './providers': {}, './claude-cli': {} }, {
-    AbortSignal, process: { env: { OPENAI_API_KEY: 'mock' } }, fetch: async () => ({ ok: true,
-      json: async () => ({ answers: [{ probability }], usage: { input_tokens: 100 } }) }),
-  });
+  const decisionsApi = load('lib/openai-decisions.ts', { './settings': { openaiKey: () => 'mock' } }, { AbortSignal, fetch: async () => ({ ok: true,
+    json: async () => ({ answers: [{ type: 'predicate', name: 'duplicate', probability }], usage: { input_tokens: 100 } }) }) });
+  const comparison = load('lib/compare-server.ts', { './db': { db: () => d }, './settings': {}, './providers': {}, './claude-cli': {}, './openai-decisions': decisionsApi }, { AbortSignal });
   assert.equal((await comparison.trial('sid', 'gpt-6-luna', 'a', 'b')).duplicate, false);
   probability = 0.98;
   assert.equal((await comparison.trial('', 'gpt-6-luna', 'a', 'a', undefined, true)).duplicate, true);
@@ -2072,4 +2076,137 @@ test('foreign models lose only unusable claims, Claude keeps the usual tolerance
   assert.equal((await run('codex', 1)).analysis.claims.length, 3);
   await assert.rejects(run('codex', 3), /ungültige Verweise/);
   assert.equal((await run('claude-haiku-5-5', 3)).analysis.claims.length, 6);
+});
+
+// ---------------------------------------------------------------- Decisions API im Ablauf
+
+const criticalResult = { verdict: 'false', confidence: .9, finding: 'Nein', reasoning: 'Beleg', sources: [{ title: 'Quelle', url: 'https://quelle.test/', snippet: 'Eine Belegstelle' }] };
+const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setTimeout(resolve, 1)); };
+
+test('Zweitmeinung prüft genau einmal gründlicher nach und behält das Ergebnis bis dahin', async () => {
+  const runs = [], visible = [];
+  let ctx;
+  ctx = pipeline({
+    decisions: { doubtful: async () => true },
+    claude: { checkClaim: async (s, id, _fast, _signal, extras) => {
+      runs.push(!!extras.careful);
+      visible.push(ctx.snap.claims[0].finding);
+      return { result: { ...criticalResult, verdict: extras.careful ? 'partly' : 'false' }, cost: [] };
+    } },
+  });
+  ctx.api.enqueueCheck('s', 'c');
+  await settle();
+  assert.deepEqual(runs, [false, true]);
+  assert.equal(visible[1], 'Nein');
+  assert.equal(ctx.snap.claims[0].verdict, 'partly');
+});
+
+test('Prüfung allein mit Auszügen läuft zur Kontrolle ein zweites Mal', async () => {
+  const controls = [];
+  const ctx = pipeline({
+    decisions: { needsControl: () => true, recordControl: (_sid, id, before, after) => controls.push([id, before, after]) },
+    claude: { checkClaim: async (_s, _id, _fast, _signal, extras) => ({ result: { ...criticalResult, verdict: extras.careful ? 'partly' : 'false' }, cost: [], excerptsOnly: !extras.careful }) },
+  });
+  ctx.api.enqueueCheck('s', 'c');
+  await settle();
+  assert.deepEqual(controls, [['c', 'false', 'partly']]);
+});
+
+test('Aussagen zum selben Sachverhalt teilen eine Recherche, geprüfte Partner geben ihre Quellen mit', async () => {
+  const batches = [], linked = [];
+  const partners = { a: ['b'], b: ['a'], d: ['a'] };
+  const ctx = pipeline({
+    decide: { partnersOf: (_sid, id) => partners[id] ?? [] },
+    claude: {
+      checkClaims: async (_s, ids) => { batches.push([...ids]); return { results: new Map(ids.map(id => [id, criticalResult])), cost: [] }; },
+      checkClaim: async (_s, id, _fast, _signal, extras) => { linked.push([id, [...extras.linkedIds]]); return { result: criticalResult, cost: [] }; },
+    },
+  });
+  const base = ctx.snap.claims[0];
+  ctx.snap.session.status = 'running';
+  ctx.snap.claims = ['a', 'b'].map((id, i) => ({ ...base, id, aspectId: 'x' + i, researchGroup: 'G' + i }));
+  ctx.snap.session.throttle = 'on';
+  ctx.api.undoThrottle('s');
+  await settle();
+  assert.deepEqual(batches.map(b => b.sort()), [['a', 'b']]);
+  ctx.snap.claims.push({ ...base, id: 'd', aspectId: 'x0', verdict: 'unchecked' });
+  ctx.api.enqueueCheck('s', 'd');
+  await settle();
+  assert.deepEqual(linked, [['d', ['a']]]);
+});
+
+test('eine präzisierte Aussage verliert ihren Wert der Prüfauswahl', async () => {
+  const s = { claims: [{ id: 'c', text: 'alt', quote: 'q', checkworthiness: .8, checkScore: .2 }] };
+  const next = tree.applyOp(s, { type: 'update_claim', claimId: 'c', text: 'neu', quote: 'q', checkworthiness: .9 });
+  assert.equal(next.claims[0].checkScore, undefined);
+});
+
+test('genügende Auszüge werden zuerst ohne Webwerkzeuge geprüft, sonst regulär im Web', async () => {
+  const calls = [];
+  const text = 'Im Jahr 2025 wurden laut Tabelle genau 633 Fälle gezählt.';
+  const answer = (verdictName, snippet) => ({ verdict: verdictName, confidence: .9, finding: 'Es waren 633.', reasoning: 'Die Tabelle nennt die Zahl.', sources: [{ title: 'Tabelle', url: 'https://quelle.test/tabelle', snippet }] });
+  let insufficient = false;
+  const api = claude(undefined, undefined, { settings: { useSubscription: true }, cli: async opts => {
+    calls.push(opts.tools.length);
+    const web = opts.tools.length > 0;
+    return { structured: !web && insufficient ? answer('unsupported', text) : answer('true', text), cost: [], toolUses: web ? ['WebSearch'] : [],
+      sourceUrls: web ? ['https://quelle.test/tabelle'] : [], sourceTexts: new Map(web ? [['https://quelle.test/tabelle', text]] : []) };
+  } });
+  const s = snapshot();
+  s.session.id = 'abdeckung';
+  s.claims = ['a', 'b', 'd'].map((id, i) => ({ ...s.claims[0], id, start: i * 10, aspectId: 'x', researchGroup: 'g', sources: [], checkedAt: null }));
+  const asked = [];
+  const covered = async cases => { asked.push(cases[0].excerpts.length); return true; };
+  await api.checkClaim(s, 'a', false, undefined, { covered });
+  assert.deepEqual([calls, asked], [[2], []], 'ohne Auszüge wird nicht gefragt');
+  assert.equal((await api.checkClaim(s, 'b', false, undefined, { covered })).excerptsOnly, true);
+  assert.deepEqual(calls, [2, 0]);
+  insufficient = true;
+  const result = await api.checkClaim(s, 'd', false, undefined, { covered });
+  assert.deepEqual(calls, [2, 0, 0, 2]);
+  assert.equal(result.excerptsOnly, false);
+});
+
+test('der Abbruchgrund schema_enforcement_failed ergibt eine klare Meldung', async () => {
+  const api = claude(async () => response([verdict], 1, 'schema_enforcement_failed'));
+  await assert.rejects(api.checkClaim(snapshot(), 'c'), e => !/undefined|Kein Prüfergebnis/.test(e.message) && e.cost.length === 1);
+});
+
+test('nur Haiku bekommt einen erzwungenen Werkzeugaufruf', async () => {
+  for (const [model, type] of [['claude-haiku-5-5', 'tool'], ['claude-sonnet-5-5', 'auto']]) {
+    let choice;
+    const api = claude(async req => { choice = req.tool_choice.type; return response([analysisCall({ ...emptyAnalysis, claim_updates: [], conversation_contexts: [], segment_kinds: [], episode_summary: null, episode_title: null })]); }, undefined,
+      { settings: { useSubscription: false, routing: { version: 1, routes: { Gliederung: { model, via: 'API', effort: 'auto' } } } } });
+    await api.analyzeChunk(snapshot(), [], [], true).catch(() => {});
+    assert.equal(choice, type);
+  }
+});
+
+test('übersprungene Einordnung übernimmt den Stand und wird nach dem Ende einmal neu geschrieben', async () => {
+  let now = 1_000_000, written = 0;
+  const timers = [], asked = [];
+  const draft = { thesis: 'Neu', points: [], kind: 'thesis', who: '', thesis_note: '', support: 'strong', support_note: '', key_claims: [] };
+  const { api, snap } = pipeline({
+    decisions: { needsAssessment: async (_sid, previous) => { asked.push(previous.thesis); return false; } },
+    claude: { assessTopic: async () => { written++; return { draft, cost: [] }; } },
+    globals: { Date: class extends Date { static now() { return now; } }, setTimeout: fn => { timers.push(fn); return fn; }, clearTimeout() {} } });
+  snap.session.status = 'running';
+  snap.aspects = [{ id: 'a', title: 'Thema', topicId: 't' }];
+  Object.assign(snap.claims[0], { aspectId: 'a', researchGroup: 'Strang', verdict: 'true' });
+  snap.claims.push({ ...snap.claims[0], id: 'd', start: 5 });
+  snap.assessments = [{ ownerId: 'a', researchGroup: 'Strang', thesis: 'Alt', points: [], kind: 'thesis', who: '', thesisNote: '', support: 'strong', supportNote: '', keyClaimIds: [], basis: { c: 'true' }, through: 0, at: '2026-01-01' }];
+  const tick = async () => { now += 200_000; for (const fn of timers.splice(0)) fn(); for (let i = 0; i < 8; i++) await flush(); };
+  api.scheduleAssessments('s');
+  await tick();
+  assert.deepEqual([asked, written], [['Alt'], 0]);
+  assert.equal(snap.assessments[0].carried, true);
+  assert.deepEqual(Object.keys(snap.assessments[0].basis), ['c', 'd']);
+  await tick();
+  assert.equal(written, 0, 'solange der Strang läuft, bleibt es dabei');
+  snap.session.status = 'done';
+  api.scheduleAssessments('s');
+  await tick();
+  assert.equal(written, 1);
+  assert.equal(snap.assessments[0].thesis, 'Neu');
+  assert.ok(!snap.assessments[0].carried);
 });

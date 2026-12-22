@@ -94,7 +94,7 @@ export function applyOp(s: Snapshot, op: Op): Snapshot {
     case "move_aspect":
       return { ...s, aspects: s.aspects.map((a) => (a.id === op.aspectId ? { ...a, topicId: op.topicId } : a)) };
     case "update_claim":
-      return { ...s, claims: s.claims.map((c) => (c.id === op.claimId ? { ...c, text: op.text, quote: op.quote, checkworthiness: op.checkworthiness } : c)) };
+      return { ...s, claims: s.claims.map((c) => (c.id === op.claimId ? { ...c, text: op.text, quote: op.quote, checkworthiness: op.checkworthiness, checkScore: undefined } : c)) };
     case "claim_note":
       return { ...s, claims: s.claims.map((c) => (c.id === op.claimId ? { ...c, userNote: op.note || undefined } : c)) };
     case "set_check":

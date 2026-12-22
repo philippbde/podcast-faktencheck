@@ -425,6 +425,7 @@ export function opEvents(d: DatabaseSync, sid: string, op: Op) {
     }
     case "topic_assessment": {
       const a = op.assessment;
+      if (a.carried) return; // keine neue Fassung
       const cur = d.prepare("SELECT data FROM topic_assessments WHERE session_id = ? AND owner_id = ? AND research_group = ?").get(sid, a.ownerId, a.researchGroup ?? "") as Row | undefined;
       const short = (x: Record<string, unknown> | null) => x && { thesis: clip(x.thesis, 400), support: x.support ?? null, points: Array.isArray(x.points) ? x.points.length : 0, keyClaimIds: x.keyClaimIds ?? [] };
       let before: Record<string, unknown> | null = null;

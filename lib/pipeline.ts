@@ -9,12 +9,14 @@ import { DEEPGRAM_USD_PER_MIN, transcribeFile, transcribeUrl, type RawSegment } 
 import { liveRun, saveLiveBatch, type LiveBatch } from "./live-ingest";
 import { downloadEpisode, episodeFile } from "./episodefile";
 import { stricter } from "./checklevels";
+import { covered, doubtful, drawSample, needsAssessment, needsControl, recordControl, selectClaims, worthOf, type Selection } from "./decision-tasks";
+import { partnersOf } from "./decide";
 import { clearPause, pauseActive, stagePause } from "./pause";
 import { PAUSED, pauseText } from "./subscription-limit";
 import { claudeReady, getSettings } from "./settings";
 import type { Stage } from "./model-router";
 import { assessedMembers, assessmentOf, assessmentStale, centralClaim, conversationTopic, isOpenClaim, subjectKey, tickerAt, sameSubject, subjectOf, subjectTopicId, claimsOfTopic, newId, researchGroupKey, speakerRun, resolveSpeaker, restructure, type Restructure } from "./tree";
-import type { Claim, ConversationSubject, Op, Segment, Session, Snapshot } from "./types";
+import type { Claim, ConversationSubject, Op, Segment, Session, Snapshot, TopicAssessment } from "./types";
 
 /**
  * Pro Session ein Runner im Serverprozess. Er nimmt Transkript-Abschnitte entgegen,
@@ -189,10 +191,11 @@ function maybeThrottle(sid: string) {
   emit(sid, { type: "session_meta", patch: { throttle: "on" } });
   // Wartende automatische Checks, die jetzt unter der Schwelle liegen, zurück auf „ungeprüft“
   const { threshold } = effectiveCheck({ throttle: "on" });
+  const worth = worthOf();
   const keep: typeof q.waiting = [];
   for (const job of q.waiting) {
     const c = job.sid === sid && job.auto ? s.claims.find((x) => x.id === job.claimId) : undefined;
-    if (c && c.checkworthiness < threshold && !prevChecks.has(c.id)) {
+    if (c && worth(c) < threshold && !prevChecks.has(c.id)) {
       emit(sid, { type: "set_check", claimId: c.id, verdict: "unchecked", confidence: null, reasoning: "", finding: "", sources: [], checkedAt: null });
     } else keep.push(job);
   }
@@ -410,7 +413,10 @@ async function reviewNow(r: Runner, due: number): Promise<boolean> {
     const { review: found, cost } = await reviewOutline(s, segs, signal);
     const callId = addClaudeCost(sid, "Kontrollgang", cost, { startedAt: t0, refs: spanOf(segs) });
     signal.throwIfAborted();
-    withCause({ stage: "Kontrollgang", callId }, () => applyReview(sid, found, segs));
+    const selection = await selectClaims(sid, getSnapshot(sid) ?? s, found.claims, effectiveCheck(s.session).threshold);
+    signal.throwIfAborted();
+    withCause({ stage: "Kontrollgang", callId }, () => applyReview(sid, found, segs, {}, selection));
+    sampleLater(sid, selection);
     meta(sid, { reviewedUntil: segs[segs.length - 1].end });
     r.reviewRetryAt = undefined;
     refreshOverview(sid, false);
@@ -428,7 +434,7 @@ async function reviewNow(r: Runner, due: number): Promise<boolean> {
   }
 }
 
-function applyReview(sid: string, found: Review, segs: Segment[], keep: OutlineScope = {}) {
+function applyReview(sid: string, found: Review, segs: Segment[], keep: OutlineScope = {}, selection?: Selection<Analysis["claims"][number]>) {
   const before = getSnapshot(sid)!;
   // Neues läuft denselben Weg wie in der Live-Gliederung (samt automatischer Prüfung).
   const aspectRefs = applyAnalysis(sid, {
@@ -436,7 +442,7 @@ function applyReview(sid: string, found: Review, segs: Segment[], keep: OutlineS
     summaries: found.summaries, move_aspects: found.move_aspects, merge_topics: found.merge_topics,
     claim_updates: [], conversation_contexts: [], segment_kinds: [], speaker_names: [], speaker_matches: [],
     episode_summary: null, episode_title: null,
-  }, segs, true);
+  }, segs, true, selection);
   const aspect = (x: string) => aspectRefs.get(x) ?? x;
   commitStructure(sid, {
     moves: found.move_claims.map((m) => ({ claimId: m.claim, aspectId: aspect(m.aspect), researchGroup: m.research_group })),
@@ -467,8 +473,9 @@ function commitStructure(sid: string, plan: Restructure, before?: Snapshot) {
   }
   // Was jetzt als wesentlich gilt, wird nachgeprüft.
   const { threshold } = effectiveCheck(current.session);
+  const worth = worthOf();
   for (const c of next.claims) {
-    if (!was.get(c.id) || c.aside || !isOpenClaim(c) || c.checkworthiness < threshold) continue;
+    if (!was.get(c.id) || c.aside || !isOpenClaim(c) || worth(c) < threshold) continue;
     queueCheck(sid, c.id, { auto: true });
     const job = q.waiting.find((x) => x.sid === sid && x.claimId === c.id);
     if (job) job.until = undefined;
@@ -642,11 +649,31 @@ async function analyze(sid: string, segs: Segment[], final: boolean, signal: Abo
     summaries: res.analysis.summaries.filter(item => !s.topics.some(t => t.id === item.id) && !s.aspects.some(a => a.id === item.id)),
     renames: [], merge_topics: [], move_aspects: [], speaker_names: [], speaker_matches: [], segment_kinds: [],
     conversation_contexts: res.analysis.conversation_contexts.map(item => ({ ...item, current: false })) } : res.analysis;
-  applyAnalysis(sid, analysis, segs, refine);
+  const selection = await selectClaims(sid, getSnapshot(sid) ?? s, analysis.claims, effectiveCheck(s.session).threshold);
+  signal.throwIfAborted();
+  applyAnalysis(sid, analysis, segs, refine, selection);
+  sampleLater(sid, selection);
   if (!refine) {
     const notes = discoveryNotes(getSnapshot(sid)!, final);
     if (notes && claudeReady(undefined, "Recherche", s.session.aiProfile)) startResearch(sid, notes, true);
   }
+}
+
+/** Stichprobe der Prüfauswahl: gelegentlich eine Aussage prüfen, die keine der Auswahlen genommen hätte. */
+function sampleLater(sid: string, selection?: Selection<Analysis["claims"][number]>) {
+  if (!selection) return;
+  const ids = new Set(selection.ids.values());
+  void selection.done.then(scores => {
+    const s = getSnapshot(sid);
+    if (!s || s.session.status !== "running" || s.session.throttle === "on") return;
+    const { threshold } = effectiveCheck(s.session);
+    if (threshold > 1) return;
+    const id = drawSample(sid, s.claims.filter(c => ids.has(c.id) && isOpenClaim(c) && !c.aside && !busyClaim(c.id) &&
+      c.checkworthiness < threshold && (scores.get(c.id) ?? 0) < threshold));
+    if (!id) return;
+    queueCheck(sid, id, { auto: true });
+    drain();
+  }).catch(e => console.warn("[decisions] Stichprobe übersprungen", e));
 }
 
 /** Bereits analysiertes Transkript ergänzen; vorhandene Checks und die Aufnahme bleiben erhalten. */
@@ -674,7 +701,7 @@ export function refineSession(sid: string) {
 }
 
 /** Übersetzt Claudes Antwort in Baum-Operationen. Unbekannte IDs werden still ignoriert. */
-function applyAnalysis(sid: string, an: Analysis, segs: Segment[], refine = false): Map<string, string> {
+function applyAnalysis(sid: string, an: Analysis, segs: Segment[], refine = false, selection?: Selection<Analysis["claims"][number]>): Map<string, string> {
   const s = getSnapshot(sid)!;
   const topicIds = new Set(s.topics.map((t) => t.id));
   const aspectIds = new Set(s.aspects.map((a) => a.id));
@@ -705,6 +732,7 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[], refine = fals
   }
 
   const threshold = effectiveCheck(s.session).threshold;
+  const worth = worthOf();
   // Bei erneut verarbeiteten Fenstern dieselbe Aussage am selben Absatz nur einmal prüfen.
   const claimKey = (segmentId: string, text: string) => JSON.stringify([segmentId, text.trim().replace(/\s+/g, " ")]);
   const existing = new Map(s.claims.filter(c => c.segmentId).map(c => [claimKey(c.segmentId!, c.text), c.id]));
@@ -727,9 +755,11 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[], refine = fals
       continue;
     }
     const checkable = c.type !== "opinion" && c.type !== "forecast";
-    const auto = checkable && !c.aside && c.checkworthiness >= threshold;
+    const id = selection?.ids.get(c) ?? newId("c");
+    const checkScore = selection?.scores.get(id);
+    const auto = checkable && !c.aside && worth({ checkworthiness: c.checkworthiness, checkScore }) >= threshold;
     const claim: Claim = {
-      id: newId("c"),
+      id,
       aspectId,
       researchGroup: c.research_group?.trim().slice(0, 120) || undefined,
       text: c.text,
@@ -741,6 +771,7 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[], refine = fals
       segmentId: seg.id,
       type: c.type,
       checkworthiness: Math.max(0, Math.min(1, c.checkworthiness)),
+      checkScore,
       aside: c.aside || undefined,
       verdict: auto ? "pending" : checkable ? "unchecked" : "not_checkable",
       confidence: null,
@@ -1143,7 +1174,7 @@ export function stopLive(sid: string) {
 
 interface CheckQueue {
   /** auto = von der Prüfstufe ausgelöst (nicht per Klick) */
-  waiting: { sid: string; claimId: string; auto?: boolean; group?: string; until?: number; heardAt?: number; through?: number; /** Abo-Limit: nicht vor diesem Zeitpunkt starten */ notBefore?: number }[];
+  waiting: { sid: string; claimId: string; auto?: boolean; group?: string; until?: number; heardAt?: number; through?: number; /** Abo-Limit: nicht vor diesem Zeitpunkt starten */ notBefore?: number; /** Nachprüfung mit mittlerem Aufwand */ careful?: boolean; /** Kontrollprüfung: bisheriges Urteil */ control?: Claim["verdict"] }[];
   running: number;
   active: Set<string>;
 }
@@ -1168,6 +1199,8 @@ interface CheckOptions {
   auto?: boolean;
   batch?: string;
   through?: number;
+  careful?: boolean;
+  control?: Claim["verdict"];
 }
 
 export function enqueueCheck(sid: string, claimId: string, options: Pick<CheckOptions, "markPending" | "through"> = {}) {
@@ -1205,7 +1238,7 @@ export function enqueueTopic(sid: string, topicId: string, requested: Set<string
   return count;
 }
 
-function queueCheck(sid: string, claimId: string, { markPending = true, auto = false, batch, through }: CheckOptions) {
+function queueCheck(sid: string, claimId: string, { markPending = true, auto = false, batch, through, careful, control }: CheckOptions) {
   if (busyClaim(claimId)) return;
   const s = getSnapshot(sid);
   const c = s?.claims.find(x => x.id === claimId);
@@ -1220,9 +1253,15 @@ function queueCheck(sid: string, claimId: string, { markPending = true, auto = f
       ? { type: "set_check", claimId, verdict: "pending", confidence: c.confidence, reasoning: c.reasoning.split("\n\n⚠ Die erneute Prüfung")[0], finding: c.finding, sources: c.sources, checkedAt: c.checkedAt }
       : { type: "set_check", claimId, verdict: "pending", confidence: null, reasoning: "", finding: "", sources: [], checkedAt: null });
   }
-  const group = batch ?? (auto && c.researchGroup ? researchGroupKey(c) : undefined);
+  let group = batch ?? (auto && c.researchGroup ? researchGroupKey(c) : undefined);
+  if (auto) {
+    // Gemeinsam prüfen: Wartet eine Aussage zum selben Sachverhalt, teilen sich beide eine Recherche.
+    const partners = partnersOf(sid, claimId);
+    const partner = q.waiting.find(job => job.sid === sid && job.auto && partners.includes(job.claimId));
+    if (partner) group = partner.group ??= `gemeinsam:${partner.claimId}`;
+  }
   const collecting = group && auto && runners.has(sid);
-  q.waiting.push({ sid, claimId, auto, group, through, heardAt: auto && s.session.mode === "follow" ? c.start : undefined, until: collecting ? c.start + 45 : undefined });
+  q.waiting.push({ sid, claimId, auto, group, through, careful, control, heardAt: auto && s.session.mode === "follow" ? c.start : undefined, until: collecting ? c.start + 45 : undefined });
 }
 
 export function noteClaim(sid: string, claimId: string, note: string) {
@@ -1357,9 +1396,11 @@ async function runCheck(sid: string, jobs: CheckQueue["waiting"], signal: AbortS
   } : snapshot;
   const t0 = Date.now();
   const fast = effectiveCheck(s.session).forceFast;
+  const linkedIds = ids.flatMap(id => partnersOf(sid, id)).filter(id => !ids.includes(id));
+  const extras = { careful: jobs.some(job => job.careful), linkedIds, covered: (cases: Parameters<typeof covered>[1]) => covered(sid, cases) };
   try {
-    const { results, cost } = ids.length > 1 ? await checkClaims(s, ids, fast, signal)
-      : await checkClaim(s, ids[0], fast, signal).then(({ result, cost }) => ({ results: new Map([[ids[0], result]]), cost }));
+    const { results, cost, excerptsOnly } = ids.length > 1 ? await checkClaims(s, ids, fast, signal, extras)
+      : await checkClaim(s, ids[0], fast, signal, extras).then(({ result, ...rest }) => ({ results: new Map([[ids[0], result]]), ...rest }));
     addClaudeCost(sid, "Faktencheck", cost, { startedAt: t0, refs: checkRefs(s, ids) });
     if (signal.aborted) return;
     for (const claimId of ids) {
@@ -1378,6 +1419,13 @@ async function runCheck(sid: string, jobs: CheckQueue["waiting"], signal: AbortS
       }
       prevChecks.delete(claimId);
       emit(sid, { type: "set_check", claimId, ...result, checkedAt: new Date().toISOString() });
+      const job = jobs.find(x => x.claimId === claimId)!;
+      if (job.control) recordControl(sid, claimId, job.control, result.verdict);
+      if (job.careful) continue;
+      const again = Number.isFinite(through) ? { through, careful: true } : { careful: true };
+      if (excerptsOnly && !fast && needsControl()) void recheckLater(sid, claimId, { ...again, control: result.verdict });
+      else void doubtful(sid, { ...original, ...result }, !fast).then(doubt => { if (doubt) void recheckLater(sid, claimId, again); })
+        .catch(e => console.warn("[decisions] Zweitmeinung übersprungen", e));
     }
   } catch (e) {
     addClaudeCost(sid, "Faktencheck", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e, refs: checkRefs(s, ids) });
@@ -1392,6 +1440,14 @@ async function runCheck(sid: string, jobs: CheckQueue["waiting"], signal: AbortS
     console.error("[check]", ids, e);
     for (const id of ids) restoreCheck(sid, id, msg);
   }
+}
+
+/** Reiht eine Nachprüfung ein, sobald der laufende Auftrag die Aussage freigegeben hat. Das Ergebnis bleibt bis dahin sichtbar. */
+async function recheckLater(sid: string, claimId: string, options: CheckOptions) {
+  await new Promise(resolve => setTimeout(resolve, 0));
+  if (!getSnapshot(sid)) return;
+  queueCheck(sid, claimId, options);
+  drain();
 }
 
 function restoreCheck(sid: string, claimId: string, msg: string) {
@@ -1467,8 +1523,9 @@ function backlogFor(sid: string, threshold: number): number {
   const s = getSnapshot(sid);
   if (!s) return 0;
   let n = 0;
+  const worth = worthOf();
   for (const c of s.claims) {
-    if (c.verdict !== "unchecked" || c.aside || c.checkworthiness < threshold) continue;
+    if (c.verdict !== "unchecked" || c.aside || worth(c) < threshold) continue;
     if (c.type === "opinion" || c.type === "forecast") continue;
     if (busyClaim(c.id)) continue;
     queueCheck(sid, c.id, { auto: true });
@@ -1693,8 +1750,10 @@ async function assessNext(sid: string) {
   let wait = Infinity;
   const due = assessableTopics(s).filter(({ subject, members }) => {
     const previous = assessmentOf(s, subject);
+    // Wurde zuletzt nur der Stand übernommen, folgt nach dem Ende des Gesprächsstrangs eine vollständige Fassung.
+    const catchUp = !!previous?.carried && !(live && current && sameSubject(current, subject));
     // Die erste These wartet nicht auf laufende Prüfungen, sonst bliebe das laufende Thema lange ohne.
-    if ((previous && members.some(c => c.verdict === "pending")) || !assessmentStale(previous, members)) return false;
+    if ((previous && members.some(c => c.verdict === "pending")) || !(catchUp || assessmentStale(previous, members))) return false;
     const key = subjectKey(subject);
     if (st.failedBasis?.get(key) === assessmentInput(members)) return false;
     if (s.session.throttle === "on" && live && previous && current && sameSubject(current, subject)) return false;
@@ -1709,12 +1768,33 @@ async function assessNext(sid: string) {
   }
   // Das laufende Thema zuerst, sonst das älteste.
   const next = due.find(({ subject }) => current && sameSubject(current, subject)) ?? due[0];
+  const previous = assessmentOf(s, next.subject);
   try {
+    if (previous && live && current && sameSubject(current, next.subject) && !await assessmentChanged(sid, previous, next.members)) {
+      scheduleAssessments(sid, 2_000);
+      return;
+    }
     await assessSubject(sid, next.subject);
   } catch (e) {
     console.error("[pipeline] Einordnung fehlgeschlagen", e);
   }
   scheduleAssessments(sid, 2_000);
+}
+
+/** Einordnung bei Bedarf: Ändert sich nichts Wesentliches, gilt die vorhandene Fassung für den neuen Stand. */
+async function assessmentChanged(sid: string, previous: TopicAssessment, members: Claim[]) {
+  const st = assessStateOf(sid);
+  const key = st.running = subjectKey(previous);
+  try {
+    if (await needsAssessment(sid, previous, members)) return true;
+  } finally {
+    st.running = undefined;
+  }
+  if (!getSnapshot(sid)) return false;
+  st.last.set(key, Date.now());
+  emit(sid, { type: "topic_assessment", assessment: { ...previous, carried: true,
+    basis: Object.fromEntries(members.map(c => [c.id, c.verdict])), through: Math.max(...members.map(c => c.start)) } });
+  return false;
 }
 
 function assessmentInput(members: Claim[]) {
@@ -1771,11 +1851,6 @@ export async function assessSubject(sid: string, subject: ConversationSubject, h
   } finally {
     st.running = undefined;
   }
-}
-
-/** Für die Anzeige: welches Thema gerade eingeordnet wird. */
-export function assessingSubject(sid: string) {
-  return assessing.get(sid)?.running;
 }
 
 // ---------------------------------------------------------------- Rechercheauftrag

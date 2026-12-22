@@ -1,0 +1,178 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const ts = require('../scripts/typescript.cjs');
+
+/** Echte Module samt SQLite in einem eigenen Ordner; nur das Netz ist ersetzt. */
+function world(t, config = {}, reply = () => 0.5) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'decision-tasks-'));
+  const modules = { './bus': { publish() {}, publishResync() {} }, './seed': { DEMO_ID: 'demo', seedDemo() {} } };
+  const global = {}, requests = [];
+  const net = { fail: false };
+  const fetch = async (url, options) => {
+    const body = JSON.parse(options.body);
+    requests.push({ url, body });
+    if (net.fail) return { ok: false, status: 429 };
+    return { ok: true, json: async () => ({ usage: { input_tokens: net.tokens ?? 1000 },
+      answers: body.questions.map(q => ({ type: 'predicate', name: q.name, probability: reply(q.name, body) })) }) };
+  };
+  function load(name) {
+    if (modules[name]) return modules[name];
+    const exports = modules[name] = {};
+    const file = path.join(__dirname, '../lib', name.replace(/^(\.|@\/lib)\//, '') + '.ts');
+    new Function('exports', 'require', 'process', 'fetch', 'globalThis', 'console', ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+    }).outputText)(exports, id => /^\.\/|^@\/lib\//.test(id) ? load(id) : require(id), { cwd: () => dir, env: {} }, fetch, global, { ...console, warn() {} });
+    return exports;
+  }
+  load('./settings').saveSettings({ openaiKey: 'test', decisions: { ...load('./decisions').defaults, ...config } });
+  const db = load('./db');
+  db.createSession({ id: 's', title: 'Geheimer Titel', source: 'episode', sourceUrl: null, audioUrl: null, summary: '', status: 'running', createdAt: '2026-12-01', mode: 'complete', progress: '', costUsd: 0, analyzedUntil: 0, contextNotes: '' });
+  t.after(() => { db.db().close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const rows = task => db.db().prepare('SELECT * FROM decisions WHERE task = ? ORDER BY id').all(task);
+  return { dir, load, db, requests, net, rows, tasks: load('./decision-tasks') };
+}
+const claim = (text, extra = {}) => ({ text, quote: text, type: 'statistic', checkworthiness: 0.7, aside: false, ...extra });
+const stored = (id, extra = {}) => ({ ...claim('Aussage ' + id), id, aspectId: 'a', start: 0, verdict: 'false', finding: 'Nein', sources: [{ title: 'T', url: 'u', snippet: 'Stelle' }], ...extra });
+
+test('ausgeschaltete Aufgaben fragen nichts an', async t => {
+  const w = world(t);
+  assert.equal(await w.tasks.selectClaims('s', w.db.getSnapshot('s'), [claim('Eins')], 0.75), undefined);
+  assert.equal(await w.tasks.doubtful('s', stored('c'), true), false);
+  assert.equal(await w.tasks.covered('s', [{ id: 'c', text: 'x', excerpts: [] }]), false);
+  assert.equal(await w.tasks.needsAssessment('s', { basis: {} }, []), true);
+  assert.equal(w.tasks.drawSample('s', [{ id: 'c', start: 1799 }]), undefined);
+  assert.equal(w.requests.length, 0);
+});
+
+test('Beobachten fragt gebündelt, protokolliert und ändert nichts', async t => {
+  const w = world(t, { selection: 'observe', together: 'observe' }, name => name.startsWith('gemeinsam') ? 0.95 : 0.6);
+  const claims = [claim('Die Miete stieg 2024 in Berlin um zehn Prozent.'), claim('Die Miete in Berlin stieg 2024 stark.'), claim('Meinung', { type: 'opinion' }), claim('Nebenbei', { aside: true }), claim('die miete stieg 2024 in Berlin um zehn Prozent')];
+  const selection = await w.tasks.selectClaims('s', w.db.getSnapshot('s'), claims, 0.75);
+  assert.equal(selection.scores.size, 0);
+  assert.equal(selection.ids.size, claims.length);
+  await selection.done;
+  assert.equal(w.requests.length, 1);
+  const { body } = w.requests[0];
+  assert.deepEqual(body.questions.map(q => q.name), ['risiko_1', 'kern_1', 'risiko_2', 'kern_2', 'gemeinsam_2_1']);
+  assert.deepEqual(body.prompt_cache_options, { mode: 'explicit' });
+  assert.ok(!JSON.stringify(body).includes('Geheimer Titel'));
+  assert.equal(w.rows('selection').length, 2);
+  assert.equal(w.rows('together')[0].claim_id, selection.ids.get(claims[1]));
+  assert.deepEqual(w.load('./decide').partnersOf('s', selection.ids.get(claims[1])), [], 'Beobachten verbindet nichts');
+  const call = w.db.db().prepare("SELECT * FROM ai_calls WHERE stage = 'Decisions'").get();
+  assert.equal(call.detail, 'selection+together');
+  assert.ok(Math.abs(call.paid_usd - 0.0001) < 1e-9);
+  assert.ok(Math.abs(w.db.getSnapshot('s').session.costUsd - 0.0001) < 1e-9);
+  assert.equal(w.load('./decide').decisionReport().tasks.selection.answers, 2);
+  w.db.deleteSession('s');
+  assert.equal(w.rows('selection').length, 0);
+});
+
+test('aktive Prüfauswahl gilt erst mit genügend Vergleichswerten', async t => {
+  const w = world(t, { selection: 'on' }, () => 0.9);
+  const fresh = claim('Neu');
+  assert.equal((await w.tasks.selectClaims('s', w.db.getSnapshot('s'), [fresh], 0.75)).scores.size, 0);
+  w.load('./decide').record('s', Array.from({ length: 100 }, (_, i) => ({ task: 'selection', probability: i / 100, mode: 'on', would: false, detail: { worth: i < 80 ? 0.5 : 0.8 } })));
+  const other = claim('Anders');
+  const { ids, scores } = await w.tasks.selectClaims('s', w.db.getSnapshot('s'), [other], 0.75);
+  const checkScore = scores.get(ids.get(other));
+  assert.ok(checkScore >= 0.75);
+  assert.equal(w.tasks.worthOf()({ checkworthiness: 0.1, checkScore }), checkScore);
+  w.load('./settings').saveSettings({ decisions: { ...w.load('./decisions').defaults, selection: 'observe' } });
+  assert.equal(w.tasks.worthOf()({ checkworthiness: 0.1, checkScore }), 0.1);
+});
+
+test('die Umrechnung lässt gleich viele Aussagen über beide Schwellen', t => {
+  const { calibrate } = world(t).load('./decisions');
+  const samples = Array.from({ length: 200 }, (_, i) => ({ raw: ((i * 37) % 200) / 250, worth: ((i * 53) % 100) / 100 }));
+  for (const limit of [0.75, 0.6]) {
+    assert.equal(samples.filter(s => calibrate(s.raw, samples) >= limit).length, samples.filter(s => s.worth >= limit).length);
+  }
+  assert.equal(calibrate(0.5, samples.slice(0, 49)), undefined);
+});
+
+test('nach drei Fehlern pausieren die Anfragen, am Tageslimit gehen keine mehr hinaus', async t => {
+  const w = world(t, { verdict: 'on' }, () => 0.1);
+  w.net.fail = true;
+  for (let i = 0; i < 5; i++) assert.equal(await w.tasks.doubtful('s', stored('c' + i), true), false);
+  assert.equal(w.requests.length, 3);
+  assert.equal(w.load('./decide').decisionReport().tasks.verdict.failed, 3);
+  const v = world(t, { verdict: 'on' }, () => 0.1);
+  v.net.tokens = 3e6; // 0,30 $
+  assert.equal(await v.tasks.doubtful('s', stored('a'), true), true);
+  assert.equal(await v.tasks.doubtful('s', stored('b'), true), false);
+  assert.equal(v.requests.length, 1);
+});
+
+test('Zweitmeinung fragt nur zu kritischen Urteilen und wirkt höchstens einmal je Aussage', async t => {
+  const w = world(t, { verdict: 'on' }, () => 0.1);
+  assert.equal(await w.tasks.doubtful('s', stored('c', { verdict: 'true' }), true), false);
+  assert.equal(await w.tasks.doubtful('s', stored('c'), false), false, 'nicht bei Kostenbremse');
+  assert.equal(w.requests.length, 0);
+  assert.equal(await w.tasks.doubtful('s', stored('c'), true), true);
+  assert.equal(await w.tasks.doubtful('s', stored('c'), true), false);
+  assert.equal(w.requests.length, 1);
+});
+
+test('Quellenabdeckung braucht Sicherheit für jede Aussage', async t => {
+  const w = world(t, { coverage: 'on' }, name => name === 'reicht_1' ? 0.95 : 0.7);
+  const one = { id: 'a', text: 'x', excerpts: [{ title: 'T', snippet: 'S' }] };
+  assert.equal(await w.tasks.covered('s', [one]), true);
+  assert.equal(await w.tasks.covered('s', [one, { ...one, id: 'b' }]), false);
+});
+
+test('Einordnung bei Bedarf übernimmt nur bei klarem Nein', async t => {
+  let p = 0.1;
+  const w = world(t, { assessment: 'on' }, () => p);
+  const previous = { ownerId: 'a', researchGroup: 'g', thesis: 'These', points: [], support: 'strong', supportNote: '', basis: { a: 'true' } };
+  assert.equal(await w.tasks.needsAssessment('s', previous, [stored('b')]), false);
+  p = 0.5;
+  assert.equal(await w.tasks.needsAssessment('s', previous, [stored('b')]), true);
+  assert.deepEqual(w.rows('assessment').map(r => r.would), [1, 0]);
+});
+
+test('die Stichprobe zieht höchstens eine Aussage je halbe Stunde', t => {
+  const w = world(t, { selection: 'observe' });
+  const skipped = Array.from({ length: 60 }, (_, i) => ({ id: 'c' + i, start: i * 60 + 59 }));
+  const drawn = [];
+  for (let i = 0; i < 5; i++) drawn.push(w.tasks.drawSample('s', skipped));
+  assert.equal(drawn.filter(Boolean).length, 2);
+});
+
+test('Antworten werden über den Namen zugeordnet, Verweigerungen fehlen', t => {
+  const { readAnswers, decisionSpend } = world(t).load('./openai-decisions');
+  const questions = ['a', 'b', 'c'].map(name => ({ type: 'predicate', name, instructions: '' }));
+  const answers = readAnswers([{ type: 'predicate', name: 'c', probability: 0.3 }, { type: 'refusal', name: 'b' }, { type: 'predicate', name: 'a', probability: 2 }], questions);
+  assert.deepEqual([...answers], [['c', { probability: 0.3 }]]);
+  assert.equal(readAnswers([{ type: 'predicate', probability: 0.4 }], questions).size, 0, 'ohne Namen zählt die Reihenfolge nur bei voller Zahl');
+  const spend = decisionSpend({ input_tokens: 3000, input_tokens_details: { cached_tokens: 1000, cache_write_tokens: 1000 } }, 5);
+  assert.ok(Math.abs(spend.tokensUsd - (0.0001 + 0.00001 + 0.000125)) < 1e-12);
+});
+
+test('fällt der Kontrolltest ab, geht die Aufgabe zurück auf Beobachten', async t => {
+  const w = world(t, { verdict: 'on', coverage: 'on' }, name => name === 'gestuetzt' ? 0.9 : 0.95);
+  const { QUESTIONS_VERSION } = w.load('./decision-questions');
+  const one = (task, name, want) => ({ task, threshold: 0.5, expected: { [name]: want }, request: { system: '', data: {}, questions: [{ type: 'predicate', name, instructions: '' }] } });
+  fs.mkdirSync(path.join(w.dir, 'data/messung'), { recursive: true });
+  fs.writeFileSync(path.join(w.dir, 'data/messung/kontrolle.json'), JSON.stringify({ version: QUESTIONS_VERSION, baseline: { verdict: 0.9, coverage: 0.9 },
+    cases: [one('verdict', 'gestuetzt', true), one('verdict', 'gestuetzt', false), one('coverage', 'reicht_1', true)] }));
+  const control = w.load('./decision-control');
+  await control.runControlIfDue();
+  const { decisions } = w.load('./settings').getSettings();
+  assert.deepEqual([decisions.verdict, decisions.coverage], ['observe', 'on']);
+  assert.deepEqual(control.controlState().lowered, ['verdict']);
+  await control.runControlIfDue();
+  assert.equal(w.requests.length, 3, 'erst nach einem Monat wieder');
+});
+
+test('Kennzahlen des Messlaufs', () => {
+  const { auc, bootstrap, thresholdFor } = require('../scripts/evaluate-decisions.cjs');
+  const rows = Array.from({ length: 40 }, (_, i) => ({ sid: 's' + (i % 4), problem: i % 5 === 0, good: i % 5 === 0 ? 1 : 0, bad: 0 }));
+  assert.equal(auc(rows, r => r.good), 1);
+  assert.equal(auc(rows, r => r.bad), 0.5);
+  assert.equal(bootstrap(rows, r => r.good, r => r.bad, 50), 1);
+  assert.equal(thresholdFor([{ ok: true, p: 0.8 }, { ok: true, p: 0.9 }]), 0.8);
+});
