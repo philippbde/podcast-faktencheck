@@ -66,7 +66,7 @@ export function saveSettings(patch: Partial<Settings>) {
 export function publicSettings() {
   const s = getSettings();
   const mask = (k: string) => (k ? `…${k.slice(-4)}` : null);
-  return { anthropic: mask(s.anthropicKey), deepgram: mask(s.deepgramKey), openai: mask(openaiKey(s)), selectionActive: !!openaiKey(s) && s.decisions?.selection === "on", autoCheckThreshold: s.autoCheckThreshold, checkQuality: s.checkQuality, useSubscription: s.useSubscription, useSubscriptionAux: s.useSubscriptionAux ?? s.useSubscription, subscriptionApiFallback: s.subscriptionApiFallback };
+  return { anthropic: mask(s.anthropicKey), deepgram: mask(s.deepgramKey), openai: mask(openaiKey(s)), autoCheckThreshold: s.autoCheckThreshold, checkQuality: s.checkQuality, useSubscription: s.useSubscription, useSubscriptionAux: s.useSubscriptionAux ?? s.useSubscription, subscriptionApiFallback: s.subscriptionApiFallback };
 }
 
 /** Kann die App Claude erreichen – über das Abo oder einen API-Key? */

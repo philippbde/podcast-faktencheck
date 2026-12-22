@@ -1,14 +1,10 @@
 /** Prüfstufen und Kostenbremse-Regel – gemeinsam für Server (pipeline) und Oberfläche. */
 export const CHECK_LEVELS = [
   { t: 1.01, label: "Manuell", hint: "nur auf deinen Auftrag", cost: "0 $", perHour: [0, 0] },
-  { t: 0.75, label: "Wichtiges", hint: "zentrale Aussagen", cost: "ca. 0,50 $/Std.", perHour: [0.4, 0.6] },
+  { t: 0.75, label: "Wichtiges", hint: "zentrale und zweifelhafte Aussagen", cost: "ca. 0,50 $/Std.", perHour: [0.4, 0.6] },
   { t: 0.6, label: "Erweitert", hint: "weitere relevante Aussagen", cost: "ca. 3–6 $/Std.", perHour: [3, 6] },
   { t: 0, label: "Alles Prüfbare", hint: "alle prüfbaren Aussagen außer denen unter „Weitere Aussagen“", cost: "ca. 10–15 $/Std.", perHour: [10, 15] },
 ] as const;
-
-/** Bei aktiver Prüfauswahl (Decisions) zählt neben der Wichtigkeit, wie zweifelhaft eine Aussage ist. */
-export const levelHint = (level: { t: number; hint: string }, selectionActive: boolean) =>
-  selectionActive && level.t === 0.75 ? "zentrale und zweifelhafte Aussagen" : level.hint;
 
 export const levelOf = (t: number) => CHECK_LEVELS.reduce((best, l) => (Math.abs(l.t - t) < Math.abs(best.t - t) ? l : best), CHECK_LEVELS[1]);
 

@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { CHECK_LEVELS, levelHint, levelOf, stricter } from "@/lib/checklevels";
+import { CHECK_LEVELS, levelOf, stricter } from "@/lib/checklevels";
 
 export { CHECK_LEVELS, levelOf };
 
@@ -43,10 +43,6 @@ export function useCheckThreshold() {
 export function CheckLevelPicker({ compact = false, onSaved, throttledSessionId }: { compact?: boolean; onSaved?: (msg: string) => void; throttledSessionId?: string }) {
   const t = useCheckThreshold();
   const [busy, setBusy] = useState(false);
-  const [selectionActive, setSelectionActive] = useState(false);
-  useEffect(() => {
-    fetch("/api/settings").then(r => r.ok ? r.json() : null).then(p => setSelectionActive(!!p?.selectionActive)).catch(() => {});
-  }, []);
   const cur = t === null ? null : levelOf(t);
   // Kostenbremse aktiv: gilt für diese Folge eine strengere Stufe als eingestellt
   const eff = t === null ? null : throttledSessionId ? levelOf(stricter(t)) : cur;
@@ -102,7 +98,7 @@ export function CheckLevelPicker({ compact = false, onSaved, throttledSessionId 
                 ? `Gilt gerade wegen der Kostenbremse (über 2 $). Eingestellt ist „${cur?.label}“. Klick hebt die Bremse für diese Folge auf.`
                 : configured
                   ? "So eingestellt, wird in dieser Folge aber wegen der Kostenbremse gerade nicht angewendet. Klick hebt die Bremse auf."
-                  : `${levelHint(l, selectionActive)} · API: ${l.cost}`
+                  : `${l.hint} · API: ${l.cost}`
             }
             className={
               compact
@@ -117,7 +113,7 @@ export function CheckLevelPicker({ compact = false, onSaved, throttledSessionId 
                 <span aria-hidden className={`size-4 shrink-0 rounded-full border ${on ? "border-accent bg-[radial-gradient(circle,#fff_0_3px,var(--accent)_3.5px)]" : "border-line-strong bg-surface"}`} />
                 <span className="min-w-0 flex-1">
                   <span className="block text-[13px] font-medium">{l.label}</span>
-                  <span className="block text-[12px] text-ink-2">{levelHint(l, selectionActive)}</span>
+                  <span className="block text-[12px] text-ink-2">{l.hint}</span>
                 </span>
                 <span className="shrink-0 text-[12px] text-ink-3 tabular-nums">API: {l.cost}</span>
               </>

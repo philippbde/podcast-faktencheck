@@ -9,7 +9,7 @@ Stand 22.12.2026, geplant auf Version `4fb847e`. Der Plantext unten ist unverän
 | 3 | Modellnamen an einer Stelle, alte Namen übersetzt, GPT-6 Luna statt GPT-4.1 mini, Sonnet 5.6 wählbar | Sonnet 5.6 ist Standard für Faktenchecks (siehe unten). Opus 5.6 ist nicht verglichen |
 | 4 | OpenAI-Key in den Einstellungen, Anschluss, Fragen, einfache Regel, Messskript | Nichts. Der Messlauf ist durch (siehe unten) |
 | 5 | Protokoll, Einbaustellen, Seite „Decisions“, Stichprobe | Nur „Einordnung bei Bedarf“ käme zum Beobachten infrage |
-| 6 | Alle fünf Schalter samt Kontrolltest, ab Werk „Aus“ | Freischalten entfällt vorerst. Entscheidung, ob die einfache Regel die Prüfauswahl übernimmt |
+| 6 | Alle fünf Schalter samt Kontrolltest, ab Werk „Aus“ | Freischalten entfällt vorerst. Stattdessen steuert die einfache Regel zusammen mit der Wichtigkeit die Prüfauswahl |
 | 7 | Doku und ungenutzter Code | Arbeitskopien, Zweige, PR #17, `lib/claude.ts.vor-caching.bak` im Hauptordner |
 
 **Vergleich Sonnet 5.5 und 5.6** (acht gespeicherte Aussagen, drei Gliederungsabschnitte, über das Abo): Drei Urteile stimmten überein. Von den fünf abweichenden war 5.6 nach Durchsicht der Begründungen viermal besser belegt, einmal ist es strittig. Je Prüfung brauchte 5.6 im Mittel 2,6 Suchen und 2,3 Abrufe (5.5: 1 und 0), 45 statt 14 Sekunden und 0,106 $ statt 0,048 $ zum Listenpreis.
@@ -29,6 +29,16 @@ Stand 22.12.2026, geplant auf Version `4fb847e`. Der Plantext unten ist unverän
 | Einordnung bei Bedarf | Zu wenige Fälle | Nicht gemessen |
 
 Alle fünf Aufgaben bleiben „Aus“. Über alle geprüften Aussagen kommt die einfache Regel auf 0,64, die heutige Auswahl auf 0,48.
+
+**Prüfauswahl ohne KI:** Automatisch geprüft wird jetzt nach der einfachen Regel plus der Wichtigkeit aus der Gliederung. Die Schwellen lassen bei „Wichtiges“ und „Erweitert“ gleich viele Aussagen durch wie bisher. Unter den schon geprüften Aussagen (nachgerechnet, nicht neu geprüft):
+
+| Auswahl | Wichtiges | Erweitert |
+| --- | --- | --- |
+| Bisher, nur Wichtigkeit | 21 Problemfälle unter 143 (15 %) | 82 unter 495 (17 %) |
+| Nur Regel | 29 unter 96 (30 %) | 94 unter 359 (26 %) |
+| Regel plus Wichtigkeit (eingebaut) | 30 unter 112 (27 %) | 91 unter 390 (23 %) |
+
+Die gemischte Fassung findet praktisch gleich viele Problemfälle wie die reine Regel und nimmt seltener Nebensächliches: 116 statt 80 der 149 Aussagen bei „Wichtiges“ haben mindestens Wichtigkeit 0,6. Regel und Schwellen stammen aus denselben Daten, bei neuen Folgen dürfte der Vorteil kleiner sein.
 
 **ChatGPT als Ersatz für die Gliederung** (fünf Abschnitte zu je einer Minute): Alle fünf Ergebnisse waren verwendbar, mit ähnlich vielen Aussagen wie bei Haiku. ChatGPT brauchte 16 bis 41 Sekunden, Haiku 17 bis 30. Ein Abschnitt wurde zunächst abgelehnt, weil der Testaufbau Verweise auf gekürzte Unterthemen enthielt. Nach der Korrektur war er dreimal hintereinander gültig. Einordnung und Übersicht sind nicht getestet.
 

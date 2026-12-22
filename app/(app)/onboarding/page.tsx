@@ -51,7 +51,7 @@ export default function OnboardingPage() {
         <section id="schritt-2" className={card} aria-labelledby="umfang-title">
           <SlidersHorizontal className="mb-3 text-accent" size={20} />
           <h2 id="umfang-title" className="text-[17px] font-bold">2. Klein anfangen und Kosten verstehen</h2>
-          <p className="mt-2 text-sm text-ink-2">Für den Einstieg eignet sich „Wichtiges“: zentrale Zahlen und Tatsachen werden automatisch geprüft. Mit „Manuell“ starten Faktenchecks nur auf deinen Auftrag; Transkription und Gliederung laufen trotzdem und können Kosten verursachen.</p>
+          <p className="mt-2 text-sm text-ink-2">Für den Einstieg eignet sich „Wichtiges“: zentrale und zweifelhafte Aussagen werden automatisch geprüft. Mit „Manuell“ starten Faktenchecks nur auf deinen Auftrag; Transkription und Gliederung laufen trotzdem und können Kosten verursachen.</p>
           <p className="mt-3 text-sm text-ink-2">Aktuell ausgewählt: <strong className="text-ink">{levelOf(settings.autoCheckThreshold).label}</strong>. Ein höherer Prüfumfang erzeugt mehr Recherche. Kostenangaben sind Schätzungen, keine festen Preiszusagen. Im Abo zählen Nutzungslimits; im API-Modus zählt dein API-Guthaben.</p>
           <a href="/settings#pruefen" className="mt-4 inline-block text-sm font-medium text-accent hover:underline">Prüfumfang in den Einstellungen wählen</a>
         </section>

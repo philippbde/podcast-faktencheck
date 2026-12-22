@@ -82,7 +82,24 @@ test('aktive Prüfauswahl gilt erst mit genügend Vergleichswerten', async t => 
   assert.ok(checkScore >= 0.75);
   assert.equal(w.tasks.worthOf()({ checkworthiness: 0.1, checkScore }), checkScore);
   w.load('./settings').saveSettings({ decisions: { ...w.load('./decisions').defaults, selection: 'observe' } });
-  assert.equal(w.tasks.worthOf()({ checkworthiness: 0.1, checkScore }), 0.1);
+  assert.ok(w.tasks.worthOf()({ ...other, checkworthiness: 0.1, checkScore }) < 0.6);
+});
+
+test('die Prüfauswahl ohne KI verbindet Zweifel und Wichtigkeit', () => {
+  const { checkValue } = require('../scripts/pure-modules.cjs')('./check-rule');
+  const plain = claim('Berlin hat einen Bürgermeister.', { type: 'historical' });
+  const doubtful = claim('Deutschland zahlt weltweit die höchsten Strompreise, weil mehr als die Hälfte des Preises aus Steuern und Abgaben besteht.');
+  assert.ok(checkValue({ ...doubtful, checkworthiness: 0.7 }) >= 0.75);
+  assert.ok(checkValue({ ...doubtful, checkworthiness: 0.1 }) < 0.75, 'Nebensächliches bleibt außen vor');
+  assert.ok(checkValue({ ...plain, checkworthiness: 0.7 }) < 0.6);
+  for (const c of [plain, doubtful]) {
+    let last = -1;
+    for (let w = 0; w <= 1; w += 0.05) {
+      const v = checkValue({ ...c, checkworthiness: w });
+      assert.ok(v >= last && v >= 0 && v <= 1);
+      last = v;
+    }
+  }
 });
 
 test('die Umrechnung lässt gleich viele Aussagen über beide Schwellen', t => {

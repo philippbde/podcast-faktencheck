@@ -1,7 +1,7 @@
 import { actedOn, ask, countOf, decisionModes, modeOf, record, sampledSlot, selectionSamples, type Asked } from "./decide";
 import { calibrate, THRESHOLDS } from "./decisions";
 import { assessmentRequest, candidatePairs, coverageRequest, EARLIER_FROM, selectionRequest, selectionScore, verdictRequest, yes } from "./decision-questions";
-import { ruleScore } from "./check-rule";
+import { checkValue, ruleScore } from "./check-rule";
 import { runControlIfDue } from "./decision-control";
 import { newId } from "./tree";
 import type { Claim, Source, Snapshot, TopicAssessment } from "./types";
@@ -55,7 +55,7 @@ export async function selectClaims<T extends Fresh>(sid: string, s: Snapshot, cl
       const score = calibrate(raw, samples);
       if (score !== undefined) scores.set(claimId, score);
       return [{ ...base, task: "selection" as const, claimId, probability: raw, threshold, mode: selection, usd: asked.usd * 2,
-        would: score !== undefined && (score >= threshold) !== (worth >= threshold), detail: { risk, core, worth, score, rule: ruleScore(c) } }];
+        would: score !== undefined && (score >= threshold) !== (checkValue(c) >= threshold), detail: { risk, core, worth, score, rule: ruleScore(c) } }];
     }));
     record(sid, pairs.flatMap(([a, b]) => {
       const probability = yes(asked.answers, `gemeinsam_${a}_${b}`);
@@ -77,10 +77,10 @@ export async function selectClaims<T extends Fresh>(sid: string, s: Snapshot, cl
   return { ids, scores: selection === "on" ? scores : new Map(), done };
 }
 
-/** Relevanz, nach der automatisch geprüft wird: bei aktiver Prüfauswahl deren Wert, sonst die der Gliederung. */
-export function worthOf(): (c: Pick<Claim, "checkScore" | "checkworthiness">) => number {
+/** Wert, nach dem automatisch geprüft wird: bei aktiver Prüfauswahl deren Antwort, sonst Regel und Wichtigkeit (`checkValue`). */
+export function worthOf(): (c: Pick<Claim, "type" | "text" | "checkScore" | "checkworthiness">) => number {
   const active = modeOf("selection") === "on";
-  return c => (active ? c.checkScore : undefined) ?? c.checkworthiness;
+  return c => (active ? c.checkScore : undefined) ?? checkValue(c);
 }
 
 const SLOT = 1800;

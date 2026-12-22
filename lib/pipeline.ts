@@ -9,6 +9,7 @@ import { DEEPGRAM_USD_PER_MIN, transcribeFile, transcribeUrl, type RawSegment } 
 import { liveRun, saveLiveBatch, type LiveBatch } from "./live-ingest";
 import { downloadEpisode, episodeFile } from "./episodefile";
 import { stricter } from "./checklevels";
+import { checkValue } from "./check-rule";
 import { covered, doubtful, drawSample, needsAssessment, needsControl, recordControl, selectClaims, worthOf, type Selection } from "./decision-tasks";
 import { partnersOf } from "./decide";
 import { clearPause, pauseActive, stagePause } from "./pause";
@@ -669,7 +670,7 @@ function sampleLater(sid: string, selection?: Selection<Analysis["claims"][numbe
     const { threshold } = effectiveCheck(s.session);
     if (threshold > 1) return;
     const id = drawSample(sid, s.claims.filter(c => ids.has(c.id) && isOpenClaim(c) && !c.aside && !busyClaim(c.id) &&
-      c.checkworthiness < threshold && (scores.get(c.id) ?? 0) < threshold));
+      checkValue(c) < threshold && (scores.get(c.id) ?? 0) < threshold));
     if (!id) return;
     queueCheck(sid, id, { auto: true });
     drain();
@@ -757,7 +758,7 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[], refine = fals
     const checkable = c.type !== "opinion" && c.type !== "forecast";
     const id = selection?.ids.get(c) ?? newId("c");
     const checkScore = selection?.scores.get(id);
-    const auto = checkable && !c.aside && worth({ checkworthiness: c.checkworthiness, checkScore }) >= threshold;
+    const auto = checkable && !c.aside && worth({ type: c.type, text: c.text.trim(), checkworthiness: c.checkworthiness, checkScore }) >= threshold;
     const claim: Claim = {
       id,
       aspectId,
@@ -796,7 +797,7 @@ function applyAnalysis(sid: string, an: Analysis, segs: Segment[], refine = fals
     emit(sid, { type: "update_claim", claimId: c.id, text: u.text.trim(), quote: u.quote || c.quote, checkworthiness });
     const checkable = c.type !== "opinion" && c.type !== "forecast";
     const wasChecked = c.verdict !== "unchecked" && c.verdict !== "not_checkable";
-    if (checkable && (wasChecked || (!c.aside && checkworthiness >= threshold))) recheck.push(c.id);
+    if (checkable && (wasChecked || (!c.aside && worth({ type: c.type, text: u.text.trim(), checkworthiness }) >= threshold))) recheck.push(c.id);
   }
 
   for (const r of an.renames) {
