@@ -67,6 +67,12 @@ test('Beobachten fragt gebündelt, protokolliert und ändert nichts', async t =>
   assert.ok(Math.abs(call.paid_usd - 0.0001) < 1e-9);
   assert.ok(Math.abs(w.db.getSnapshot('s').session.costUsd - 0.0001) < 1e-9);
   assert.equal(w.load('./decide').decisionReport().tasks.selection.answers, 2);
+  const plain = value => {
+    if (!value || typeof value !== 'object') return;
+    assert.ok(Object.getPrototypeOf(value), 'Die Seite kann nur einfache Objekte an den Browser geben');
+    Object.values(value).forEach(plain);
+  };
+  plain(w.load('./decide').decisionReport());
   w.db.deleteSession('s');
   assert.equal(w.rows('selection').length, 0);
 });

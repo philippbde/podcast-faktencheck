@@ -124,5 +124,7 @@ export function decisionReport(): { tasks: Record<Task, TaskReport>; spentToday:
   const sample = d.prepare(`SELECT count(*) checked, COALESCE(sum(c.verdict IN ('partly','misleading','false')),0) problems
     FROM decisions x JOIN claims c ON c.id = x.claim_id WHERE x.task = 'sample' AND c.checked_at IS NOT NULL`).get() as { checked: number; problems: number };
   const span = d.prepare(`SELECT COALESCE(sum(analyzed_until),0) / 3600.0 hours FROM sessions WHERE id IN (SELECT session_id FROM decisions)`).get() as { hours: number };
-  return { tasks: report, spentToday: spentToday(), pausedUntil: fails.until > Date.now() ? fails.until : null, hours: span.hours, sample };
+  return { tasks: report, spentToday: spentToday(), pausedUntil: fails.until > Date.now() ? fails.until : null, hours: span.hours,
+    // Zeilen aus node:sqlite haben keinen Prototyp, die Seite kann sie so nicht an den Browser geben.
+    sample: { ...sample } };
 }
