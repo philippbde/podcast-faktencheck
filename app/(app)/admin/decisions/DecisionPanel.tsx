@@ -33,7 +33,7 @@ function Figures({ task, r }: { task: Task; r: TaskReport }) {
 }
 
 export default function DecisionPanel({ initial, hasKey, report, control }: {
-  initial: DecisionConfig; hasKey: boolean; report: Report; control: { measured: boolean; last: ControlState | null; due: boolean };
+  initial: DecisionConfig; hasKey: boolean; report: Report; control: { last: ControlState | null; due: boolean };
 }) {
   const router = useRouter();
   const [config, setConfig] = useState(initial);
@@ -71,15 +71,16 @@ export default function DecisionPanel({ initial, hasKey, report, control }: {
       {lowered.length > 0 && <p role="alert" className="mb-4 rounded-xl bg-warn/10 px-4 py-3 text-[13px]">
         Beim Kontrolltest lagen die Antworten deutlich öfter daneben als im Messlauf. Wieder auf „Beobachten“: {lowered.map(t => tasks[t].title).join(", ")}.
       </p>}
-      {!control.measured && <p className="mb-4 rounded-xl bg-accent/10 px-4 py-3 text-[13px]">
-        <strong>Noch nicht gemessen.</strong> Die Schwellen sind vorläufig. „Beobachten“ sammelt Antworten, ohne etwas zu ändern. „Aktiv“ lohnt sich erst nach dem Messlauf.
-      </p>}
+      <p className="mb-4 rounded-xl bg-accent/10 px-4 py-3 text-[13px]">
+        <strong>„Aktiv“ ist derzeit für keine Aufgabe zu empfehlen.</strong> Vier Aufgaben haben im Messlauf ihr Ziel verfehlt, eine ließ sich nicht messen. „Beobachten“ sammelt Antworten, ohne etwas zu ändern.
+      </p>
       <Card>
         {taskIds.map(task => (
           <div className="card-row flex-wrap items-start" key={task}>
             <div className="min-w-0 flex-[1_1_300px]">
               <h2 className="text-[13px] font-medium">{tasks[task].title}</h2>
               <p className="mt-0.5 mb-1.5 text-xs text-ink-2">{tasks[task].description}</p>
+              <p className={`mb-1.5 text-xs ${tasks[task].passed === false ? "text-warn" : "text-ink-2"}`}>Messlauf vom 22.12.2026: {tasks[task].measured}.</p>
               <Figures task={task} r={report.tasks[task]} />
             </div>
             <fieldset disabled={busy || !hasKey} className="min-w-0 disabled:opacity-50">

@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import { resolveRoute, executeRoute, type Attempt, type Plan, type Stage } from "./model-router";
-import { HAIKU, SONNET } from "./models";
+import { HAIKU, SONNET, SONNET_NEW } from "./models";
 import { getSettings } from "./settings";
 import { parseDiscovery } from "./context-discovery";
 import { recordingFetch } from "./limits";
@@ -900,11 +900,14 @@ export async function checkClaims(s: Snapshot, ids: string[], forceFast = false,
   const plan = resolveRoute("Faktencheck", st, forceFast, complex, claims.some(c => c.type === "legal" || c.type === "scientific"));
   const { thorough } = plan;
   const searchLimit = Math.min(plan.searches ?? Infinity, (thorough ? 5 : 3) + ids.length - 1);
-  const researchBudget = thorough || complex || claims[0].type !== "statistic"
+  const wideBudget = thorough || complex || claims[0].type !== "statistic"
     ? `Nutze WebSearch oder WebFetch. Ziele auf höchstens ${searchLimit} gezielte Suchen für den gesamten Auftrag.`
     : `Recherchebudget für den gesamten Auftrag: höchstens ${searchLimit} Suchen mit WebSearch (Modus standard) und höchstens 1 Seitenabruf mit WebFetch. ` +
       "Suchergebnisse mit Titel, URL und Belegstelle sind gültige Quellen. Rufe eine Seite nur ab, wenn die Suchergebnisse die entscheidende Zahl oder Stelle nicht enthalten oder eine unten genannte frühere Quelle direkt passt, und frage dabei gleich nach allen benötigten Angaben. " +
       "Keine PDFs oder großen Datentabellen abrufen, wenn eine Meldung oder Webseite denselben Beleg nennt, und dieselbe Seite nicht zweimal.";
+  // Sonnet 5.6 recherchiert ungebremst dreimal so lange (45 statt 14 s). Gemessen nur an Einzelaussagen, deshalb behalten Gruppen ihr Budget.
+  const researchBudget = (model: string) => model !== SONNET_NEW || thorough || grouped || extras.careful ? wideBudget
+    : `Recherchebudget für den gesamten Auftrag: höchstens ${Math.min(2, searchLimit)} Suchen mit WebSearch, gleichzeitig im selben Schritt, und höchstens 1 Seitenabruf mit WebFetch, falls die Suchergebnisse die entscheidende Stelle nicht enthalten.`;
   const submit = grouped ? BATCH_SUBMIT : SUBMIT;
   const groupRule = grouped ? "\nRecherchiere gemeinsam. Nutze dieselbe Primärquelle für mehrere Aussagen, soweit sie diese belegt. Gib für jede ID genau ein eigenständiges Urteil mit passenden Quellen im Array results zurück." : "";
   const related = claims[0].researchGroup ? s.claims.filter(c => c.aspectId === claims[0].aspectId && c.researchGroup === claims[0].researchGroup) : [];
@@ -1005,7 +1008,7 @@ export async function checkClaims(s: Snapshot, ids: string[], forceFast = false,
         try {
           const run = await runClaudeCli({
             stage: "Faktencheck",
-            prompt: (web ? researchBudget : "Prüfe allein anhand der belegten Werkzeugauszüge unten, Webwerkzeuge stehen nicht zur Verfügung. Trägt kein Auszug das Urteil, wähle unsupported.") + groupRule + "\n\n" + user + sourceBlock + (web ? earlierLinks(excluded) : ""),
+            prompt: (web ? researchBudget(model) : "Prüfe allein anhand der belegten Werkzeugauszüge unten, Webwerkzeuge stehen nicht zur Verfügung. Trägt kein Auszug das Urteil, wähle unsupported.") + groupRule + "\n\n" + user + sourceBlock + (web ? earlierLinks(excluded) : ""),
             system: cliSystem,
             model, effort,
             maxTurns: web ? searchLimit + 4 : 3,

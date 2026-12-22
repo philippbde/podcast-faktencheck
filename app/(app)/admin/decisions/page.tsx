@@ -11,5 +11,5 @@ export default function DecisionsPage() {
   const set = readControlSet();
   const last = controlState();
   return <DecisionPanel initial={readDecisionConfig(settings.decisions)} hasKey={!!openaiKey(settings)} report={decisionReport()}
-    control={{ measured: !!set, last, due: controlDue(set, last) }} />;
+    control={{ last, due: controlDue(set, last) }} />;
 }

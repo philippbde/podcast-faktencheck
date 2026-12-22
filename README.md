@@ -78,7 +78,7 @@ Optional können `ANTHROPIC_API_KEY`, `DEEPGRAM_API_KEY` und `OPENAI_API_KEY` ü
 
 ## KI-Steuerung
 
-Unter **Administration → KI-Steuerung** (`/admin`) lassen sich Gliederung, Gliederungsprüfung, Gewichtung, Sprecherzuordnung, Kontextrecherche, Faktencheck, Einordnung und Folgenübersicht unabhängig auf Claude Haiku 5.5, Sonnet 5.5, Sonnet 5.6 oder Opus 5.5 verteilen. Sonnet 5.6 recherchierte in einem kleinen Vergleich gründlicher, brauchte aber etwa dreimal so lange. Abo und API können parallel laufen. Die Transkription bleibt bei Deepgram.
+Unter **Administration → KI-Steuerung** (`/admin`) lassen sich Gliederung, Gliederungsprüfung, Gewichtung, Sprecherzuordnung, Kontextrecherche, Faktencheck, Einordnung und Folgenübersicht unabhängig auf Claude Haiku 5.5, Sonnet 5.5, Sonnet 5.6 oder Opus 5.5 verteilen. Sonnet 5.6 belegte in einem kleinen Vergleich mehrere Urteile besser. Mit dem knappen Recherchebudget für einzelne Aussagen braucht es etwa 25 statt 14 Sekunden und rund 45 % mehr Verbrauch. Abo und API können parallel laufen. Die Transkription bleibt bei Deepgram.
 
 - **OpenAI · Codex (ChatGPT)** nutzt die mit `codex login` angemeldete CLI auf dem Server (im PATH oder unter `~/.local/bin/codex`). Wähle Codex als Haupt- oder Ersatzmodell für Gliederung, Gliederungsprüfung, Gewichtung, Sprecherzuordnung, Einordnung oder Folgenübersicht. Die App sendet den jeweiligen Aufgabenkontext an OpenAI. Sie nutzt das Standardmodell der CLI ohne persönliche Konfiguration und prüft die Anmeldung vor jedem Aufruf. Es gelten die ChatGPT-Nutzungslimits. Kontextrecherche und Faktencheck mit Quellenprüfung bleiben bei Claude.
 - **Standard** übernimmt den globalen Zugang, die Modellvorgabe und den globalen Ausweichweg. Eine eigene Zuordnung ersetzt alle drei. Über den Pfeil kannst du Denkaufwand, ein Zeitlimit pro Versuch und ein Ersatzmodell wählen. Das Zeitlimit kann bestehende Grenzen des Zugangs weiter verkürzen.
@@ -89,6 +89,8 @@ Unter **Administration → KI-Steuerung** (`/admin`) lassen sich Gliederung, Gli
 ### Decisions
 
 Unter `/admin/decisions` beantwortet `gpt-6-luna` über die Decisions API kurze Ja/Nein-Fragen für fünf Aufgaben: Prüfauswahl, Zweitmeinung, Quellenabdeckung, Einordnung bei Bedarf und Gemeinsam prüfen. Jede Aufgabe steht auf **Aus** (Standard), **Beobachten** (Antworten speichern, nichts ändern) oder **Aktiv**. Die Antworten steuern nur Auswahl und Aufwand, nie Urteile oder Texte. Bei Fehlern oder nach drei Sekunden läuft alles wie ohne Decisions weiter, am Tageslimit von 0,25 $ gehen keine Anfragen mehr hinaus. Aussagen, Zitate, Belegstellen, Einordnungen und die Beschreibung des Gesprächsstils gehen dabei an OpenAI.
+
+Im Messlauf vom 22.12.2026 erreichte keine der vier gemessenen Aufgaben ihr Ziel, „Einordnung bei Bedarf“ hatte zu wenige Fälle. Einzelheiten stehen im [Sanierungsplan](docs/sanierungsplan.md).
 
 `node scripts/evaluate-decisions.cjs` zeigt Testmengen und geschätzte Kosten des Messlaufs, ohne etwas anzufragen. Erst mit `--run` startet er und stoppt spätestens bei 25 US-Cent. Die Ergebnisse liegen in `data/messung/` und enthalten Zitate, der Ordner ist von Git ausgeschlossen.
 

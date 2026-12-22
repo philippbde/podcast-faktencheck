@@ -5,14 +5,30 @@ Stand 22.12.2026, geplant auf Version `4fb847e`. Der Plantext unten ist unverän
 | Paket | Umgesetzt | Offen |
 | --- | --- | --- |
 | 1 | `scripts/start.cjs` räumt verwaiste Ordner auf | Backup, Dienstdatei umstellen, App öffnen und prüfen, neue Claude-Anmeldung bis 06.01.2027 |
-| 2 | Pause, Weitermachen, Anzeige, entschärfte Kontrolle, Hinweis vor Ablauf der Anmeldung | ChatGPT als Ersatz: deine Freigabe und der Vergleich mit fünf Fenstern |
+| 2 | Pause, Weitermachen, Anzeige, entschärfte Kontrolle, Hinweis vor Ablauf der Anmeldung | ChatGPT als Ersatz: Test bestanden (siehe unten), eintragen nach dem Umstieg auf diese Version |
 | 3 | Modellnamen an einer Stelle, alte Namen übersetzt, GPT-6 Luna statt GPT-4.1 mini, Sonnet 5.6 wählbar | Entscheidung über Sonnet 5.6 als Standard (siehe unten). Opus 5.6 ist nicht verglichen |
-| 4 | OpenAI-Key in den Einstellungen, Anschluss, Fragen, einfache Regel, Messskript | Messlauf, deine Freigabe, Soll-Antworten für die Paare |
-| 5 | Protokoll, Einbaustellen, Seite „Decisions“, Stichprobe | Fünf Gesprächsstunden beobachten |
-| 6 | Alle fünf Schalter samt Kontrolltest, ab Werk „Aus“ | Schwellen aus dem Messlauf, Freischalten nacheinander |
+| 4 | OpenAI-Key in den Einstellungen, Anschluss, Fragen, einfache Regel, Messskript | Nichts. Der Messlauf ist durch (siehe unten) |
+| 5 | Protokoll, Einbaustellen, Seite „Decisions“, Stichprobe | Nur „Einordnung bei Bedarf“ käme zum Beobachten infrage |
+| 6 | Alle fünf Schalter samt Kontrolltest, ab Werk „Aus“ | Freischalten entfällt vorerst. Entscheidung, ob die einfache Regel die Prüfauswahl übernimmt |
 | 7 | Doku und ungenutzter Code | Arbeitskopien, Zweige, PR #17, `lib/claude.ts.vor-caching.bak` im Hauptordner |
 
-**Vergleich Sonnet 5.5 und 5.6** (acht gespeicherte Aussagen, drei Gliederungsabschnitte, über das Abo): Drei Urteile stimmten überein. Von den fünf abweichenden war 5.6 nach Durchsicht der Begründungen viermal besser belegt, einmal ist es strittig. Je Prüfung brauchte 5.6 im Mittel 2,6 Suchen und 2,3 Abrufe (5.5: 1 und 0), 45 statt 14 Sekunden und 0,106 $ statt 0,048 $ zum Listenpreis. Die Qualitätsregel aus Paket 3 ist damit erfüllt, die Verbrauchsregel nicht. Sonnet 5.5 bleibt deshalb vorerst Standard.
+**Vergleich Sonnet 5.5 und 5.6** (acht gespeicherte Aussagen, drei Gliederungsabschnitte, über das Abo): Drei Urteile stimmten überein. Von den fünf abweichenden war 5.6 nach Durchsicht der Begründungen viermal besser belegt, einmal ist es strittig. Je Prüfung brauchte 5.6 im Mittel 2,6 Suchen und 2,3 Abrufe (5.5: 1 und 0), 45 statt 14 Sekunden und 0,106 $ statt 0,048 $ zum Listenpreis.
+
+**Sonnet 5.6 mit knappem Recherchebudget** (dieselben acht Aussagen, höchstens zwei gleichzeitige Suchen und ein Seitenabruf): 25 statt 45 Sekunden, 1,9 Suchen, 0,9 Abrufe und 0,069 $ je Prüfung. Die vier besser belegten Urteile blieben erhalten. Das Budget gilt in der App für einzelne Aussagen, für Gruppen, Nachprüfungen und gründliche Prüfungen ist es nicht getestet und nicht aktiv. Beide Regeln aus Paket 3 sind damit erfüllt. Gegenüber 5.5 im selben Test bleiben rund 45 % mehr Verbrauch, deshalb ist 5.5 bis zu deiner Entscheidung Standard.
+
+**Messlauf Decisions API** (1.376 Anfragen, 11,3 US-Cent, keine Ausfälle, im Mittel 0,2 Sekunden):
+
+| Aufgabe | Ergebnis | Ziel erreicht |
+| --- | --- | --- |
+| Prüfauswahl | Treffsicherheit auf den Kontrollfolgen 0,41. Einfache Regel 0,65, heutige Auswahl 0,56 | Nein |
+| Zweitmeinung | 68 % der falschen Fälle erkannt, 7,8 % Fehlalarm | Nein |
+| Quellenabdeckung | Nichts fälschlich durchgelassen, 14 von 24 klaren Fällen erkannt (Ziel 16) | Knapp nein |
+| Gemeinsam prüfen | 63 % der erkannten Paare richtig, 92 % gefunden. Als Auswahlfrage 90 % und 69 %. Nur 13 passende Paare, 31 strittige blieben außen vor | Nein |
+| Einordnung bei Bedarf | Zu wenige Fälle | Nicht gemessen |
+
+Alle fünf Aufgaben bleiben „Aus“. Über alle geprüften Aussagen kommt die einfache Regel auf 0,64, die heutige Auswahl auf 0,48.
+
+**ChatGPT als Ersatz für die Gliederung** (fünf Abschnitte zu je einer Minute): Alle fünf Ergebnisse waren verwendbar, mit ähnlich vielen Aussagen wie bei Haiku. ChatGPT brauchte 16 bis 41 Sekunden, Haiku 17 bis 30. Ein Abschnitt wurde zunächst abgelehnt, weil der Testaufbau Verweise auf gekürzte Unterthemen enthielt. Nach der Korrektur war er dreimal hintereinander gültig. Einordnung und Übersicht sind nicht getestet.
 
 ## Kurzfassung
 

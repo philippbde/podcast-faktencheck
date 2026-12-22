@@ -1,12 +1,18 @@
 import { z } from "zod";
 
-/** Aufgaben der Decisions API. Sie steuert nur Auswahl und Aufwand, nie Urteile oder Texte. */
+/** Aufgaben der Decisions API. Sie steuert nur Auswahl und Aufwand, nie Urteile oder Texte.
+ * `measured`/`passed`: Ergebnis des Messlaufs vom 22.12.2026 (docs/sanierungsplan.md). */
 export const tasks = {
-  selection: { title: "Prüfauswahl", description: "Zweifelhafte und zentrale Aussagen kommen zuerst dran.", effect: "wären in anderer Auswahl gelandet" },
-  verdict: { title: "Zweitmeinung", description: "Stützen die Belegstellen ein kritisches Urteil nicht, wird einmal gründlicher nachgeprüft.", effect: "wären erneut geprüft worden" },
-  coverage: { title: "Quellenabdeckung", description: "Reichen vorhandene Auszüge, läuft die Prüfung ohne neue Websuche.", effect: "hätten keine Websuche gebraucht" },
-  assessment: { title: "Einordnung bei Bedarf", description: "Eine Einordnung wird nur neu geschrieben, wenn sich These oder Beleglage ändern.", effect: "Fassungen wären entfallen" },
-  together: { title: "Gemeinsam prüfen", description: "Aussagen zum selben Sachverhalt teilen sich eine Recherche.", effect: "Paare wären zusammen geprüft worden" },
+  selection: { title: "Prüfauswahl", description: "Zweifelhafte und zentrale Aussagen kommen zuerst dran.", effect: "wären in anderer Auswahl gelandet",
+    measured: "Findet Problemfälle nicht besser als der Zufall, eine einfache Regel ohne KI schneidet besser ab", passed: false },
+  verdict: { title: "Zweitmeinung", description: "Stützen die Belegstellen ein kritisches Urteil nicht, wird einmal gründlicher nachgeprüft.", effect: "wären erneut geprüft worden",
+    measured: "68 % der falschen Urteile erkannt, 8 % Fehlalarm. Ziel: 80 % und höchstens 10 %", passed: false },
+  coverage: { title: "Quellenabdeckung", description: "Reichen vorhandene Auszüge, läuft die Prüfung ohne neue Websuche.", effect: "hätten keine Websuche gebraucht",
+    measured: "Nichts fälschlich durchgelassen, aber nur 14 von 24 klaren Fällen erkannt. Ziel: 16", passed: false },
+  assessment: { title: "Einordnung bei Bedarf", description: "Eine Einordnung wird nur neu geschrieben, wenn sich These oder Beleglage ändern.", effect: "Fassungen wären entfallen",
+    measured: "Zu wenige Fälle zum Messen, zuerst beobachten", passed: null },
+  together: { title: "Gemeinsam prüfen", description: "Aussagen zum selben Sachverhalt teilen sich eine Recherche.", effect: "Paare wären zusammen geprüft worden",
+    measured: "63 % der erkannten Paare stimmten. Ziel: 95 %", passed: false },
 } as const;
 export type Task = keyof typeof tasks;
 export const taskIds = Object.keys(tasks) as Task[];
@@ -25,7 +31,7 @@ export function readDecisionConfig(value: unknown): DecisionConfig {
   return parsed.success ? parsed.data : defaults;
 }
 
-/** Vorläufige Schwellen, bis der Messlauf (scripts/evaluate-decisions.cjs) bessere liefert. */
+/** Vorläufige Schwellen. Im Messlauf vom 22.12.2026 erreichte keine der vier gemessenen Aufgaben ihr Ziel. */
 export const THRESHOLDS = {
   /** Unter dieser Wahrscheinlichkeit gilt ein Urteil als nicht gestützt. */
   verdict: 0.4,
