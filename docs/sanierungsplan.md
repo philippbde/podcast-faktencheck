@@ -30,6 +30,11 @@ Stand 22.12.2026, geplant auf Version `4fb847e`. Der Plantext unten ist unverän
 
 Alle fünf Aufgaben bleiben „Aus“. Über alle geprüften Aussagen kommt die einfache Regel auf 0,64, die heutige Auswahl auf 0,48.
 
+**Zwei weitere Aufgaben** (nachträglich ergänzt, ab Werk „Aus“):
+
+- **Themensprung:** Vor jedem Abschnitt im laufenden Gespräch fragt die App, ob ein neues Thema beginnt. Ist die Antwort eindeutig, bekommt die Gliederung einen Hinweis und entscheidet selbst. Ein Messlauf an gespeicherten Folgen ist vorbereitet (`--only themensprung`). Ziel: mindestens 85 % der eindeutigen Antworten richtig, bei beiden Richtungen, und mindestens die Hälfte der Antworten eindeutig. Als richtig gilt die fertige Gliederung, die selbst von einer KI stammt.
+- **Gliederungsprüfung bei Bedarf:** Eine regelmäßige Prüfung entfällt, wenn weder umzubauen noch nachzutragen ist. Nie entfallen zwei nacheinander, und zum Schluss wird immer geprüft. Frühere Stände der Gliederung sind nicht gespeichert, messen lässt sich das deshalb nur durch Beobachten. Ziel: mindestens 20 Fälle, in denen keine Prüfung entfallen wäre, die etwas geändert hat.
+
 **Prüfauswahl ohne KI:** Automatisch geprüft wird jetzt nach der einfachen Regel plus der Wichtigkeit aus der Gliederung. Die Schwellen lassen bei „Wichtiges“ und „Erweitert“ gleich viele Aussagen durch wie bisher. Unter den schon geprüften Aussagen (nachgerechnet, nicht neu geprüft):
 
 | Auswahl | Wichtiges | Erweitert |

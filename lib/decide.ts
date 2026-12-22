@@ -121,6 +121,11 @@ export function decisionReport(): { tasks: Record<Task, TaskReport>; spentToday:
     (SELECT json_extract(e.before,'$.support') IS NOT json_extract(e.after,'$.support') FROM quality_events e
       WHERE e.session_id = x.session_id AND e.kind = 'assessment' AND e.target_id = json_extract(x.detail,'$.target') AND e.at >= x.at ORDER BY e.id LIMIT 1) = 1`).get() as { n: number };
   if (missed.n) report.assessment.note = `${missed.n} geänderte Beleglagen wären verpasst worden`;
+  const hints = d.prepare("SELECT count(*) n, COALESCE(sum(1 - would),0) same FROM decisions WHERE task = 'shift' AND json_extract(detail,'$.hint') IS NOT NULL").get() as { n: number; same: number };
+  if (hints.n) report.shift.note = `Eindeutig waren ${hints.n} Antworten, bei ${hints.same} davon entschied die Gliederung genauso`;
+  // Wo das Beobachten „nichts zu tun“ sagte: Hat die trotzdem gelaufene Prüfung etwas geändert?
+  const needed = d.prepare("SELECT count(*) n FROM decisions WHERE task = 'outline' AND would = 1 AND json_extract(detail,'$.changes') > 0").get() as { n: number };
+  if (needed.n) report.outline.note = `${needed.n} davon hätten etwas geändert`;
   const sample = d.prepare(`SELECT count(*) checked, COALESCE(sum(c.verdict IN ('partly','misleading','false')),0) problems
     FROM decisions x JOIN claims c ON c.id = x.claim_id WHERE x.task = 'sample' AND c.checked_at IS NOT NULL`).get() as { checked: number; problems: number };
   const span = d.prepare(`SELECT COALESCE(sum(analyzed_until),0) / 3600.0 hours FROM sessions WHERE id IN (SELECT session_id FROM decisions)`).get() as { hours: number };

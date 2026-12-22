@@ -28,7 +28,7 @@ test('Decisions sind ab Werk aus, brauchen zum Einschalten einen Key und lassen 
   const { defaults, readDecisionConfig, taskIds } = requirePure('@/lib/decisions');
   const { PUT } = load('app/api/settings/decisions/route.ts');
   const save = body => PUT(new Request('http://localhost/api/settings/decisions', { method: 'PUT', body: JSON.stringify(body) }));
-  assert.equal(taskIds.length, 5);
+  assert.equal(taskIds.length, 7);
   assert.ok(Object.values(defaults).every(mode => mode === 'off'));
   assert.deepEqual(readDecisionConfig({ mode: 'shadow', assignments: {} }), defaults, 'der alte Entwurf gilt als aus');
   settings.saveSettings({ anthropicKey: 'secret', autoCheckThreshold: 0.6 });
@@ -139,4 +139,12 @@ test('Codex braucht nur den ChatGPT-Login und erlaubt API-Ersatz nur mit Freigab
   assert.equal(router.routingSchema.safeParse(config).success, false);
   rule.allowPaidFallback = true;
   assert.equal(router.routingSchema.safeParse(config).success, true);
+});
+
+test('der Messlauf zum Themensprung zählt nur eindeutige Antworten', () => {
+  const { shiftScore } = require('../scripts/evaluate-decisions.cjs');
+  const rows = [[0.9, true], [0.9, false], [0.5, true], [0.1, false]].map(([p, jumped]) => ({ sid: 's', p, jumped }));
+  const { eindeutig, sprung, fortsetzung } = shiftScore(rows, 0.8);
+  assert.equal(eindeutig, 0.75);
+  assert.deepEqual([sprung, fortsetzung], [{ anzahl: 2, richtig: 0.5 }, { anzahl: 1, richtig: 1 }]);
 });

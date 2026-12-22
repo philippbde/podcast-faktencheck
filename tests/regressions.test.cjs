@@ -266,7 +266,7 @@ function pipeline(overrides = {}) {
     './settings': { claudeReady: () => true, getSettings: () => ({ autoCheckThreshold: .75, checkQuality: 'fast' }) },
     './tree': { ...tree, newId: () => `seg${++nextId}` },
     './decision-tasks': { selectClaims: async () => undefined, worthOf: () => c => c.checkworthiness, drawSample: () => undefined, doubtful: async () => false,
-      covered: async () => false, needsControl: () => false, recordControl() {}, needsAssessment: async () => true, ...overrides.decisions },
+      covered: async () => false, needsControl: () => false, recordControl() {}, needsAssessment: async () => true, topicShift: async () => undefined, outlineCheck: async () => undefined, outlineChanges: () => 0, ...overrides.decisions },
     './decide': { partnersOf: () => [], ...overrides.decide },
     './checklevels': { stricter: t => t >= .75 ? t : t >= .6 ? .75 : .6 },
     // Kein Download im Test: Deepgram bekommt wie früher die Adresse
@@ -1064,6 +1064,41 @@ test('the outline review runs after enough new talk, adds missing facts and keep
   assert.equal(snap.aspects.length, 1);
   assert.equal(snap.claims[0].aspectId, snap.aspects[0].id);
   assert.equal(runner.ended, false);
+  api.cancelSession('s');
+});
+
+test('eine ausgelassene Gliederungsprüfung wird vor dem Abschluss nachgeholt und nie zweimal ausgelassen', async () => {
+  const allowed = [], reviewed = [];
+  const empty = { ...emptyAnalysis, move_claims: [], merge_claims: [], group_contexts: [], weights: [], profile: null };
+  const { api, snap, heartbeat } = pipeline({
+    claude: { reviewOutline: async (_s, segs) => { reviewed.push(Array.from(segs, x => x.id)); return { cost: [], review: empty }; } },
+    decisions: { outlineCheck: async (_sid, _s, _segs, maySkip) => { allowed.push(maySkip); return { skip: maySkip, settle() {} }; } },
+  });
+  const add = (id, start) => snap.segments.push({ id, speakerId: 's_sp0', start, end: start + 500, text: 'Detail' });
+  Object.assign(snap.session, { source: 'live', mode: 'live', analyzedUntil: 500, profile: 'Interview' });
+  snap.segments.length = 0;
+  add('eins', 0);
+  const runner = heartbeat();
+  runner.backlog = [];
+  api.setPlayhead('s', 0);
+  await flush();
+  assert.deepEqual(reviewed, []);
+  assert.equal(snap.session.reviewedUntil, 500);
+  add('zwei', 500);
+  snap.session.analyzedUntil = 1000;
+  api.setPlayhead('s', 0);
+  await flush();
+  assert.deepEqual(reviewed, [['zwei']]);
+  add('drei', 1000);
+  snap.session.analyzedUntil = 1500;
+  api.setPlayhead('s', 0);
+  await flush();
+  assert.deepEqual(allowed, [true, false, true]);
+  runner.ended = true;
+  api.setPlayhead('s', 0);
+  await flush();
+  assert.deepEqual(reviewed, [['zwei'], ['drei']], 'der ausgelassene Abschnitt ist nachgeholt');
+  assert.equal(allowed.at(-1), false);
   api.cancelSession('s');
 });
 

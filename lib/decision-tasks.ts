@@ -1,13 +1,14 @@
 import { actedOn, ask, countOf, decisionModes, modeOf, record, sampledSlot, selectionSamples, type Asked } from "./decide";
 import { calibrate, THRESHOLDS } from "./decisions";
-import { assessmentRequest, candidatePairs, coverageRequest, EARLIER_FROM, selectionRequest, selectionScore, verdictRequest, yes } from "./decision-questions";
+import { assessmentRequest, candidatePairs, coverageRequest, EARLIER_FROM, outlineRequest, selectionRequest, selectionScore, shiftInput, shiftRequest, verdictRequest, yes } from "./decision-questions";
 import { checkValue, ruleScore } from "./check-rule";
 import { runControlIfDue } from "./decision-control";
-import { newId } from "./tree";
+import { currentThread, newId } from "./tree";
+import type { Review } from "./claude";
 import type { Claim, Source, Snapshot, TopicAssessment } from "./types";
 
 /**
- * Die fünf Aufgaben der Decisions API, so wie die Pipeline sie braucht. „Beobachten“ fragt im Hintergrund und ändert
+ * Die Aufgaben der Decisions API, so wie die Pipeline sie braucht. „Beobachten“ fragt im Hintergrund und ändert
  * nichts, „Aktiv“ wartet höchstens drei Sekunden. Ohne Antwort gilt immer der bisherige Ablauf.
  */
 
@@ -150,4 +151,85 @@ export async function needsAssessment(sid: string, previous: TopicAssessment, me
     return needed;
   }).catch(() => true);
   return mode !== "on" || await answer;
+}
+
+// ---------------------------------------------------------------- Themensprung
+
+type Text = { id: string; text: string };
+export interface Shift {
+  /** Nur bei „Aktiv“ und eindeutiger Antwort */
+  hint?: "new" | "same";
+  /** Nach der Gliederung: War ihre Entscheidung dieselbe? */
+  settle(after: Snapshot): void;
+}
+const hintOf = (p: number) => p >= THRESHOLDS.shift ? "new" as const : p <= 1 - THRESHOLDS.shift ? "same" as const : undefined;
+const threadKey = (aspectId: string | undefined, group: string | null | undefined) => JSON.stringify([aspectId, group || null]);
+
+/** Hat die Gliederung das Thema gewechselt? Neue Aussagen in einem anderen Gesprächsstrang oder ein neuer laufender Strang. */
+export function switched(before: Snapshot, after: Snapshot): boolean {
+  const was = currentThread(before), is = currentThread(after);
+  const key = threadKey(was?.aspect.id, was?.group);
+  const known = new Set(before.claims.map(c => c.id));
+  return after.claims.some(c => !known.has(c.id) && !c.byUser && threadKey(c.aspectId, c.researchGroup) !== key) || threadKey(is?.aspect.id, is?.group) !== key;
+}
+
+/** Vor der Gliederung eines Live-Fensters. undefined = keine Frage gestellt. */
+export async function topicShift(sid: string, s: Snapshot, before: Text[], segs: Text[]): Promise<Shift | undefined> {
+  const mode = modeOf("shift");
+  // Vorab transkribierte Folgen gliedert die App in Vier-Minuten-Stücken, darin wechselt das Thema ohnehin meist.
+  if (mode === "off" || s.session.mode === "complete" || !segs.length) return;
+  const input = shiftInput(s, before, segs);
+  if (!input) return;
+  const answer = ask(sid, ["shift"], shiftRequest(input)).then(asked => {
+    const probability = asked && yes(asked.answers, "themensprung");
+    return probability === undefined ? undefined : { probability, usd: asked!.usd, callId: asked!.callId };
+  });
+  const first = mode === "on" ? await answer : undefined;
+  return {
+    hint: first && hintOf(first.probability),
+    settle(after) {
+      const jumped = switched(s, after);
+      void answer.then(a => {
+        if (!a) return;
+        const hint = hintOf(a.probability);
+        record(sid, [{ ...a, task: "shift", threshold: THRESHOLDS.shift, mode, would: !!hint && (hint === "new") !== jumped, detail: { hint, jumped, from: segs[0].id, to: segs[segs.length - 1].id } }]);
+      }).catch(e => console.warn("[decisions] Themensprung nicht protokolliert", e));
+    },
+  };
+}
+
+// ---------------------------------------------------------------- Gliederungsprüfung bei Bedarf
+
+/** Was eine Gliederungsprüfung wirklich ändert. Titel und Zusammenfassungen zählen nicht. */
+export function outlineChanges(s: Snapshot, found: Pick<Review, "claims" | "move_claims" | "merge_claims" | "move_aspects" | "merge_topics" | "weights">): number {
+  const claims = new Map(s.claims.map(c => [c.id, c]));
+  const moved = found.move_claims.filter(m => {
+    const c = claims.get(m.claim);
+    return c && threadKey(c.aspectId, c.researchGroup) !== threadKey(m.aspect, m.research_group);
+  });
+  const weighed = found.weights.filter(w => claims.has(w.claim) && !!claims.get(w.claim)!.aside !== w.aside);
+  return found.claims.length + moved.length + found.merge_claims.length + found.move_aspects.length + found.merge_topics.length + weighed.length;
+}
+
+export interface OutlineCheck { skip: boolean; /** Nach der trotzdem gelaufenen Prüfung: Zahl ihrer Änderungen */ settle(changes: number): void }
+
+/** Vor einer regelmäßigen Gliederungsprüfung. `maySkip` = false: Sie läuft auf jeden Fall. */
+export async function outlineCheck(sid: string, s: Snapshot, segs: Text[], maySkip: boolean): Promise<OutlineCheck | undefined> {
+  const mode = modeOf("outline");
+  // Ohne Gesprächsstil muss die Prüfung laufen, sie bestimmt ihn.
+  if (mode === "off" || !s.session.profile || (mode === "on" && !maySkip)) return;
+  const answer = ask(sid, ["outline"], outlineRequest(s, segs)).then(asked => {
+    const rebuild = asked && yes(asked.answers, "umbau"), missing = asked && yes(asked.answers, "nachtrag");
+    if (rebuild === undefined || missing === undefined) return;
+    const probability = Math.max(rebuild, missing);
+    return { probability, usd: asked!.usd * 2, callId: asked!.callId, would: probability < THRESHOLDS.outline, parts: { rebuild, missing } };
+  });
+  const log = (changes?: number) => void answer.then(a => {
+    if (!a) return;
+    const { parts, ...row } = a;
+    record(sid, [{ ...row, task: "outline", threshold: THRESHOLDS.outline, mode, detail: { ...parts, changes } }]);
+  }).catch(e => console.warn("[decisions] Gliederungsprüfung nicht protokolliert", e));
+  const skip = mode === "on" && !!(await answer)?.would;
+  if (skip) log();
+  return { skip, settle: log };
 }

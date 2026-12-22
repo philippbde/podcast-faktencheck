@@ -1,8 +1,8 @@
 import type { Answer, DecisionRequest, Question } from "./openai-decisions";
-import type { Claim, Source, TopicAssessment } from "./types";
-import { VERDICT_LABEL } from "./tree";
+import type { Claim, Snapshot, Source, TopicAssessment } from "./types";
+import { currentThread, VERDICT_LABEL } from "./tree";
 
-/** Fragetexte der Decisions API. Bei jeder Änderung die Version erhöhen, sonst vermischen sich die Messwerte. */
+/** Fragetexte der Decisions API. Bei jeder Änderung einer Frage die Version erhöhen, sonst vermischen sich die Messwerte. */
 export const QUESTIONS_VERSION = "2026-12-22.1";
 
 /** Bei Textvergleichen schnitten Auswahlfragen in Untersuchungen etwas besser ab, deshalb misst das Skript beide Formen. */
@@ -129,4 +129,55 @@ export function assessmentRequest(previous: Pick<TopicAssessment, "thesis" | "po
       { type: "predicate", name: "beleglage", instructions: "Ändern die neuen Aussagen und Urteile, wie gut die These belegt ist?" },
     ],
   };
+}
+
+// ---------------------------------------------------------------- Themensprung
+
+const joined = (segs: { text: string }[]) => segs.map(s => s.text).join(" ");
+
+export interface ShiftInput {
+  /** Gesprächsstil, ohne Folgentitel und Sprechernamen */
+  profile?: string;
+  thread: { topic?: string; aspect: string; group: string | null; text: string };
+  before: { text: string }[];
+  segs: { text: string }[];
+}
+export function shiftRequest({ profile, thread, before, segs }: ShiftInput): DecisionRequest {
+  return {
+    system: "Du erkennst in einem laufenden Gespräch, ob ein neues Thema beginnt." + MATERIAL,
+    data: {
+      ...(profile ? { gespraechsstil: cut(profile, 500) } : {}),
+      laufendes_thema: { bereich: cut(thread.topic, 160), unterthema: cut(thread.aspect, 160), ...(thread.group ? { gespraechsstrang: cut(thread.group, 160) } : {}), ...(thread.text ? { worum_es_geht: cut(thread.text, 400) } : {}) },
+      vorher: joined(before).replace(/\s+/g, " ").trim().slice(-600),
+      neuer_abschnitt: cut(joined(segs), 3000),
+    },
+    questions: [{ type: "predicate", name: "themensprung", instructions: "Beginnt im neuen Abschnitt ein anderer Gesprächsgegenstand als das laufende Thema, etwa die nächste Meldung, eine neue Interviewfrage oder ein neuer Streitpunkt? Beispiele, Einwände, Vergleiche, Rückfragen und kurze Abschweifungen zum laufenden Thema sind kein Wechsel." }],
+  };
+}
+
+// ---------------------------------------------------------------- Gliederungsprüfung bei Bedarf
+
+/** Neueste Aussagen, die die Anfrage höchstens zeigt. */
+const OUTLINE_CLAIMS = 120;
+export function outlineRequest(s: Pick<Snapshot, "session" | "topics" | "aspects" | "claims">, segs: { text: string }[]): DecisionRequest {
+  const shown = new Set([...s.claims].sort((a, b) => b.start - a.start).slice(0, OUTLINE_CLAIMS));
+  return {
+    system: "Du entscheidest, ob die Gliederung eines Gesprächs überarbeitet werden muss." + MATERIAL,
+    data: {
+      ...(s.session.profile ? { gespraechsstil: cut(s.session.profile, 500) } : {}),
+      gliederung: s.topics.map(t => ({ thema: cut(t.title, 160), unterthemen: s.aspects.filter(a => a.topicId === t.id).map(a => ({ titel: cut(a.title, 160),
+        aussagen: s.claims.filter(c => c.aspectId === a.id && shown.has(c)).map(c => ({ text: cut(c.text, 220), ...(c.researchGroup ? { strang: cut(c.researchGroup, 120) } : {}) })) })) })),
+      neues_transkript: cut(joined(segs), 14_000),
+    },
+    questions: [
+      { type: "predicate", name: "umbau", instructions: "Muss die Gliederung umgebaut werden, weil eine Aussage erkennbar unter dem falschen Unterthema steht, zwei Aussagen dasselbe behaupten oder ein zusammenhängender Gesprächsstrang auf mehrere Stränge oder Themen verteilt ist?" },
+      { type: "predicate", name: "nachtrag", instructions: "Enthält das neue Transkript eine für das Gespräch wesentliche, überprüfbare Tatsachenbehauptung, die in keiner Aussage der Gliederung vorkommt?" },
+    ],
+  };
+}
+
+/** Eingabe für den Themensprung aus dem Stand vor dem Abschnitt. */
+export function shiftInput(s: Snapshot, before: { text: string }[], segs: { text: string }[]): ShiftInput | undefined {
+  const thread = currentThread(s);
+  return thread && { profile: s.session.profile, before, segs, thread: { topic: thread.topic?.title, aspect: thread.aspect.title, group: thread.group, text: thread.text } };
 }
