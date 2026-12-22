@@ -9,7 +9,7 @@ import { recordingFetch } from "./limits";
 import { CliError, runClaudeCli } from "./claude-cli";
 import { takeRequest, type RequestInfo } from "./calltrace";
 import { SEARCH_USD, tokenCost } from "./prices";
-import { contextAt, fmtTime, resolveSpeaker, speakerRun, VERDICT_LABEL } from "./tree";
+import { contextAt, currentThread, fmtTime, resolveSpeaker, speakerRun, VERDICT_LABEL } from "./tree";
 import type { Claim, ConversationContext, ConversationSubject, Snapshot, Source, TopicAssessment, Verdict } from "./types";
 
 const PROMPT_VERDICT_LABEL = { ...VERDICT_LABEL, partly: "Teilweise" };
@@ -314,21 +314,22 @@ function treeForPrompt(s: Snapshot, selected?: Set<string>): string {
 }
 
 /** Das Gesprächsthema, bei dem das Gespräch zuletzt war – die Gliederung führt es fort, bis ein echter Themensprung kommt. */
-function currentThreadBlock(s: Snapshot) {
-  const latest = (s.contexts ?? []).reduce<ConversationContext | undefined>((a, c) => c.current && (!a || a.at <= c.at) ? c : a, undefined);
-  const last = [...s.claims].sort((a, b) => b.start - a.start)[0];
-  const aspectId = latest?.researchGroup ? latest.ownerId : last?.aspectId;
-  const group = latest ? latest.researchGroup : last?.researchGroup ?? null;
-  const aspect = s.aspects.find((a) => a.id === aspectId) ?? s.aspects.find((a) => a.topicId === latest?.ownerId);
-  if (!aspect) return "";
-  const topic = s.topics.find((t) => t.id === aspect.topicId);
+function currentThreadBlock(s: Snapshot, shift?: "new" | "same") {
+  const thread = currentThread(s);
+  if (!thread) return "";
+  const { topic, aspect, group, text } = thread;
   return `\n<laufendes_gespraechsthema>
 Themenbereich ${topic?.id}: ${topic?.title}
 Aspekt ${aspect.id}: ${aspect.title}
-Gesprächsthema (research_group): ${group ? `„${group}“` : "(keins)"}${latest?.text ? `\nWorum es geht: ${latest.text}` : ""}
-Führe es fort, solange das neue Transkript beim selben Gegenstand bleibt.
+Gesprächsthema (research_group): ${group ? `„${group}“` : "(keins)"}${text ? `\nWorum es geht: ${text}` : ""}
+Führe es fort, solange das neue Transkript beim selben Gegenstand bleibt.${shift ? "\n" + SHIFT_HINT[shift] : ""}
 </laufendes_gespraechsthema>`;
 }
+/** Hinweis der Decisions API (Themensprung). Entscheiden muss weiter die Gliederung am Transkript. */
+const SHIFT_HINT = {
+  new: "Eine Vorprüfung hält einen Themensprung im neuen Transkript für wahrscheinlich. Prüfe am Wortlaut, ob und ab welcher Stelle er stattfindet.",
+  same: "Eine Vorprüfung hält das neue Transkript für eine Fortsetzung dieses Themas. Weiche davon nur ab, wenn der Wortlaut klar ein neues Thema zeigt.",
+};
 
 /** Form des Gesprächs und Wunsch des Hörers: danach richten sich Zuschnitt und Gewichtung. */
 function profileBlock(s: Snapshot) {
@@ -347,6 +348,8 @@ export async function analyzeChunk(
   final: boolean,
   signal?: AbortSignal,
   refine = false,
+  /** Vorprüfung der Decisions API: neues Thema oder Fortsetzung. */
+  shift?: "new" | "same",
 ): Promise<{ analysis: Analysis; cost: Spend[] }> {
   const sp = (id: string) => {
     const x = s.speakers.find((y) => y.id === id);
@@ -366,7 +369,7 @@ export async function analyzeChunk(
     contextBlock(s),
     profileBlock(s),
     `\n<gliederung>\n${treeForPrompt(s, selected)}\n</gliederung>`,
-    currentThreadBlock(s),
+    currentThreadBlock(s, shift),
     voicesBlock(s),
     `\n<sprecherbelege>\n${s.speakers.map((speaker) => {
       const said = s.segments.filter((seg) => seg.speakerId === speaker.id);

@@ -10,7 +10,7 @@ import { liveRun, saveLiveBatch, type LiveBatch } from "./live-ingest";
 import { downloadEpisode, episodeFile } from "./episodefile";
 import { stricter } from "./checklevels";
 import { checkValue } from "./check-rule";
-import { covered, doubtful, drawSample, needsAssessment, needsControl, recordControl, selectClaims, worthOf, type Selection } from "./decision-tasks";
+import { covered, doubtful, drawSample, needsAssessment, needsControl, outlineChanges, outlineCheck, recordControl, selectClaims, topicShift, worthOf, type Selection } from "./decision-tasks";
 import { partnersOf } from "./decide";
 import { clearPause, pauseActive, stagePause } from "./pause";
 import { PAUSED, pauseText } from "./subscription-limit";
@@ -42,6 +42,8 @@ interface Runner {
   refinementRetryAt?: number;
   /** Kontrolldurchgang: nach einem Fehler erst ab diesem Zeitpunkt erneut */
   reviewRetryAt?: number;
+  /** Letzte Gliederungsprüfung ausgelassen (Decisions): Beginn des ungeprüften Abschnitts */
+  skippedFrom?: number;
   /** Für die Aktivitätsanzeige */
   analyzingSince?: number;
   /** Läuft gerade ein Kontrolldurchgang? (Für die Fortschrittsanzeige) */
@@ -360,6 +362,10 @@ async function pump(r: Runner) {
     }
     if (r.ended && !r.backlog.length && !r.refinement?.length && !((r.retryAt ?? 0) > Date.now())) {
       // Vor dem Abschluss noch den unkontrollierten Rest durchgehen.
+      if (r.skippedFrom !== undefined) {
+        meta(r.sessionId, { reviewedUntil: r.skippedFrom });
+        r.skippedFrom = undefined;
+      }
       while (reviewDue(r, REVIEW_REST) && await review(r, REVIEW_REST));
       // Gliederungsprüfung, Abschluss und Übersicht nicht auslassen, sondern nach dem Abo-Limit nachholen.
       const s = getSnapshot(r.sessionId);
@@ -411,12 +417,23 @@ async function reviewNow(r: Runner, due: number): Promise<boolean> {
   r.analyzingSince = t0;
   r.reviewingSince = t0;
   try {
+    // Nie zwei Prüfungen nacheinander auslassen und nie die letzte vor dem Abschluss.
+    const check = await outlineCheck(sid, s, segs, due > REVIEW_REST && r.skippedFrom === undefined);
+    signal.throwIfAborted();
+    if (check?.skip) {
+      r.skippedFrom = s.session.reviewedUntil ?? 0;
+      meta(sid, { reviewedUntil: segs[segs.length - 1].end });
+      refreshOverview(sid, false);
+      return true;
+    }
     const { review: found, cost } = await reviewOutline(s, segs, signal);
     const callId = addClaudeCost(sid, "Kontrollgang", cost, { startedAt: t0, refs: spanOf(segs) });
     signal.throwIfAborted();
     const selection = await selectClaims(sid, getSnapshot(sid) ?? s, found.claims, effectiveCheck(s.session).threshold);
     signal.throwIfAborted();
+    check?.settle(outlineChanges(getSnapshot(sid) ?? s, found));
     withCause({ stage: "Kontrollgang", callId }, () => applyReview(sid, found, segs, {}, selection));
+    r.skippedFrom = undefined;
     sampleLater(sid, selection);
     meta(sid, { reviewedUntil: segs[segs.length - 1].end });
     r.reviewRetryAt = undefined;
@@ -632,11 +649,13 @@ async function analyze(sid: string, segs: Segment[], final: boolean, signal: Abo
   const s = getSnapshot(sid)!;
   segs = segs.map((seg) => s.segments.find((x) => x.id === seg.id) ?? seg);
   const before = s.segments.filter((x) => !segs.some((y) => y.id === x.id) && x.start < (segs[0]?.start ?? Infinity)).slice(-4);
+  const shift = final || refine ? undefined : await topicShift(sid, s, before, segs);
+  signal.throwIfAborted();
   let res: { analysis: Analysis; cost: Spend[] };
   const t0 = Date.now();
   const audioSec = segs.length ? segs[segs.length - 1].end - segs[0].start : 0;
   try {
-    res = await analyzeChunk(s, segs, before, final, signal, refine);
+    res = await analyzeChunk(s, segs, before, final, signal, refine, shift?.hint);
   } catch (e) {
     addClaudeCost(sid, "Gliederung", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e, refs: { ...spanOf(segs), detail: refine ? "refine" : final ? "final" : undefined } });
     traceAnalysis(sid, { at: Date.now(), ms: Date.now() - t0, segments: segs.length, audioSec, error: e instanceof Error ? e.message : String(e) });
@@ -653,6 +672,7 @@ async function analyze(sid: string, segs: Segment[], final: boolean, signal: Abo
   const selection = await selectClaims(sid, getSnapshot(sid) ?? s, analysis.claims, effectiveCheck(s.session).threshold);
   signal.throwIfAborted();
   applyAnalysis(sid, analysis, segs, refine, selection);
+  shift?.settle(getSnapshot(sid)!);
   sampleLater(sid, selection);
   if (!refine) {
     const notes = discoveryNotes(getSnapshot(sid)!, final);

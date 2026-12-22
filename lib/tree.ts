@@ -524,3 +524,13 @@ export function restructure(s: Snapshot, plan: Restructure, before: Snapshot = s
     session: { ...s.session, currentTopicId: topics.some((t) => t.id === current) ? current : undefined },
   };
 }
+
+/** Der Gesprächsstrang, bei dem das Gespräch zuletzt war. */
+export function currentThread(s: Pick<Snapshot, "topics" | "aspects" | "claims" | "contexts">) {
+  const latest = (s.contexts ?? []).reduce<ConversationContext | undefined>((a, c) => c.current && (!a || a.at <= c.at) ? c : a, undefined);
+  const last = [...s.claims].sort((a, b) => b.start - a.start)[0];
+  const aspectId = latest?.researchGroup ? latest.ownerId : last?.aspectId;
+  const group = latest ? latest.researchGroup : last?.researchGroup ?? null;
+  const aspect = s.aspects.find((a) => a.id === aspectId) ?? s.aspects.find((a) => a.topicId === latest?.ownerId);
+  return aspect && { topic: s.topics.find((t) => t.id === aspect.topicId), aspect, group: group || null, text: latest?.text ?? "" };
+}

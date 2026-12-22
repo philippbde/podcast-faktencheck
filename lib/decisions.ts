@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /** Aufgaben der Decisions API. Sie steuert nur Auswahl und Aufwand, nie Urteile oder Texte.
- * `measured`/`passed`: Ergebnis des Messlaufs vom 22.12.2026 (docs/sanierungsplan.md). */
+ * `measured`/`passed`: Ergebnis des Messlaufs vom 22.12.2026 (docs/sanierungsplan.md), null = noch nicht gemessen. */
 export const tasks = {
   selection: { title: "Prüfauswahl", description: "Zweifelhafte und zentrale Aussagen kommen zuerst dran.", effect: "wären in anderer Auswahl gelandet",
     measured: "Findet Problemfälle nicht besser als der Zufall, eine einfache Regel ohne KI schneidet besser ab", passed: false },
@@ -13,6 +13,10 @@ export const tasks = {
     measured: "Zu wenige Fälle zum Messen, zuerst beobachten", passed: null },
   together: { title: "Gemeinsam prüfen", description: "Aussagen zum selben Sachverhalt teilen sich eine Recherche.", effect: "Paare wären zusammen geprüft worden",
     measured: "63 % der erkannten Paare stimmten. Ziel: 95 %", passed: false },
+  shift: { title: "Themensprung", description: "Die Gliederung bekommt den Hinweis, ob das laufende Thema weitergeht oder ein neues beginnt. Entscheiden muss sie selbst.", effect: "Abschnitte, in denen die Gliederung anders entschied als der Hinweis",
+    measured: "Hinweis „neues Thema“ zu 80 % richtig, „läuft weiter“ nur zu 51 %. Ziel: je 85 %", passed: false },
+  outline: { title: "Gliederungsprüfung bei Bedarf", description: "Ist nichts umzubauen oder nachzutragen, entfällt eine regelmäßige Prüfung. Nie zwei nacheinander, und zum Schluss wird immer geprüft.", effect: "Gliederungsprüfungen wären entfallen",
+    measured: null, passed: null },
 } as const;
 export type Task = keyof typeof tasks;
 export const taskIds = Object.keys(tasks) as Task[];
@@ -31,7 +35,7 @@ export function readDecisionConfig(value: unknown): DecisionConfig {
   return parsed.success ? parsed.data : defaults;
 }
 
-/** Vorläufige Schwellen. Im Messlauf vom 22.12.2026 erreichte keine der vier gemessenen Aufgaben ihr Ziel. */
+/** Vorläufige Schwellen. Im Messlauf vom 22.12.2026 erreichte keine der fünf gemessenen Aufgaben ihr Ziel. */
 export const THRESHOLDS = {
   /** Unter dieser Wahrscheinlichkeit gilt ein Urteil als nicht gestützt. */
   verdict: 0.4,
@@ -41,6 +45,10 @@ export const THRESHOLDS = {
   assessment: 0.3,
   /** Ab hier gelten zwei Aussagen als derselbe Sachverhalt. */
   together: 0.8,
+  /** Ab hier gilt ein Themensprung als wahrscheinlich, unter dem Gegenwert (0,2) eine Fortsetzung. Dazwischen kein Hinweis. */
+  shift: 0.8,
+  /** Ab hier gibt es an der Gliederung etwas zu tun. */
+  outline: 0.3,
 };
 
 /** Kosten aller Decisions-Anfragen je Kalendertag ($). */

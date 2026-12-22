@@ -187,3 +187,13 @@ test('a nearby related claim can reuse original search text without sharing it w
   assert.doesNotMatch(calls[3].prompt, /Belegte Werkzeugauszüge/);
   assert.equal(batch.results.size, 2);
 });
+
+test('die Gliederung bekommt einen Hinweis zum Themensprung nur, wenn es einen gibt', async () => {
+  const { api, calls } = claude({}, () => ({}));
+  const s = session('s10');
+  for (const shift of [undefined, 'new', 'same']) await api.analyzeChunk(s, s.segments, [], false, undefined, false, shift).catch(() => {}); // nur die Anfrage zählt
+  assert.equal(calls.length, 3);
+  assert.doesNotMatch(calls[0].prompt, /Vorprüfung/);
+  assert.match(calls[1].prompt, /Vorprüfung hält einen Themensprung/);
+  assert.match(calls[2].prompt, /Vorprüfung hält das neue Transkript für eine Fortsetzung/);
+});

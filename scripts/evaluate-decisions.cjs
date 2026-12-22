@@ -1,5 +1,5 @@
 // Messlauf für die Decisions API (docs/sanierungsplan.md, Paket 4) an gespeicherten Aussagen.
-//   node scripts/evaluate-decisions.cjs [--db data/app.db] [--out data/messung] [--limit 0.25] [--run]
+//   node scripts/evaluate-decisions.cjs [--db data/app.db] [--out data/messung] [--limit 0.25] [--only themensprung] [--run]
 // Ohne --run geht keine Anfrage hinaus: Es werden nur Testmengen und Kosten geschätzt. Die Datenbank wird nur gelesen.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -68,7 +68,7 @@ function thresholdFor(rows, maxAlarm = 0.1) {
 const quantile = (values, share) => values.length ? [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * share))] : null;
 const mean = values => values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
 
-module.exports = { auc, bootstrap, thresholdFor, shuffle, quantile };
+module.exports = { auc, bootstrap, thresholdFor, shuffle, quantile, shiftScore };
 
 // ---------------------------------------------------------------- Testmengen
 
@@ -116,7 +116,87 @@ function pairCases(rows) {
     .map(({ a, b, overlap }) => ({ a: a.id, b: b.id, textA: a.text, textB: b.text, overlap: Math.round(overlap * 100) / 100, gemeinsam: null }));
 }
 
+// ---------------------------------------------------------------- Themensprung
+
+const WINDOW = 60;
+/** Gesprächsfenster vergangener Folgen. Als richtig gilt, ob die fertige (kontrollierte) Gliederung den Gesprächsstrang wechselt. */
+function shiftCases(file) {
+  const d = new DatabaseSync(file, { readOnly: true });
+  try {
+    const all = sql => d.prepare(sql).all();
+    const names = new Map(all('SELECT a.id, a.title aspect, t.title topic FROM aspects a JOIN topics t ON t.id = a.topic_id').map(r => [r.id, r]));
+    const claims = Map.groupBy(all('SELECT session_id sid, start, aspect_id aspect, research_group grp FROM claims WHERE by_user = 0 ORDER BY start'), r => r.sid);
+    const segments = Map.groupBy(all("SELECT g.session_id sid, g.start, g.text, s.profile FROM segments g JOIN sessions s ON s.id = g.session_id WHERE s.source <> 'demo' ORDER BY g.start"), r => r.sid);
+    const key = c => JSON.stringify([c.aspect, c.grp || null]);
+    return [...segments].flatMap(([sid, own]) => {
+      const facts = claims.get(sid) ?? [], out = [];
+      for (let from = own[0].start + WINDOW; from < own.at(-1).start; from += WINDOW) {
+        const inside = x => x.start >= from && x.start < from + WINDOW;
+        const last = facts.findLast(c => c.start < from), fresh = facts.filter(inside), segs = own.filter(inside), name = last && names.get(last.aspect);
+        if (!name || !fresh.length || !segs.length) continue;
+        out.push({ sid, from, jumped: fresh.some(c => key(c) !== key(last)), request: Q.shiftRequest({ profile: own[0].profile, before: own.filter(x => x.start < from).slice(-4), segs,
+          thread: { topic: name.topic, aspect: name.aspect, group: last.grp || null, text: '' } }) });
+      }
+      return out;
+    });
+  } finally { d.close(); }
+}
+/** Nur eindeutige Antworten zählen: ab `t` Sprung, bis 1 − t Fortsetzung. */
+function shiftScore(rows, t) {
+  const clear = rows.filter(r => r.p >= t || r.p <= 1 - t);
+  const part = own => ({ anzahl: own.length, richtig: own.length ? own.filter(r => (r.p >= t) === r.jumped).length / own.length : null });
+  return { faelle: rows.length, spruenge: rows.filter(r => r.jumped).length, eindeutig: rows.length ? clear.length / rows.length : null,
+    sprung: part(clear.filter(r => r.p >= t)), fortsetzung: part(clear.filter(r => r.p < t)), auc: auc(rows.map(r => ({ ...r, problem: r.jumped })), r => r.p) };
+}
+
 // ---------------------------------------------------------------- Ablauf
+
+const tokens = j => JSON.stringify(j.request).length / 3;
+function announce(jobs, limit) {
+  console.table(Object.fromEntries([...Map.groupBy(jobs, j => j.name)].map(([name, own]) => [name, { anfragen: own.length, tokens: Math.round(own.reduce((n, j) => n + tokens(j), 0)) }])));
+  console.log(`Geschätzte Kosten: ${(jobs.reduce((n, j) => n + tokens(j), 0) * 0.1 / 1e4).toFixed(1)} US-Cent, Stopp bei ${(limit * 100).toFixed(0)} US-Cent.`);
+}
+
+/** Stellt die Anfragen und bleibt dabei unter der Kostengrenze. */
+async function runJobs(jobs, limit, root) {
+  for (const env of ['.env.local', '.env']) if (fs.existsSync(path.join(root, env))) process.loadEnvFile(path.join(root, env));
+  const { decide } = require('../lib/openai-decisions.ts');
+  let usd = 0, failed = 0, next = 0, stopped = '', inFlight = 0;
+  const times = [];
+  await Promise.all(Array.from({ length: PARALLEL }, async () => {
+    while (next < jobs.length && !stopped) {
+      const job = jobs[next++];
+      const reserve = tokens(job) * 0.2 / 1e6;
+      if (usd + inFlight + reserve > limit) { stopped = 'Kostengrenze erreicht'; break; }
+      inFlight += reserve;
+      try {
+        const { answers, spend, ms } = await decide(job.request, { timeoutMs: 15_000 });
+        usd += spend.tokensUsd;
+        times.push(ms);
+        job.keep(answers);
+      } catch (e) {
+        // Ohne Kontofreischaltung scheitert schon die erste Anfrage: nicht weiter anfragen.
+        if (++failed >= 5 && !times.length) stopped = e.message;
+      } finally { inFlight -= reserve; }
+    }
+  }));
+  return { usd, failed, stopped, times };
+}
+
+async function measureShift({ file, out, limit, root, run }) {
+  const cases = shuffle(shiftCases(file), 51).slice(0, 300), rows = [];
+  const jobs = cases.map(({ request, ...c }) => ({ name: 'Themensprung', request, keep: a => { const p = Q.yes(a, 'themensprung'); if (p !== undefined) rows.push({ ...c, p }); } }));
+  announce(jobs, limit);
+  console.log(`${cases.filter(c => c.jumped).length} von ${cases.length} Fenstern mit Themenwechsel aus ${new Set(cases.map(c => c.sid)).size} Folgen.`);
+  if (!run) return console.log('Keine Anfrage gestellt. Mit --run startet der kostenpflichtige Messlauf.');
+  const { usd, failed, stopped, times } = await runJobs(jobs, limit, root);
+  const { THRESHOLDS } = require('../lib/decisions.ts');
+  const result = { version: Q.QUESTIONS_VERSION, at: new Date().toISOString(), stopped, usd, requests: times.length, failed, ms: { median: quantile(times, 0.5), slow: quantile(times, 0.95) },
+    themensprung: shiftScore(rows, THRESHOLDS.shift) };
+  fs.mkdirSync(out, { recursive: true });
+  fs.writeFileSync(path.join(out, `themensprung-${result.at.slice(0, 16).replace(/[:T]/g, '-')}.json`), JSON.stringify({ ...result, roh: rows }, null, 1));
+  console.log(JSON.stringify(result, null, 2));
+}
 
 async function main() {
   const args = process.argv.slice(2);
@@ -125,6 +205,7 @@ async function main() {
   const file = path.resolve(opt('--db', path.join(root, 'data/app.db')));
   const out = path.resolve(opt('--out', path.join(root, 'data/messung')));
   const limit = Math.min(0.25, Number(opt('--limit', '0.25')) || 0);
+  if (opt('--only') === 'themensprung') return measureShift({ file, out, limit, root, run: args.includes('--run') });
   const all = load(file);
   const checked = all.filter(r => CHECKED.includes(r.verdict) || r.verdict === 'unsupported');
   const half = split(checked);
@@ -165,34 +246,12 @@ async function main() {
     }
   }
 
-  const tokens = j => JSON.stringify(j.request).length / 3;
-  console.table(Object.fromEntries([...Map.groupBy(jobs, j => j.name)].map(([name, own]) => [name, { anfragen: own.length, tokens: Math.round(own.reduce((n, j) => n + tokens(j), 0)) }])));
+  announce(jobs, limit);
   console.log(`${checked.length} geprüfte Aussagen, davon ${checked.filter(r => r.problem).length} Problemfälle aus ${half.size} Folgen.`);
-  console.log(`Geschätzte Kosten: ${(jobs.reduce((n, j) => n + tokens(j), 0) * 0.1 / 1e4).toFixed(1)} US-Cent, Stopp bei ${(limit * 100).toFixed(0)} US-Cent.`);
   console.log(`Paare mit Soll-Antwort: ${pairs.length} (einzutragen in ${pairFile}).`);
   if (!args.includes('--run')) return console.log('Keine Anfrage gestellt. Mit --run startet der kostenpflichtige Messlauf.');
 
-  for (const env of ['.env.local', '.env']) if (fs.existsSync(path.join(root, env))) process.loadEnvFile(path.join(root, env));
-  const { decide } = require('../lib/openai-decisions.ts');
-  let usd = 0, failed = 0, next = 0, stopped = '', inFlight = 0;
-  const times = [];
-  await Promise.all(Array.from({ length: PARALLEL }, async () => {
-    while (next < jobs.length && !stopped) {
-      const job = jobs[next++];
-      const reserve = tokens(job) * 0.2 / 1e6;
-      if (usd + inFlight + reserve > limit) { stopped = 'Kostengrenze erreicht'; break; }
-      inFlight += reserve;
-      try {
-        const { answers, spend, ms } = await decide(job.request, { timeoutMs: 15_000 });
-        usd += spend.tokensUsd;
-        times.push(ms);
-        job.keep(answers);
-      } catch (e) {
-        // Ohne Kontofreischaltung scheitert schon die erste Anfrage: nicht weiter anfragen.
-        if (++failed >= 5 && !times.length) stopped = e.message;
-      } finally { inFlight -= reserve; }
-    }
-  }));
+  const { usd, failed, stopped, times } = await runJobs(jobs, limit, root);
 
   const rows = checked.filter(r => selection.de.has(r.id)).map(r => ({ ...r, d: selection.de.get(r.id), en: selection.en.get(r.id), rule: ruleScore(r), half: half.get(r.sid) }));
   const tune = rows.filter(r => r.half === 'einstellen'), test = rows.filter(r => r.half === 'kontrolle');

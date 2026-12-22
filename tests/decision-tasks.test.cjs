@@ -199,3 +199,64 @@ test('Kennzahlen des Messlaufs', () => {
   assert.equal(bootstrap(rows, r => r.good, r => r.bad, 50), 1);
   assert.equal(thresholdFor([{ ok: true, p: 0.8 }, { ok: true, p: 0.9 }]), 0.8);
 });
+
+const talk = (extra = {}) => ({
+  session: { id: 's', title: 'Geheimer Titel', mode: 'live', profile: 'Nachrichtenrunde' }, speakers: [], segments: [],
+  topics: [{ id: 't', title: 'Energie', position: 0 }], aspects: [{ id: 'a', topicId: 't', title: 'Strompreise', position: 0 }, { id: 'b', topicId: 't', title: 'Gas', position: 1 }],
+  claims: [stored('c1', { aspectId: 'a', researchGroup: 'Netzentgelte', start: 10 })],
+  contexts: [{ ownerId: 'a', researchGroup: 'Netzentgelte', at: 10, text: 'Es geht um Netzentgelte.', centralClaimId: null, current: true }], ...extra });
+const spoken = [{ id: 'g1', text: 'Kommen wir zur nächsten Meldung.' }];
+const settled = () => new Promise(resolve => setTimeout(resolve, 5));
+
+test('Themensprung: Beobachten gibt keinen Hinweis und vergleicht mit der Gliederung', async t => {
+  const w = world(t, { shift: 'observe' }, () => 0.9);
+  const before = talk();
+  const shift = await w.tasks.topicShift('s', before, [], spoken);
+  assert.equal(shift.hint, undefined);
+  shift.settle(talk({ claims: [...before.claims, stored('c2', { aspectId: 'a', researchGroup: 'Netzentgelte', start: 20 })] }));
+  await settled();
+  const [row] = w.rows('shift');
+  assert.equal(row.would, 1, 'Hinweis „neues Thema“, die Gliederung blieb beim alten');
+  assert.deepEqual(JSON.parse(row.detail), { hint: 'new', jumped: false, from: 'g1', to: 'g1' });
+  assert.ok(!JSON.stringify(w.requests[0].body).includes('Geheimer Titel'));
+  assert.match(w.load('./decide').decisionReport().tasks.shift.note, /Eindeutig waren 1 Antworten, bei 0/);
+  assert.equal(await w.tasks.topicShift('s', talk({ session: { ...before.session, mode: 'complete' } }), [], spoken), undefined);
+  assert.equal(await w.tasks.topicShift('s', talk({ topics: [], aspects: [], claims: [], contexts: [] }), [], spoken), undefined);
+  assert.equal(w.requests.length, 1);
+});
+
+test('Themensprung: aktiv kommt nur bei eindeutiger Antwort ein Hinweis', async t => {
+  for (const [p, hint] of [[0.85, 'new'], [0.5, undefined], [0.1, 'same']]) {
+    const w = world(t, { shift: 'on' }, () => p);
+    assert.equal((await w.tasks.topicShift('s', talk(), [], spoken)).hint, hint);
+  }
+  const w = world(t, { shift: 'on' });
+  w.net.fail = true;
+  assert.equal((await w.tasks.topicShift('s', talk(), [], spoken)).hint, undefined, 'ohne Antwort wie bisher');
+});
+
+test('Gliederungsprüfung: aktiv entfällt sie nur, wenn beide Fragen klar Nein ergeben und sie entfallen darf', async t => {
+  const quiet = world(t, { outline: 'on' }, () => 0.1);
+  assert.equal((await quiet.tasks.outlineCheck('s', talk(), spoken, true)).skip, true);
+  await settled();
+  assert.equal(quiet.rows('outline')[0].would, 1);
+  assert.equal(await quiet.tasks.outlineCheck('s', talk(), spoken, false), undefined, 'muss laufen, also keine Frage');
+  assert.equal(await quiet.tasks.outlineCheck('s', talk({ session: { mode: 'live', profile: '' } }), spoken, true), undefined);
+  assert.equal(quiet.requests.length, 1);
+  const missing = world(t, { outline: 'on' }, name => name === 'nachtrag' ? 0.6 : 0);
+  assert.equal((await missing.tasks.outlineCheck('s', talk(), spoken, true)).skip, false);
+  const down = world(t, { outline: 'on' });
+  down.net.fail = true;
+  assert.equal((await down.tasks.outlineCheck('s', talk(), spoken, true)).skip, false);
+});
+
+test('Gliederungsprüfung: Beobachten hält fest, ob eine entfallene Prüfung etwas geändert hätte', async t => {
+  const w = world(t, { outline: 'observe' }, () => 0.1);
+  const s = talk(), none = { claims: [], move_claims: [], merge_claims: [], move_aspects: [], merge_topics: [], weights: [] };
+  const check = await w.tasks.outlineCheck('s', s, spoken, true);
+  assert.equal(check.skip, false);
+  assert.equal(w.tasks.outlineChanges(s, { ...none, move_claims: [{ claim: 'c1', aspect: 'a', research_group: 'Netzentgelte' }], weights: [{ claim: 'c1', aside: false }] }), 0, 'gleicher Platz ist keine Änderung');
+  check.settle(w.tasks.outlineChanges(s, { ...none, move_claims: [{ claim: 'c1', aspect: 'b', research_group: null }] }));
+  await settled();
+  assert.equal(w.load('./decide').decisionReport().tasks.outline.note, '1 davon hätten etwas geändert');
+});

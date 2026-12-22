@@ -72,7 +72,7 @@ export default function DecisionPanel({ initial, hasKey, report, control }: {
         Beim Kontrolltest lagen die Antworten deutlich öfter daneben als im Messlauf. Wieder auf „Beobachten“: {lowered.map(t => tasks[t].title).join(", ")}.
       </p>}
       <p className="mb-4 rounded-xl bg-accent/10 px-4 py-3 text-[13px]">
-        <strong>„Aktiv“ ist derzeit für keine Aufgabe zu empfehlen.</strong> Vier Aufgaben haben im Messlauf ihr Ziel verfehlt, eine ließ sich nicht messen. „Beobachten“ sammelt Antworten, ohne etwas zu ändern.
+        <strong>„Aktiv“ ist derzeit für keine Aufgabe zu empfehlen.</strong> Fünf Aufgaben haben im Messlauf ihr Ziel verfehlt, zwei sind noch nicht gemessen. „Beobachten“ sammelt Antworten, ohne etwas zu ändern.
       </p>
       <Card>
         {taskIds.map(task => (
@@ -80,7 +80,7 @@ export default function DecisionPanel({ initial, hasKey, report, control }: {
             <div className="min-w-0 flex-[1_1_300px]">
               <h2 className="text-[13px] font-medium">{tasks[task].title}</h2>
               <p className="mt-0.5 mb-1.5 text-xs text-ink-2">{tasks[task].description}</p>
-              <p className={`mb-1.5 text-xs ${tasks[task].passed === false ? "text-warn" : "text-ink-2"}`}>Messlauf vom 22.12.2026: {tasks[task].measured}.</p>
+              <p className={`mb-1.5 text-xs ${tasks[task].passed === false ? "text-warn" : "text-ink-2"}`}>{tasks[task].measured ? `Messlauf vom 22.12.2026: ${tasks[task].measured}.` : "Noch nicht gemessen, zuerst beobachten."}</p>
               <Figures task={task} r={report.tasks[task]} />
             </div>
             <fieldset disabled={busy || !hasKey} className="min-w-0 disabled:opacity-50">
@@ -99,7 +99,7 @@ export default function DecisionPanel({ initial, hasKey, report, control }: {
         {report.pausedUntil && <p>Nach mehreren Fehlern pausiert bis {new Date(report.pausedUntil).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })} Uhr.</p>}
         {control.last && <p>Letzter Kontrolltest am {new Date(control.last.at).toLocaleDateString("de-DE")}: {taskIds.filter(t => control.last!.accuracy[t] !== undefined)
           .map(t => `${tasks[t].title} ${percent(control.last!.accuracy[t]!)}`).join(", ")} richtig.{control.due ? " Der nächste läuft bei der nächsten Folge mit." : ""}</p>}
-        <p className="text-ink-2">An OpenAI gehen dafür Aussagen, Zitate, Belegstellen, Einordnungen und die Beschreibung des Gesprächsstils. Folgentitel und die Sprecherliste werden nicht mitgeschickt, Namen können aber in den Texten vorkommen.</p>
+        <p className="text-ink-2">An OpenAI gehen dafür Aussagen, Zitate, Belegstellen, Einordnungen und die Beschreibung des Gesprächsstils, bei „Themensprung“ und „Gliederungsprüfung bei Bedarf“ auch die Gliederung und das laufende Transkript. Folgentitel und die Sprecherliste werden nicht mitgeschickt, Namen können aber in den Texten vorkommen.</p>
       </Card>
     </div>
   );
