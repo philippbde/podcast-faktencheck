@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Settings } from "./settings";
 import type { Spend } from "./claude";
-import { CLAUDE_MODELS, HAIKU, models, OPUS, SONNET, type Model } from "./models";
+import { CLAUDE_MODELS, HAIKU, models, OPUS, SONNET, SONNET_NEW, type Model } from "./models";
 
 export { models, type Model };
 export const stages = {
@@ -62,7 +62,7 @@ export function standard(stage: Stage, st: Defaults): Rule {
   const check = stage === "Faktencheck";
   const abo = check ? st.useSubscription : st.useSubscriptionAux ?? st.useSubscription;
   const light = stage === "Gliederung" || stage === "Gewichtung" || stage === "Sprecherzuordnung";
-  const model = light ? HAIKU : check && st.checkQuality === "thorough" ? OPUS : SONNET;
+  const model = light ? HAIKU : check ? (st.checkQuality === "thorough" ? OPUS : SONNET_NEW) : SONNET;
   return { model, via: abo ? "Abo" : "API", effort: "auto" };
 }
 

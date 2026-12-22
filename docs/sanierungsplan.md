@@ -6,7 +6,7 @@ Stand 22.12.2026, geplant auf Version `4fb847e`. Der Plantext unten ist unverän
 | --- | --- | --- |
 | 1 | `scripts/start.cjs` räumt verwaiste Ordner auf | Backup, Dienstdatei umstellen, App öffnen und prüfen, neue Claude-Anmeldung bis 06.01.2027 |
 | 2 | Pause, Weitermachen, Anzeige, entschärfte Kontrolle, Hinweis vor Ablauf der Anmeldung | ChatGPT als Ersatz: Test bestanden (siehe unten), eintragen nach dem Umstieg auf diese Version |
-| 3 | Modellnamen an einer Stelle, alte Namen übersetzt, GPT-6 Luna statt GPT-4.1 mini, Sonnet 5.6 wählbar | Entscheidung über Sonnet 5.6 als Standard (siehe unten). Opus 5.6 ist nicht verglichen |
+| 3 | Modellnamen an einer Stelle, alte Namen übersetzt, GPT-6 Luna statt GPT-4.1 mini, Sonnet 5.6 wählbar | Sonnet 5.6 ist Standard für Faktenchecks (siehe unten). Opus 5.6 ist nicht verglichen |
 | 4 | OpenAI-Key in den Einstellungen, Anschluss, Fragen, einfache Regel, Messskript | Nichts. Der Messlauf ist durch (siehe unten) |
 | 5 | Protokoll, Einbaustellen, Seite „Decisions“, Stichprobe | Nur „Einordnung bei Bedarf“ käme zum Beobachten infrage |
 | 6 | Alle fünf Schalter samt Kontrolltest, ab Werk „Aus“ | Freischalten entfällt vorerst. Entscheidung, ob die einfache Regel die Prüfauswahl übernimmt |
@@ -14,7 +14,9 @@ Stand 22.12.2026, geplant auf Version `4fb847e`. Der Plantext unten ist unverän
 
 **Vergleich Sonnet 5.5 und 5.6** (acht gespeicherte Aussagen, drei Gliederungsabschnitte, über das Abo): Drei Urteile stimmten überein. Von den fünf abweichenden war 5.6 nach Durchsicht der Begründungen viermal besser belegt, einmal ist es strittig. Je Prüfung brauchte 5.6 im Mittel 2,6 Suchen und 2,3 Abrufe (5.5: 1 und 0), 45 statt 14 Sekunden und 0,106 $ statt 0,048 $ zum Listenpreis.
 
-**Sonnet 5.6 mit knappem Recherchebudget** (dieselben acht Aussagen, höchstens zwei gleichzeitige Suchen und ein Seitenabruf): 25 statt 45 Sekunden, 1,9 Suchen, 0,9 Abrufe und 0,069 $ je Prüfung. Die vier besser belegten Urteile blieben erhalten. Das Budget gilt in der App für einzelne Aussagen, für Gruppen, Nachprüfungen und gründliche Prüfungen ist es nicht getestet und nicht aktiv. Beide Regeln aus Paket 3 sind damit erfüllt. Gegenüber 5.5 im selben Test bleiben rund 45 % mehr Verbrauch, deshalb ist 5.5 bis zu deiner Entscheidung Standard.
+**Sonnet 5.6 mit knappem Recherchebudget** (dieselben acht Aussagen, höchstens zwei gleichzeitige Suchen und ein Seitenabruf): 25 statt 45 Sekunden, 1,9 Suchen, 0,9 Abrufe und 0,069 $ je Prüfung. Die vier besser belegten Urteile blieben erhalten. Das Budget gilt in der App für einzelne Aussagen, für Gruppen, Nachprüfungen und gründliche Prüfungen ist es nicht getestet und nicht aktiv. Beide Regeln aus Paket 3 sind damit erfüllt.
+
+**Fairer Vergleich** (20 neue einzelne Aussagen aus 13 Folgen, beide Modelle mit wortgleichem knappem Budget, blind beurteilt): 5.6 war zehnmal besser, 5.5 einmal, neun waren gleichwertig. Zweimal lieferte 5.5 kein Ergebnis, weil es gar nicht gesucht hat. Je fertiger Prüfung brauchte 5.6 im Mittel 22 Sekunden, 1,9 Suchen, 0,8 Abrufe und 0,070 $, 5.5 kam auf 15 Sekunden, 1,4 Suchen, 0,1 Abrufe und 0,055 $. Beurteilt hat Claude, nicht ein Mensch. Sonnet 5.6 ist deshalb Standard für Faktenchecks, für alle anderen Aufgaben bleibt 5.5.
 
 **Messlauf Decisions API** (1.376 Anfragen, 11,3 US-Cent, keine Ausfälle, im Mittel 0,2 Sekunden):
 
