@@ -43,6 +43,7 @@ for (const mode of ['complete', 'follow']) {
     useStore.getState = () => store;
     let refs = 0;
     const { Player } = load('components/Runtime.tsx', {
+      '@/lib/subscription-limit': { PAUSED: 'Claude-Abo pausiert', pauseText: () => '' },
       react: { useRef: () => refs++ === 0 ? { current: { currentTime: 42 } } : { current: -1 }, useEffect() {} },
       './Overlays': {}, '@/lib/tabRemote': {}, '@/lib/store': { useStore }, '@/lib/checklevels': {}, './CheckLevel': {}, '@/lib/tree': {},
     }, { fetch: (...args) => { requests.push(args); return Promise.resolve(); } }, '\nexports.Player = Player;');

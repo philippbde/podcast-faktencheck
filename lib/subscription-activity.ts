@@ -1,4 +1,5 @@
 import { db } from "./db";
+import { RESUME_GRACE, type Limit, type PauseScope } from "./subscription-limit";
 
 const kinds = ["five_hour", "seven_day"] as const;
 type Kind = typeof kinds[number];
@@ -51,4 +52,28 @@ export function subscriptionActivity(now = Date.now()) {
     WHERE c.at >= ? AND p.via = 'Abo' AND p.service = 'Claude'
     GROUP BY c.stage ORDER BY tokens DESC, c.stage`).all(new Date(now - 86400_000).toISOString()) as unknown as { stage: string; calls: number; tokens: number }[];
   return { active: [...active.values()], windows, byStage };
+}
+
+// ---------------------------------------------------------------- Pause am Limit
+
+export interface SubscriptionPause { until: number; resumeAt: number }
+
+const applies = (scope: string, model?: string) => scope === "all" || (!!model && model.includes(scope));
+
+/** Merkt sich das Ende der Sperre in der Datenbank, damit ein Neustart sie nicht vergisst. */
+export function pauseSubscription(limit: Limit) {
+  db().prepare(`INSERT INTO subscription_pause (scope, until) VALUES (?, ?) ON CONFLICT(scope) DO UPDATE SET until = max(until, excluded.until)`)
+    .run(limit.scope, limit.until);
+}
+
+/** Pause des Abos für ein Modell; null = Anfragen sind möglich. */
+export function subscriptionPause(model?: string, now = Date.now()): SubscriptionPause | null {
+  const rows = db().prepare("SELECT scope, until FROM subscription_pause WHERE until > ?").all(now - RESUME_GRACE) as unknown as { scope: PauseScope; until: number }[];
+  const until = Math.max(0, ...rows.filter(r => applies(r.scope, model)).map(r => r.until));
+  return until ? { until, resumeAt: until + RESUME_GRACE } : null;
+}
+
+/** Ausdrücklicher neuer Versuch des Nutzers, etwa nach dem Zubuchen von Kontingent. */
+export function clearSubscriptionPause() {
+  db().prepare("DELETE FROM subscription_pause").run();
 }

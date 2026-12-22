@@ -11,6 +11,8 @@ export interface SidebarStatus {
   claude: boolean;
   /** Deepgram-Key ist hinterlegt. */
   deepgram: boolean;
+  /** Hinweis, wenn die Claude-Anmeldung bald abläuft */
+  login?: string;
 }
 
 interface Item {
@@ -70,7 +72,7 @@ function groups(status: SidebarStatus): { title?: string; items: Item[] }[] {
           label: "Claude-Zugang",
           icon: <Sparkles {...ic} />,
           keywords: "abo api anthropic key modus ausweichweg",
-          problem: status.claude ? undefined : "Nicht eingerichtet",
+          problem: status.claude ? status.login : "Nicht eingerichtet",
         },
         {
           href: "/settings#transkription",

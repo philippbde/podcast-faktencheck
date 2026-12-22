@@ -6,6 +6,7 @@ import { useStore } from "@/lib/store";
 import { levelOf, stricter } from "@/lib/checklevels";
 import { useCheckThreshold } from "./CheckLevel";
 import { fmtTime } from "@/lib/tree";
+import { PAUSED, pauseText } from "@/lib/subscription-limit";
 import type { Snapshot } from "@/lib/types";
 
 /** Episoden mit Ton: zweite Zeile der Werkzeugleiste mit dem Player, an denselben Kanten wie der Inhalt. */
@@ -54,11 +55,35 @@ export function SessionNotices({ s }: { s: Snapshot }) {
           <RetryButton id={s.session.id} />
         </div>
       ) : null}
+      {(status === "running" || s.claims.some((c) => c.verdict === "pending")) && <PauseNotice id={s.session.id} className={`${banner} bg-warn/10`} />}
       {source === "live" && (s.session.contextStatus === "running" || s.session.contextStatus === "needs_link" || s.session.contextStatus === "done") && (
         <ContextNotice key={`${s.session.id}:${s.session.contextStatus}`} status={s.session.contextStatus} />
       )}
       {throttle === "on" && <ThrottleNotice id={s.session.id} className={`${banner} bg-warn/10`} />}
     </>
+  );
+}
+
+/** Abo-Limit erreicht: Die App wartet und holt alles nach. */
+function PauseNotice({ id, className }: { id: string; className: string }) {
+  const [until, setUntil] = useState<number | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const load = () => fetch("/api/activity").then((r) => r.json()).then((a) => alive && setUntil(a.pausedUntil ?? null)).catch(() => {});
+    void load();
+    const timer = setInterval(load, 15_000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, []);
+  if (!until) return null;
+  return (
+    <div role="status" className={className}>
+      <Pause size={15} className="shrink-0 text-warn" />
+      <p className="min-w-0 flex-1 text-ink-2">{pauseText(until)} Das Transkript läuft weiter, der Rest wird nachgeholt.</p>
+      <RetryButton id={id} />
+    </div>
   );
 }
 
@@ -131,7 +156,7 @@ function Status({ s }: { s: Snapshot }) {
   // Fehler und Pausen stehen in der Hinweisleiste über dem Inhalt (SessionNotices)
   if (status === "error") return null;
   const pending = s.claims.filter((c) => c.verdict === "pending").length;
-  const parts = [progress.startsWith("Gliederung pausiert") ? "Gliederung pausiert" : progress, pending ? `${pending} ${pending === 1 ? "Aussage wird" : "Aussagen werden"} geprüft` : ""].filter(Boolean);
+  const parts = [progress.startsWith("Gliederung pausiert") ? "Gliederung pausiert" : progress.startsWith(PAUSED) ? PAUSED : progress, pending ? `${pending} ${pending === 1 ? "Aussage wird" : "Aussagen werden"} geprüft` : ""].filter(Boolean);
   if (!parts.length) return null;
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-ink-3">
@@ -159,7 +184,7 @@ function RetryButton({ id }: { id: string }) {
     } finally { setBusy(false); }
   }
   return (
-    <button type="button" disabled={busy} onClick={() => void retry()} className="btn btn-sm shrink-0" title="Nach dem Aufladen fehlgeschlagene Verarbeitung und Prüfungen erneut versuchen">
+    <button type="button" disabled={busy} onClick={() => void retry()} className="btn btn-sm shrink-0" title="Pausierte oder fehlgeschlagene Verarbeitung und Prüfungen jetzt erneut versuchen">
       <RotateCw size={12} className={busy ? "animate-spin" : ""} /> {busy ? "Setze fort …" : "Erneut versuchen"}
     </button>
   );

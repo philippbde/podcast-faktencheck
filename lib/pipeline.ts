@@ -1,7 +1,7 @@
 import { discoveryNotes } from "./context-discovery";
 import { subscriptionActivity } from "./subscription-activity";
 import { analyzeSpeakers, analyzeChunk, assessTopic, checkClaim, checkClaims, friendlyError, researchContext, reviewOutline, writeOverview, type Analysis, type Review, type Spend } from "./claude";
-import { applyAndPublish, claudeCostOf, getSnapshot, recordClaudeCall, recordUsage, savedTranscript, saveTranscript, saveStructure, type UsageRow } from "./db";
+import { applyAndPublish, claudeCostOf, getSnapshot, listSessions, recordClaudeCall, recordUsage, savedTranscript, saveTranscript, saveStructure, type UsageRow } from "./db";
 import { withCause, type CallRefs } from "./analytics";
 import { listenerCount, publish, publishResync } from "./bus";
 import { bootedAt, statsOf, traceAnalysis, traceCall } from "./debugstats";
@@ -9,7 +9,10 @@ import { DEEPGRAM_USD_PER_MIN, transcribeFile, transcribeUrl, type RawSegment } 
 import { liveRun, saveLiveBatch, type LiveBatch } from "./live-ingest";
 import { downloadEpisode, episodeFile } from "./episodefile";
 import { stricter } from "./checklevels";
+import { clearPause, pauseActive, stagePause } from "./pause";
+import { PAUSED, pauseText } from "./subscription-limit";
 import { claudeReady, getSettings } from "./settings";
+import type { Stage } from "./model-router";
 import { assessedMembers, assessmentOf, assessmentStale, centralClaim, conversationTopic, isOpenClaim, subjectKey, tickerAt, sameSubject, subjectOf, subjectTopicId, claimsOfTopic, newId, researchGroupKey, speakerRun, resolveSpeaker, restructure, type Restructure } from "./tree";
 import type { Claim, ConversationSubject, Op, Segment, Session, Snapshot } from "./types";
 
@@ -56,6 +59,77 @@ function emit(sid: string, op: Op) {
   applyAndPublish(sid, op);
   // Neue Fakten und neue Urteile ändern die Einordnung ihres Gesprächsthemas.
   if (op.type === "add_claim" || (op.type === "set_check" && op.verdict !== "pending")) scheduleAssessments(sid);
+}
+
+// ---------------------------------------------------------------- Pause am Abo-Limit
+
+/** Bis wann die Aufgabe auf das Abo wartet; null = sie kann laufen. */
+const pauseFor = (stage: Stage, s: Snapshot) => stagePause(stage, s.session.aiProfile);
+/** Scheitert neben dem Abo auch das Ersatzmodell, kommt der nächste Versuch schon früher. */
+const FALLBACK_RETRY = 5 * 60_000;
+
+/** War der Fehler ein Abo-Limit? Dann der Zeitpunkt des nächsten Versuchs, sonst undefined. */
+function limitRetryAt(e: unknown, stage: Stage, sid: string): number | undefined {
+  const until = (e as { limitUntil?: number } | null)?.limitUntil;
+  if (!until) return;
+  const s = getSnapshot(sid);
+  return s && pauseFor(stage, s) ? until : Math.min(until, Date.now() + FALLBACK_RETRY);
+}
+
+/** Einmalige Aufgaben, die nach der Pause nachgeholt werden (je Folge und Aufgabe höchstens eine). */
+type Postponed = { timer: ReturnType<typeof setTimeout>; run: () => void };
+const postponed: Map<string, Postponed> = ((g as { __postponed?: Map<string, Postponed> }).__postponed ??= new Map());
+function postpone(sid: string, stage: Stage, at: number, run: () => void) {
+  const key = `${sid}|${stage}`;
+  clearTimeout(postponed.get(key)?.timer);
+  const now = () => {
+    postponed.delete(key);
+    if (getSnapshot(sid)) run();
+  };
+  const timer = setTimeout(now, Math.min(Math.max(0, at - Date.now()) + 5_000, 2 ** 31 - 1));
+  timer.unref?.();
+  postponed.set(key, { timer, run: now });
+}
+
+/** „Erneut versuchen“ während der Pause: Alles Wartende sofort wieder aufnehmen, in allen Folgen. */
+export function liftPause() {
+  clearPause();
+  for (const job of q.waiting) job.notBefore = undefined;
+  for (const r of runners.values()) r.retryAt = r.reviewRetryAt = r.refinementRetryAt = undefined;
+  for (const { timer, run } of [...postponed.values()]) {
+    clearTimeout(timer);
+    run();
+  }
+  for (const [sid, st] of assessing) if (st.timer) {
+    clearTimeout(st.timer);
+    st.timer = undefined;
+    scheduleAssessments(sid);
+  }
+  drain();
+}
+
+function pausedProgress(resumeAt: number) {
+  return `${pauseText(resumeAt - 60_000)} Das Transkript läuft weiter, der Rest wird nachgeholt.`;
+}
+
+/** Zeigt die Pause als Fortschritt an, ohne bei jedem Takt erneut zu schreiben. */
+function showPause(sid: string, resumeAt: number) {
+  const progress = pausedProgress(resumeAt);
+  if (getSnapshot(sid)?.session.progress !== progress) meta(sid, { progress });
+}
+
+/**
+ * Einmal nach dem Serverstart: Folgen, die in einer Pause unterbrochen wurden, von selbst fortsetzen.
+ * Aufgerufen beim ersten Öffnen der App.
+ */
+export function resumePaused() {
+  const state = g as { __pausedResumed?: boolean };
+  if (state.__pausedResumed) return;
+  state.__pausedResumed = true;
+  for (const { session, verdicts } of listSessions()) {
+    if (session.source === "demo" || runners.has(session.id)) continue;
+    if (session.progress.startsWith(PAUSED) || verdicts.includes("pending")) recoverStale(session.id);
+  }
 }
 
 function bumpCost(sid: string, usd: number) {
@@ -198,6 +272,13 @@ async function pump(r: Runner) {
       const s = getSnapshot(r.sessionId);
       if (!s) return;
       if (r.retryAt && Date.now() < r.retryAt) break;
+      const pause = pauseFor("Gliederung", s);
+      if (pause && (r.backlog.some(x => x.end <= r.gate) || r.ended)) {
+        r.retryAt = pause.resumeAt;
+        showPause(r.sessionId, pause.resumeAt);
+        break;
+      }
+      if (!pause && s.session.progress.startsWith(PAUSED)) meta(r.sessionId, { progress: s.session.mode === "live" && !r.ended ? "Höre zu …" : "" });
       if (!s.session.profile && !r.refinement?.length && reviewDue(r, PROFILE_AFTER) && await review(r, PROFILE_AFTER)) continue;
       const ready = r.backlog.filter((x) => x.end <= r.gate);
       const span = ready.length ? ready[ready.length - 1].end - ready[0].start : 0;
@@ -226,8 +307,10 @@ async function pump(r: Runner) {
           r.refinementRetryAt = undefined;
         } catch (e) {
           if (r.controller.signal.aborted) throw e;
-          r.refinementRetryAt = Date.now() + 60_000;
-          meta(r.sessionId, { progress: `Ergänzung pausiert – ${friendlyError(e)} Neuer Versuch in einer Minute; das Mithören läuft weiter.` });
+          const limited = limitRetryAt(e, "Gliederung", r.sessionId);
+          r.refinementRetryAt = limited ?? Date.now() + 60_000;
+          if (limited) showPause(r.sessionId, limited);
+          else meta(r.sessionId, { progress: `Ergänzung pausiert – ${friendlyError(e)} Neuer Versuch in einer Minute; das Mithören läuft weiter.` });
           break;
         } finally {
           r.analyzingSince = undefined;
@@ -254,6 +337,13 @@ async function pump(r: Runner) {
         r.analyzingSince = undefined;
         if (r.controller.signal.aborted) throw e;
         r.backlog = [...take, ...r.backlog];
+        // Am Abo-Limit in jedem Modus warten statt abzubrechen.
+        const limited = limitRetryAt(e, "Gliederung", r.sessionId);
+        if (limited) {
+          r.retryAt = limited;
+          showPause(r.sessionId, limited);
+          break;
+        }
         // Live nicht abbrechen: Transkript läuft weiter, die Gliederung holt den Abschnitt später nach.
         if (s.session.mode !== "live" || r.ended) throw e;
         r.retryAt = Date.now() + 60_000;
@@ -264,9 +354,17 @@ async function pump(r: Runner) {
       r.lastAnalysis = Date.now();
       meta(r.sessionId, { analyzedUntil: take[take.length - 1].end, progress: s.session.mode === "live" && !r.ended ? "Höre zu …" : "" });
     }
-    if (r.ended && !r.backlog.length && !r.refinement?.length) {
+    if (r.ended && !r.backlog.length && !r.refinement?.length && !((r.retryAt ?? 0) > Date.now())) {
       // Vor dem Abschluss noch den unkontrollierten Rest durchgehen.
       while (reviewDue(r, REVIEW_REST) && await review(r, REVIEW_REST));
+      // Gliederungsprüfung, Abschluss und Übersicht nicht auslassen, sondern nach dem Abo-Limit nachholen.
+      const s = getSnapshot(r.sessionId);
+      const pause = s && (pauseFor("Gliederung", s) ?? pauseFor("Kontrollgang", s) ?? (s.session.overview ? pauseFor("Übersicht", s) : null));
+      if (pause) {
+        r.retryAt = pause.resumeAt;
+        showPause(r.sessionId, pause.resumeAt);
+        return;
+      }
       // Während der Kontrolle kann die Aufnahme weitergegangen sein.
       if (r.ended && !r.backlog.length) await finish(r);
     }
@@ -282,7 +380,7 @@ async function pump(r: Runner) {
 function reviewDue(r: Runner, due: number): Segment[] | null {
   if ((r.reviewRetryAt ?? 0) > Date.now()) return null;
   const s = getSnapshot(r.sessionId);
-  if (!s?.topics.length) return null;
+  if (!s?.topics.length || pauseFor("Kontrollgang", s)) return null;
   const from = s.session.reviewedUntil ?? 0;
   const until = s.session.analyzedUntil ?? 0;
   if (until - from < due) return null;
@@ -322,7 +420,7 @@ async function reviewNow(r: Runner, due: number): Promise<boolean> {
     // Die Kontrolle ist eine Zugabe: Sie darf weder das Mithören noch den Abschluss aufhalten.
     addClaudeCost(sid, "Kontrollgang", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e, refs: spanOf(segs) });
     console.error("[pipeline] Kontrolle der Gliederung fehlgeschlagen", e);
-    r.reviewRetryAt = Date.now() + 120_000;
+    r.reviewRetryAt = limitRetryAt(e, "Kontrollgang", sid) ?? Date.now() + 120_000;
     return false;
   } finally {
     r.analyzingSince = undefined;
@@ -475,6 +573,8 @@ async function reweigh(sid: string) {
     if (found.profile?.trim()) meta(sid, { profile: found.profile.trim().slice(0, 600) });
   } catch (e) {
     if (getSnapshot(sid)) addClaudeCost(sid, "Gewichtung", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e });
+    const limited = limitRetryAt(e, "Gewichtung", sid);
+    if (limited) return postpone(sid, "Gewichtung", limited, () => void reweighSession(sid));
     console.error("[pipeline] Gewichtung fehlgeschlagen", e);
   }
 }
@@ -818,6 +918,12 @@ async function finish(r: Runner) {
       await runAnalysis(r.sessionId, [], true, r.controller.signal);
     } catch (e) {
       if (r.controller.signal.aborted) return;
+      const limited = limitRetryAt(e, "Gliederung", r.sessionId);
+      if (limited) {
+        r.retryAt = limited;
+        showPause(r.sessionId, limited);
+        return;
+      }
       console.error("[pipeline] Abschluss fehlgeschlagen", e);
     }
   }
@@ -1037,7 +1143,7 @@ export function stopLive(sid: string) {
 
 interface CheckQueue {
   /** auto = von der Prüfstufe ausgelöst (nicht per Klick) */
-  waiting: { sid: string; claimId: string; auto?: boolean; group?: string; until?: number; heardAt?: number; through?: number }[];
+  waiting: { sid: string; claimId: string; auto?: boolean; group?: string; until?: number; heardAt?: number; through?: number; /** Abo-Limit: nicht vor diesem Zeitpunkt starten */ notBefore?: number }[];
   running: number;
   active: Set<string>;
 }
@@ -1181,10 +1287,34 @@ function ensureUserAspect(sid: string): string {
   return aspectId;
 }
 
+let drainTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Wartende Prüfungen bleiben am Abo-Limit in der Schlange und starten kurz nach der Gliederung von selbst. */
+function holdPaused() {
+  const active = pauseActive();
+  if (!active && !q.waiting.some(job => job.notBefore)) return;
+  const pauses = new Map<string, number | undefined>();
+  let next = Infinity;
+  for (const job of q.waiting) {
+    if (!pauses.has(job.sid)) {
+      const s = active ? getSnapshot(job.sid) : null;
+      const pause = s && pauseFor("Faktencheck", s);
+      pauses.set(job.sid, pause ? pause.resumeAt + 5_000 : undefined);
+    }
+    job.notBefore = pauses.get(job.sid) ?? job.notBefore;
+    if ((job.notBefore ?? 0) > Date.now()) next = Math.min(next, job.notBefore!);
+  }
+  clearTimeout(drainTimer);
+  if (!Number.isFinite(next)) return;
+  drainTimer = setTimeout(drain, Math.min(next - Date.now() + 100, 2 ** 31 - 1));
+  drainTimer.unref?.();
+}
+
 function drain() {
+  holdPaused();
   while (q.running < PARALLEL && q.waiting.length) {
     const activeJobs = [...checkJobs.values()];
-    const startable = (job: CheckQueue["waiting"][number]) => job.until === undefined && !q.active.has(job.claimId) &&
+    const startable = (job: CheckQueue["waiting"][number]) => job.until === undefined && !((job.notBefore ?? 0) > Date.now()) && !q.active.has(job.claimId) &&
       !activeJobs.some(active => job.group && active.sid === job.sid && active.group === job.group);
     let index = q.waiting.findIndex(job => startable(job) && heard(job));
     if (index < 0) index = q.waiting.findIndex(job => startable(job) && inReach(job));
@@ -1192,7 +1322,8 @@ function drain() {
     const [job] = q.waiting.splice(index, 1);
     const siblings = job.group ? q.waiting.filter(x => x.sid === job.sid && x.group === job.group && inReach(x)).slice(0, 7) : [];
     q.waiting = q.waiting.filter(x => !siblings.includes(x));
-    const ids = [job, ...siblings].map(x => x.claimId);
+    const jobs = [job, ...siblings];
+    const ids = jobs.map(x => x.claimId);
     q.running++;
     const controller = new AbortController();
     for (const id of ids) {
@@ -1201,7 +1332,7 @@ function drain() {
     }
     // Vorab-Prüfung: Transkript bis knapp hinter die Stelle des Fakts mitgeben
     const through = job.through ?? (job.heardAt !== undefined ? Math.max(followPositions.get(job.sid) ?? 0, ...[job, ...siblings].map(x => (x.heardAt ?? 0) + 30)) : undefined);
-    void runCheck(job.sid, ids, controller.signal, through).finally(() => {
+    void runCheck(job.sid, jobs, controller.signal, through).finally(() => {
       q.running--;
       for (const id of ids) {
         q.active.delete(id);
@@ -1212,7 +1343,8 @@ function drain() {
   }
 }
 
-async function runCheck(sid: string, ids: string[], signal: AbortSignal, through = Infinity) {
+async function runCheck(sid: string, jobs: CheckQueue["waiting"], signal: AbortSignal, through = Infinity) {
+  const ids = jobs.map(job => job.claimId);
   const snapshot = getSnapshot(sid);
   if (!snapshot) return;
   const s = Number.isFinite(through) ? {
@@ -1250,6 +1382,12 @@ async function runCheck(sid: string, ids: string[], signal: AbortSignal, through
   } catch (e) {
     addClaudeCost(sid, "Faktencheck", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e, refs: checkRefs(s, ids) });
     if (signal.aborted) return;
+    const limited = limitRetryAt(e, "Faktencheck", sid);
+    if (limited) {
+      // Kein Fehlschlag: Die Aussagen bleiben „Wird geprüft“ und kommen nach dem Limit wieder dran.
+      q.waiting.unshift(...jobs.map(job => ({ ...job, notBefore: limited + 5_000 })));
+      return;
+    }
     const msg = friendlyError(e);
     console.error("[check]", ids, e);
     for (const id of ids) restoreCheck(sid, id, msg);
@@ -1274,9 +1412,12 @@ export function recoverStale(sid: string) {
   if (runners.has(sid)) return;
   const s = getSnapshot(sid);
   if (!s || s.session.source === "demo") return;
+  const wasPaused = s.session.status === "running" && s.session.progress.startsWith(PAUSED);
   if (s.session.status === "running") meta(sid, { status: "error", progress: INTERRUPTED });
   for (const c of s.claims) if (c.verdict === "pending" && !busyClaim(c.id)) queueCheck(sid, c.id, { markPending: false, auto: true });
   releaseChecks(sid);
+  // In einer Abo-Pause unterbrochen: ohne Knopfdruck fortsetzen. Beim Mitlaufen übernimmt das der Player.
+  if (wasPaused && s.session.mode !== "follow") retrySession(sid);
 }
 
 /** Live-Session abschließen – mit laufender Aufnahme wie „Stopp“, sonst sofort. */
@@ -1296,6 +1437,10 @@ export function cancelSession(sid: string) {
   q.waiting = q.waiting.filter((x) => x.sid !== sid);
   for (const job of checkJobs.values()) if (job.sid === sid) job.controller.abort();
   researches.get(sid)?.controller.abort();
+  for (const [key, { timer }] of postponed) if (key.startsWith(`${sid}|`)) {
+    clearTimeout(timer);
+    postponed.delete(key);
+  }
   const r = runners.get(sid);
   if (r) {
     r.controller.abort();
@@ -1336,6 +1481,8 @@ function backlogFor(sid: string, threshold: number): number {
 // ---------------------------------------------------------------- Aktivitätsanzeige
 
 export interface Activity {
+  /** Ende des Abo-Limits (ms), solange Prüfungen oder Gliederung darauf warten */
+  pausedUntil: number | null;
   subscription: ReturnType<typeof subscriptionActivity>;
   sessions: {
     id: string;
@@ -1394,7 +1541,8 @@ export function getActivity(): Activity {
   const writing: Activity["summarizing"] = [...summarizing].map(([sid, startedAt]) => ({
     sid, title: getSnapshot(sid)?.session.title ?? "?", runningFor: Math.round((now - startedAt) / 1000),
   }));
-  return { sessions, checks, research: researchActivity(), detailing: outlining, summarizing: writing, subscription: subscriptionActivity(now) };
+  const pause = stagePause("Faktencheck") ?? stagePause("Gliederung");
+  return { pausedUntil: pause?.until ?? null, sessions, checks, research: researchActivity(), detailing: outlining, summarizing: writing, subscription: subscriptionActivity(now) };
 }
 
 // ---------------------------------------------------------------- Übersicht
@@ -1458,7 +1606,11 @@ function refreshOverview(sid: string, final: boolean) {
   if (!s?.session.overview || summarizing.has(sid) || !claudeReady(undefined, "Übersicht", s.session.aiProfile)) return;
   if (!final && (s.session.throttle === "on" || s.session.mode === "complete" ||
     s.session.analyzedUntil - s.session.overview.through < 720)) return;
+  const pause = pauseFor("Übersicht", s);
+  if (pause) return postpone(sid, "Übersicht", pause.resumeAt, () => refreshOverview(sid, final));
   makeOverview(sid).catch((e) => {
+    const limited = limitRetryAt(e, "Übersicht", sid);
+    if (limited) return postpone(sid, "Übersicht", limited, () => refreshOverview(sid, final));
     console.error("[pipeline] Übersicht fehlgeschlagen", e);
     emit(sid, { type: "session_meta", patch: {}, error: `Die Übersicht konnte nicht aktualisiert werden: ${friendlyError(e)} Der bisherige Stand bleibt erhalten. Du kannst es mit „Jetzt aktualisieren“ erneut versuchen.` });
   });
@@ -1532,6 +1684,8 @@ async function assessNext(sid: string) {
   if (st.running || !s || s.session.source === "demo" || !claudeReady(undefined, "Einordnung", s.session.aiProfile)) return;
   const through = assessThrough(s);
   if (through === null) return;
+  const pause = pauseFor("Einordnung", s);
+  if (pause) return scheduleAssessments(sid, pause.resumeAt - Date.now() + ASSESS_DELAY);
   s = heardSnapshot(s, through);
   const current = tickerAt(s, { mode: "all", speakerId: null }, false, "time").current;
   const live = s.session.status === "running";
@@ -1587,7 +1741,8 @@ export async function assessSubject(sid: string, subject: ConversationSubject, h
     try {
       result = await assessTopic(s, subject, topic.title, topic.members, runners.get(sid)?.controller.signal, assessmentOf(full, subject));
     } catch (e) {
-      (st.failedBasis ??= new Map()).set(key, assessmentInput(topic.members));
+      // Nach einem Abo-Limit mit demselben Stand erneut versuchen, nach anderen Fehlern erst bei Neuem.
+      if (!limitRetryAt(e, "Einordnung", sid)) (st.failedBasis ??= new Map()).set(key, assessmentInput(topic.members));
       addClaudeCost(sid, "Einordnung", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e, refs: { topicId: subject.ownerId, researchGroup: subject.researchGroup, claimIds: topic.members.map((c) => c.id) } });
       throw e;
     }
@@ -1638,6 +1793,10 @@ export function startResearch(sid: string, notes: string, automatic = false) {
   if (researches.has(sid)) return;
   const controller = new AbortController();
   meta(sid, { ...(!automatic ? { contextNotes: notes } : {}), contextStatus: "running" });
+  const session = getSnapshot(sid);
+  const pause = session && pauseFor("Recherche", session);
+  const later = (at: number) => postpone(sid, "Recherche", at, () => startResearch(sid, notes, automatic));
+  if (pause) return later(pause.resumeAt);
   const t0 = Date.now();
   let retryWithTab = false;
   const promise = (async () => {
@@ -1666,6 +1825,8 @@ export function startResearch(sid: string, notes: string, automatic = false) {
     } catch (e) {
       addClaudeCost(sid, "Recherche", (e as { cost?: Spend[] }).cost, { startedAt: t0, error: e });
       if (controller.signal.aborted) return;
+      const limited = limitRetryAt(e, "Recherche", sid);
+      if (limited) return later(limited);
       if (automatic && e instanceof Error && /\berror_max_turns\b/.test(e.message)) {
         meta(sid, { contextStatus: "needs_link" });
         return;

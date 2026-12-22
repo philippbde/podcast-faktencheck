@@ -103,6 +103,8 @@ export type Attempt = Target & Pick<Plan, "effort" | "thorough" | "custom"> & { 
 export async function executeRoute<T extends { cost: Spend[] }>(plan: Plan, parent: AbortSignal | undefined,
   run: (attempt: Attempt) => Promise<T>): Promise<T> {
   let cost: Spend[] = [];
+  // Ein Limit des Abos bleibt auch dann erkennbar, wenn danach das Ersatzmodell scheitert.
+  let limitUntil: number | undefined;
   for (const [index, target] of plan.targets.entries()) {
     const timer = plan.timeout ? AbortSignal.timeout(plan.timeout * 1000) : undefined;
     const signal = timer ? parent ? AbortSignal.any([parent, timer]) : timer : parent;
@@ -113,9 +115,10 @@ export async function executeRoute<T extends { cost: Spend[] }>(plan: Plan, pare
       return { ...result, cost: [...cost, ...result.cost.map(s => ({ ...s, plan, attempt: index }))] };
     } catch (error) {
       const failed = (error as { cost?: Spend[] })?.cost ?? [];
+      limitUntil ??= (error as { limitUntil?: number })?.limitUntil;
       if (parent?.aborted || index + 1 === plan.targets.length) {
         const charges = index ? [...cost, ...failed] : failed;
-        throw Object.assign(error instanceof Error ? error : new Error(String(error)), { cost: charges, plan, attempt: index });
+        throw Object.assign(error instanceof Error ? error : new Error(String(error)), { cost: charges, plan, attempt: index, ...(limitUntil ? { limitUntil } : {}) });
       }
       cost = failed.map(s => ({ ...s, plan, attempt: index }));
     }

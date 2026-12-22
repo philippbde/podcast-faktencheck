@@ -20,6 +20,7 @@ function load(file, mocks, extra = {}) {
 }
 const discovery = load('lib/context-discovery.ts', {});
 const tree = load('lib/tree.ts', {});
+const limits = load('lib/subscription-limit.ts', {});
 const prices = load('lib/prices.ts', {});
 const calltrace = load('lib/calltrace.ts', {});
 const analytics = load('lib/analytics.ts', { './prices': prices, './analytics-labels': load('lib/analytics-labels.ts', {}) });
@@ -53,6 +54,7 @@ function claude(create, parse, options = {}) {
     './limits': { recordingFetch: undefined },
     './calltrace': calltrace,
     './prices': prices,
+    './codex-cli': { runCodex: options.codex },
     './claude-cli': { runClaudeCli: options.cli ?? (() => { throw new Error('CLI im Test nicht erwartet'); }), CliError: Error },
   });
 }
@@ -216,11 +218,14 @@ function pipeline(overrides = {}) {
   const api = load('lib/pipeline.ts', {
     './context-discovery': discovery,
     './subscription-activity': { subscriptionActivity: () => ({ active: [], windows: [], byStage: [] }) },
+    './subscription-limit': limits,
+    './pause': { stagePause: () => null, pauseActive: () => false, clearPause() {}, ...overrides.pause },
     './claude': { friendlyError: String, analyzeChunk: async () => ({ analysis: emptyAnalysis, cost: [] }),
       reviewOutline: async () => ({ review: { ...emptyAnalysis, move_claims: [], merge_claims: [], group_contexts: [], weights: [], profile: null }, cost: [] }), ...overrides.claude },
     './db': {
       saveStructure: (_sid, next) => Object.assign(snap, next),
       getSnapshot: () => snap,
+      listSessions: () => [{ session: snap.session, verdicts: snap.claims.map(c => c.verdict) }],
       applyAndPublish: (_sid, op) => {
         ops.push(op);
         if (op.type === 'session_meta') Object.assign(snap.session, op.patch);
@@ -1282,10 +1287,10 @@ test('subscription stream collects URLs only from successful WebSearch and WebFe
   const db = new DatabaseSync(':memory:');
   db.exec(/const SCHEMA = `([\s\S]*?)`;/.exec(fs.readFileSync(path.join(__dirname, '../lib/db.ts'), 'utf8'))[1]);
   db.exec(analytics.ANALYTICS_SCHEMA);
-  const subscription = load('lib/subscription-activity.ts', { './db': { db: () => db } });
+  const subscription = load('lib/subscription-activity.ts', { './db': { db: () => db }, './subscription-limit': limits });
   const cli = load('lib/claude-cli.ts', {
     './context-discovery': discovery,
-    './subscription-activity': subscription,
+    './subscription-activity': subscription, './subscription-limit': limits,
     'node:child_process': { spawn: (_bin, argv) => { args = argv; return child; } },
     'node:fs': { existsSync: () => false, mkdirSync() {} },
     './calltrace': calltrace,
@@ -1861,15 +1866,15 @@ test('mixed routing runs speaker assignment via Abo and fact checks via API conc
 });
 
 test('invalid outline references trigger only the configured fallback before any result is applied', async () => {
-  const routes = { Gliederung: { model: 'claude-haiku-5-5', via: 'Abo', effort: 'auto',
+  const routes = { Gliederung: { model: 'codex', via: 'Abo', effort: 'auto',
     fallback: { model: 'claude-sonnet-5-5', via: 'API' }, allowPaidFallback: true } };
   const api = claude(undefined, async req => {
     assert.equal(req.model, 'claude-sonnet-5-5');
     return { ...response([]), parsed_output: completeAnalysis };
   }, {
     settings: { routing: { version: 1, routes } },
-    cli: async () => ({ structured: { ...completeAnalysis, new_aspects: [{ ref: 'a', title: 'Topic', summary: '', topic: 'missing' }] },
-      cost: [{ model: 'claude-haiku-5-5 (Abo)', tokens: 25 }] }),
+    codex: async () => ({ analysis: { ...completeAnalysis, new_aspects: [{ ref: 'a', title: 'Topic', summary: '', topic: 'missing' }] },
+      cost: [{ model: 'codex', tokens: 25 }] }),
   });
   const result = await api.analyzeChunk(snapshot(), [], [], false);
   assert.equal(result.analysis.new_aspects.length, 0);
@@ -1966,4 +1971,105 @@ test('Decisions shadow output is isolated and an uncertain pair is not marked du
   assert.equal(d.prepare('SELECT count(*) n FROM comparisons WHERE expected IS NULL').get().n, 1);
   assert.equal(d.prepare('SELECT count(*) n FROM claims').get().n, 0);
   d.close();
+});
+
+// ---------------------------------------------------------------- Abo-Limit
+
+function limited(overrides = {}) {
+  let until = 0;
+  const pause = () => until > Date.now() ? { until: until - 60_000, resumeAt: until } : null;
+  const hit = () => { until = Date.now() + 3600_000; throw Object.assign(new Error('Claude-Abo pausiert bis 20:00 Uhr.'), { limitUntil: until }); };
+  const ctx = pipeline({ ...overrides, claude: overrides.claude(hit), pause: { stagePause: pause, pauseActive: () => !!pause(), clearPause: () => { until = 0; } } });
+  return { ...ctx, paused: () => !!pause() };
+}
+
+for (const mode of ['complete', 'follow', 'live']) {
+  test(`a subscription limit in ${mode} mode waits once and continues without losing work`, async () => {
+    let calls = 0, open = false;
+    const { api, snap, emitLive } = limited({
+      deepgram: { transcribeUrl: async () => ({ duration: 60, segments: [{ speaker: 0, start: 0, end: 60, text: 'Eins' }] }) },
+      claude: hit => ({ analyzeChunk: async (_s, segs, _b, final) => {
+        if (!open) { calls++; hit(); }
+        return { analysis: emptyAnalysis, cost: [] };
+      } }),
+    });
+    snap.session.mode = mode;
+    snap.claims = [];
+    if (mode === 'live') {
+      snap.session.source = 'live';
+      emitLive([{ speaker: 0, start: 0, end: 60, text: 'Eins' }]);
+      api.stopLive('s');
+    } else {
+      await api.startEpisode('s');
+      if (mode === 'follow') api.setPlayhead('s', 60);
+    }
+    await flush();
+    assert.equal(snap.session.status, 'running');
+    assert.match(snap.session.progress, /^Claude-Abo pausiert/);
+    for (let i = 0; i < 3; i++) { if (mode === 'follow') api.setPlayhead('s', 60 + i); await flush(); }
+    assert.equal(calls, 1);
+    open = true;
+    api.liftPause();
+    api.retrySession('s', 60);
+    await flush();
+    await flush();
+    assert.equal(snap.session.analyzedUntil, 60);
+    assert.equal(snap.session.status, 'done');
+    api.cancelSession('s');
+  });
+}
+
+test('checks at the limit stay queued instead of failing and run again afterwards', async () => {
+  let calls = 0, open = false;
+  const { api, snap } = limited({ claude: hit => ({ checkClaim: async () => {
+    calls++;
+    if (!open) hit();
+    return { result: verdict.input, cost: [] };
+  } }) });
+  snap.claims = [1, 2, 3, 4, 5].map(n => ({ ...snap.claims[0], id: 'c' + n }));
+  for (const c of snap.claims) api.enqueueCheck('s', c.id);
+  await flush();
+  // Höchstens die drei schon gestarteten Aufträge scheitern, der Rest startet gar nicht erst.
+  assert.ok(calls <= 3, String(calls));
+  assert.ok(snap.claims.every(c => c.verdict === 'pending' && !/fehlgeschlagen/.test(c.reasoning)));
+  assert.equal(api.getActivity().checks.length, 5);
+  assert.ok(api.getActivity().pausedUntil > Date.now());
+  const before = calls;
+  open = true;
+  api.liftPause();
+  await flush();
+  await flush();
+  assert.equal(calls, before + 5);
+  assert.ok(snap.claims.every(c => c.verdict === 'true'));
+});
+
+test('after a restart during the pause the episode and its checks continue without a click', async () => {
+  let open = false;
+  const { api, snap } = limited({ claude: () => ({
+    analyzeChunk: async () => { assert.ok(open); return { analysis: emptyAnalysis, cost: [] }; },
+    checkClaim: async () => { assert.ok(open); return { result: verdict.input, cost: [] }; },
+  }) });
+  open = true;
+  Object.assign(snap.session, { status: 'running', progress: 'Claude-Abo pausiert bis 20:00 Uhr. Das Transkript läuft weiter, der Rest wird nachgeholt.', analyzedUntil: 0 });
+  snap.claims[0].verdict = 'pending';
+  api.resumePaused();
+  await flush();
+  await flush();
+  assert.equal(snap.session.status, 'done');
+  assert.equal(snap.claims[0].verdict, 'true');
+});
+
+test('foreign models lose only unusable claims, Claude keeps the usual tolerance', async () => {
+  const claim = (quote, n) => ({ ref: 'c' + n, aspect: 'a1', research_group: null, segment_id: 'g', text: 'Aussage ' + n, quote, type: 'statistic', checkworthiness: .5, aside: false });
+  const s = snapshot();
+  s.aspects = [{ id: 'a1', topicId: 't', title: 'A', summary: '' }];
+  s.segments = [{ id: 'g', speakerId: 'x', start: 0, end: 5, text: 'Der Umsatz stieg auf fünf Millionen.' }];
+  const analysis = bad => ({ ...completeAnalysis, claims: [claim('Umsatz stieg', 1), claim('fünf Millionen', 2), claim('Der Umsatz', 3), ...Array.from({ length: bad }, (_, i) => claim('erfunden', 4 + i))] });
+  const run = (model, bad) => claude(undefined, undefined, {
+    settings: { routing: { version: 1, routes: { Gliederung: { model, via: 'Abo', effort: 'auto' } } } },
+    codex: async () => ({ analysis: analysis(bad), cost: [] }), cli: async () => ({ structured: analysis(bad), cost: [] }),
+  }).analyzeChunk(s, s.segments, [], false);
+  assert.equal((await run('codex', 1)).analysis.claims.length, 3);
+  await assert.rejects(run('codex', 3), /ungültige Verweise/);
+  assert.equal((await run('claude-haiku-5-5', 3)).analysis.claims.length, 6);
 });
