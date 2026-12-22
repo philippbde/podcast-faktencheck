@@ -14,7 +14,7 @@ export const tasks = {
   together: { title: "Gemeinsam prüfen", description: "Aussagen zum selben Sachverhalt teilen sich eine Recherche.", effect: "Paare wären zusammen geprüft worden",
     measured: "63 % der erkannten Paare stimmten. Ziel: 95 %", passed: false },
   shift: { title: "Themensprung", description: "Die Gliederung bekommt den Hinweis, ob das laufende Thema weitergeht oder ein neues beginnt. Entscheiden muss sie selbst.", effect: "Abschnitte, in denen die Gliederung anders entschied als der Hinweis",
-    measured: null, passed: null },
+    measured: "Hinweis „neues Thema“ zu 80 % richtig, „läuft weiter“ nur zu 51 %. Ziel: je 85 %", passed: false },
   outline: { title: "Gliederungsprüfung bei Bedarf", description: "Ist nichts umzubauen oder nachzutragen, entfällt eine regelmäßige Prüfung. Nie zwei nacheinander, und zum Schluss wird immer geprüft.", effect: "Gliederungsprüfungen wären entfallen",
     measured: null, passed: null },
 } as const;
@@ -35,7 +35,7 @@ export function readDecisionConfig(value: unknown): DecisionConfig {
   return parsed.success ? parsed.data : defaults;
 }
 
-/** Vorläufige Schwellen. Im Messlauf vom 22.12.2026 erreichte keine der vier gemessenen Aufgaben ihr Ziel. */
+/** Vorläufige Schwellen. Im Messlauf vom 22.12.2026 erreichte keine der fünf gemessenen Aufgaben ihr Ziel. */
 export const THRESHOLDS = {
   /** Unter dieser Wahrscheinlichkeit gilt ein Urteil als nicht gestützt. */
   verdict: 0.4,

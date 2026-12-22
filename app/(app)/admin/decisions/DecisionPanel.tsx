@@ -72,7 +72,7 @@ export default function DecisionPanel({ initial, hasKey, report, control }: {
         Beim Kontrolltest lagen die Antworten deutlich öfter daneben als im Messlauf. Wieder auf „Beobachten“: {lowered.map(t => tasks[t].title).join(", ")}.
       </p>}
       <p className="mb-4 rounded-xl bg-accent/10 px-4 py-3 text-[13px]">
-        <strong>„Aktiv“ ist derzeit für keine Aufgabe zu empfehlen.</strong> Vier Aufgaben haben im Messlauf ihr Ziel verfehlt, drei sind noch nicht gemessen. „Beobachten“ sammelt Antworten, ohne etwas zu ändern.
+        <strong>„Aktiv“ ist derzeit für keine Aufgabe zu empfehlen.</strong> Fünf Aufgaben haben im Messlauf ihr Ziel verfehlt, zwei sind noch nicht gemessen. „Beobachten“ sammelt Antworten, ohne etwas zu ändern.
       </p>
       <Card>
         {taskIds.map(task => (

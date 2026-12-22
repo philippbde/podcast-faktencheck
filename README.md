@@ -90,7 +90,7 @@ Unter **Administration → KI-Steuerung** (`/admin`) lassen sich Gliederung, Gli
 
 Unter `/admin/decisions` beantwortet `gpt-6-luna` über die Decisions API kurze Ja/Nein-Fragen für sieben Aufgaben: Prüfauswahl, Zweitmeinung, Quellenabdeckung, Einordnung bei Bedarf, Gemeinsam prüfen, Themensprung und Gliederungsprüfung bei Bedarf. Jede Aufgabe steht auf **Aus** (Standard), **Beobachten** (Antworten speichern, nichts ändern) oder **Aktiv**. Die Antworten steuern nur Auswahl und Aufwand, nie Urteile oder Texte. Bei Fehlern oder nach drei Sekunden läuft alles wie ohne Decisions weiter, am Tageslimit von 0,25 $ gehen keine Anfragen mehr hinaus. Aussagen, Zitate, Belegstellen, Einordnungen und die Beschreibung des Gesprächsstils gehen dabei an OpenAI, bei den beiden letzten Aufgaben auch die Gliederung und das laufende Transkript.
 
-Im Messlauf vom 22.12.2026 erreichte keine der vier gemessenen Aufgaben ihr Ziel, „Einordnung bei Bedarf“ hatte zu wenige Fälle. Einzelheiten stehen im [Sanierungsplan](docs/sanierungsplan.md).
+Im Messlauf vom 22.12.2026 erreichte keine der fünf gemessenen Aufgaben ihr Ziel. „Einordnung bei Bedarf“ und „Gliederungsprüfung bei Bedarf“ sind nicht gemessen. Einzelheiten stehen im [Sanierungsplan](docs/sanierungsplan.md).
 
 `node scripts/evaluate-decisions.cjs` zeigt Testmengen und geschätzte Kosten des Messlaufs, ohne etwas anzufragen. Mit `--only themensprung` misst er nur den Themensprung. Erst mit `--run` startet er und stoppt spätestens bei 25 US-Cent. Die Ergebnisse liegen in `data/messung/` und enthalten Zitate, der Ordner ist von Git ausgeschlossen.
 
