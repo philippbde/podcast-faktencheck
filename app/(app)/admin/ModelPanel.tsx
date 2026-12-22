@@ -104,7 +104,7 @@ export default function ModelPanel({ initial, defaults, hasKey, profiles }: { pr
         <SectionTitle>Weitere Anbieter und Regeln</SectionTitle>
         <Card className="space-y-3 p-4 text-[13px]">
           <p className="text-xs text-ink-2">Codex nutzt dein ChatGPT-Abo über <code>codex login</code> auf dem Server. Für Kontextrecherche und Faktencheck ist Claude erforderlich.</p>
-          <p className="text-xs text-ink-2">Bei Google oder OpenAI gehen Transkript und Kontext der Aufgabe an diesen Anbieter. Nur für die API benötigst du GEMINI_API_KEY oder OPENAI_API_KEY in .env.local. Ollama läuft auf Port 11434 dieses Rechners.</p>
+          <p className="text-xs text-ink-2">Bei Google oder OpenAI gehen Transkript und Kontext der Aufgabe an diesen Anbieter. Für OpenAI brauchst du einen Key in den Einstellungen, für Google GEMINI_API_KEY in .env.local. Ollama läuft auf Port 11434 dieses Rechners.</p>
           <label className="block">Ollama-Modell<input className="field mt-1" placeholder="z. B. qwen3:8b" value={draft.localModel ?? ""} onChange={e => change({ ...draft, localModel: e.target.value || undefined })} /></label>
           <div className="flex items-center justify-between gap-3">Recht und Wissenschaft gründlich prüfen, außer bei aktiver Kostenbremse
             <Switch label="Fachfragen gründlich prüfen" checked={!!draft.specialist} onChange={v => change({ ...draft, specialist: v })} />
@@ -212,7 +212,7 @@ export default function ModelPanel({ initial, defaults, hasKey, profiles }: { pr
         ))}
       </fieldset>
       <p className="my-5 text-xs text-ink-2">
-        <Link className="text-accent" href="/settings#transkription">Transkription mit Deepgram ↗</Link> · <Link className="text-accent" href="/admin/decisions">Entwurf für Einzelentscheidungen (inaktiv) ↗</Link>
+        <Link className="text-accent" href="/settings#transkription">Transkription mit Deepgram ↗</Link> · <Link className="text-accent" href="/admin/decisions">Decisions API ↗</Link>
       </p>
       <div className="sticky bottom-0 flex flex-wrap items-center justify-end gap-2 border-t border-line bg-bg/95 py-4 backdrop-blur">
         <span role="status" className={"mr-auto text-[13px] " + (problem ? "text-bad" : "text-ink-2")}>

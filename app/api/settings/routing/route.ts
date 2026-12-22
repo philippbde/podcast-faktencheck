@@ -1,13 +1,14 @@
 import { cliAuthStatus } from "@/lib/claude-cli";
 import { profileSchema, routingSchema } from "@/lib/model-router";
-import { getSettings, saveSettings } from "@/lib/settings";
+import { LUNA } from "@/lib/models";
+import { getSettings, openaiKey, saveSettings } from "@/lib/settings";
 
 export async function PUT(request: Request) {
   const parsed = routingSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: "Bitte prüfe Modell, Ersatzmodell, Zeitlimit und Kostenfreigabe." }, { status: 400 });
   const targets = Object.values(parsed.data.routes).flatMap(r => r?.fallback ? [r, r.fallback] : [r]);
-  if (targets.some(t => t?.model === "gpt-4.1-mini") && !process.env.OPENAI_API_KEY)
-    return Response.json({ error: "OPENAI_API_KEY fehlt in .env.local." }, { status: 400 });
+  if (targets.some(t => t?.model === LUNA) && !openaiKey())
+    return Response.json({ error: "Bitte hinterlege zuerst einen OpenAI-Key in den Einstellungen." }, { status: 400 });
   if (targets.some(t => t?.model.startsWith("gemini")) && !process.env.GEMINI_API_KEY)
     return Response.json({ error: "GEMINI_API_KEY fehlt in .env.local." }, { status: 400 });
   if (targets.some(t => t?.via === "API" && t.model.startsWith("claude")) && !getSettings().anthropicKey) {

@@ -4,12 +4,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('../scripts/typescript.cjs');
+const requirePure = require('../scripts/pure-modules.cjs');
 
 // Prompt-Bauer für Gliederung und Faktencheck: echter Code, Abo-Aufruf abgefangen, keine Anfragen nach außen.
 function load(file, mocks) {
   const context = {
     exports: {}, Error, AbortController, AbortSignal, URL, URLSearchParams, console, setTimeout, clearTimeout,
-    require: (name) => (Object.hasOwn(mocks, name) ? mocks[name] : require(name)),
+    require: (name) => (Object.hasOwn(mocks, name) ? mocks[name] : requirePure(name)),
   };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },

@@ -1,11 +1,11 @@
 import { z } from "zod";
 import { candidate, cases, shadowSchema } from "@/lib/comparison";
-import { getSettings, saveSettings } from "@/lib/settings";
+import { getSettings, openaiKey, saveSettings } from "@/lib/settings";
 import { trial } from "@/lib/compare-server";
 
 function available(model: string) {
   if (model === "ollama") return !!getSettings().routing?.localModel;
-  if (model.startsWith("gpt")) return !!process.env.OPENAI_API_KEY;
+  if (model.startsWith("gpt")) return !!openaiKey();
   if (model.startsWith("gemini")) return !!process.env.GEMINI_API_KEY;
   return true;
 }

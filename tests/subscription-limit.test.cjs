@@ -8,6 +8,7 @@ const { PassThrough } = require('node:stream');
 const { spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const ts = require('../scripts/typescript.cjs');
+const requirePure = require('../scripts/pure-modules.cjs');
 
 const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 function load(file, mocks = {}, globals = {}) {
@@ -16,7 +17,7 @@ function load(file, mocks = {}, globals = {}) {
   });
   const exports = {};
   const names = Object.keys(globals);
-  new Function('exports', 'require', ...names, outputText)(exports, id => mocks[id] ?? require(id), ...names.map(n => globals[n]));
+  new Function('exports', 'require', ...names, outputText)(exports, id => mocks[id] ?? requirePure(id), ...names.map(n => globals[n]));
   return exports;
 }
 const limits = load('lib/subscription-limit.ts');

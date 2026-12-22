@@ -3,6 +3,7 @@ const { DatabaseSync } = require('node:sqlite');
 const fs = require('node:fs');
 const path = require('node:path');
 const Anthropic = require('@anthropic-ai/sdk').default;
+const { HAIKU, SONNET } = require('./pure-modules.cjs')('./models');
 const root = path.join(__dirname, '..');
 
 const supported = [
@@ -24,8 +25,8 @@ const changes = [
   ['9g4jgp00', 'verloren gegangen', 'hinzugekommen'], ['r4z7p9ci', 'fiel', 'stieg'],
 ];
 
-function corpus() {
-  const db = new DatabaseSync(path.join(root, 'data/app.db'), { readOnly: true });
+function corpus(file = path.join(root, 'data/app.db')) {
+  const db = new DatabaseSync(file, { readOnly: true });
   const row = db.prepare('SELECT text, sources FROM claims WHERE id = ?');
   function item(id, expected, edit) {
     const saved = row.get('c_' + id);
@@ -50,8 +51,8 @@ function corpus() {
 
 const prompt = 'Prüfe für jede Aussage ausschließlich, was Titel und Belegstelle dieses Falls hergeben. Nutze kein Vorwissen und keine anderen Fälle. belegt = alle wesentlichen Teile ausdrücklich gestützt, übliche Rundung zulässig. widerlegt = die Stelle widerspricht einem wesentlichen Teil ausdrücklich, bei gleicher Bezugsgröße und gleichem Zeitraum. weiter = Belege fehlen, z. B. andere Firma, andere Einheit, fehlender Teil oder ungeklärter Stichtag. Antworte nur mit einem JSON-Array von Objekten mit nr, urteil und zitat. Für belegt und widerlegt gib als zitat eine entscheidende wörtliche Teilstelle aus Belegstelle an, für weiter einen leeren String.';
 const models = [
-  { id: 'claude-haiku-5-5', input: 0.1, output: 0.5 },
-  { id: 'claude-sonnet-5-5', input: 2, output: 10 },
+  { id: HAIKU, input: 0.1, output: 0.5 },
+  { id: SONNET, input: 2, output: 10 },
 ];
 
 async function main() {
@@ -105,4 +106,5 @@ async function main() {
       ...(subscription ? { aboTokens } : { input, output, usd: (input * model.input + output * model.output) / 1e6 }), mistakes }, null, 2));
   }
 }
-main().catch(e => { console.error('Vergleich abgebrochen:', e.status ?? '', e.error?.error?.message ?? e.message); process.exitCode = 1; });
+module.exports = { corpus };
+if (require.main === module) main().catch(e => { console.error('Vergleich abgebrochen:', e.status ?? '', e.error?.error?.message ?? e.message); process.exitCode = 1; });
